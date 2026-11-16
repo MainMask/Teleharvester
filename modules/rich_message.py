@@ -151,10 +151,9 @@ async def _send_media(session, peer, content, entities, safe_call, cached, **kwa
 
 async def _send_once(session, peer, content, entities, safe_call, **kwargs):
     if not content.media:
-        await safe_call(lambda: session.send_message(
+        return await safe_call(lambda: session.send_message(
             peer, content.text, formatting_entities=entities, **kwargs
         ))
-        return
 
     cached = content.sent_media.get(id(session))
     try:
@@ -171,6 +170,7 @@ async def _send_once(session, peer, content, entities, safe_call, **kwargs):
         media = [getattr(message, "media", None) for message in (sent if isinstance(sent, list) else [sent])]
         if len(media) == len(content.media) and all(media):
             content.sent_media[id(session)] = media
+    return sent
 
 
 async def _resolve_mentions(session, entities) -> list:
@@ -193,7 +193,8 @@ async def _resolve_mentions(session, entities) -> list:
 
 
 async def send(session, peer, content, safe_call, report=None, **kwargs):
-    """Send `content` to `peer`, auto-stripping custom emoji if the worker can't send them.
+    """Send `content` to `peer`, auto-stripping custom emoji if the worker can't send them; the sent message (a list
+    of them for an album).
 
     All sends go through `safe_call` (rate-limit handling). On a send failure where the
     content carries custom emoji (sending those needs Telegram Premium), retry once with
@@ -201,7 +202,7 @@ async def send(session, peer, content, safe_call, report=None, **kwargs):
     """
     entities = await _resolve_mentions(session, content.entities)
     try:
-        await _send_once(session, peer, content, entities, safe_call, **kwargs)
+        return await _send_once(session, peer, content, entities, safe_call, **kwargs)
     except (AccountLimited, *_RECIPIENT_ERRORS):
         raise
     except Exception as err:
@@ -209,4 +210,4 @@ async def send(session, peer, content, safe_call, report=None, **kwargs):
             raise
         if report:
             await report("кастомные эмодзи не отправлены (нужен Premium), повторяю без них")
-        await _send_once(session, peer, content, strip_custom_emoji(entities), safe_call, **kwargs)
+        return await _send_once(session, peer, content, strip_custom_emoji(entities), safe_call, **kwargs)

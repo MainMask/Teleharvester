@@ -8,7 +8,7 @@ from aiogram.types import CallbackQuery, Message
 from bot.callbacks import ChoiceCB, NavCB
 from bot.keyboards.common import button
 from bot.keyboards.menu import back_kb, main_menu, screen_kb
-from bot.routers._common import STALE_BUTTON, leave_form
+from bot.routers._common import leave_form, stale_tap
 from bot.services import screens
 from bot.services.jobs import JobManager
 from bot.services.workspaces import NO_PROJECT, Workspace, Workspaces
@@ -116,7 +116,7 @@ async def cancel_button(callback: CallbackQuery, callback_data: ChoiceCB, state:
                         manager: JobManager | None = None, workspace: Workspace | None = None):
     """✖️ Отмена under a prompt (keyboards.common.cancel_kb): /cancel's form branch, only at its own step."""
     if await state.get_state() != callback_data.value.replace(".", ":"):
-        await callback.answer(STALE_BUTTON, show_alert=True)
+        await stale_tap(callback)
         return
     await callback.answer()
     await _leave_form(callback.message, state, manager, workspace, edit=True)

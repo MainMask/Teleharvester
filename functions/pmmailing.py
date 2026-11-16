@@ -1,5 +1,6 @@
 import asyncio
 import os
+import random
 from datetime import datetime
 
 from telethon import types
@@ -10,9 +11,10 @@ from telethon.tl.functions.users import GetRequirementsToContactRequest
 
 from functions.base import TelethonFunction
 from functions.base.base import SKIPPED, AccountLimited, pick_seconds
-from modules import contacts_ledger, json_file, outreach, parquet_db, rich_message
+from modules import contacts_ledger, json_file, outreach, parquet_db, paused_workers, rich_message
 from modules.projects import MAILING_STATS, as_username
 from modules.account_limits import DailyCounter
+from modules.registry import ACCOUNT_LIST, menu_path
 
 
 STATS_NAME = MAILING_STATS  # who was written to, in the project's folder: a project keeps its own
@@ -50,6 +52,7 @@ class PmMailingFunc(TelethonFunction):
     """Mailing to PM (with stats)"""
 
     _run_id = None  # the outreach run its sends are logged under (run)
+    _variants = {}  # recipient key -> its variant in an A/B run (_assign: replaced, never changed in place)
 
     def load_stats(self):
         self.stats = json_file.load(os.path.join(self.storage.home, STATS_NAME), {})
@@ -97,8 +100,23 @@ class PmMailingFunc(TelethonFunction):
 
         return recipient
 
-    async def _deliver(self, session, peer):
-        await rich_message.send(session, peer, self._content, self.safe_call, report=self._report)
+    async def _deliver(self, session, peer, content):
+        """The sent message (a list of them for an album)."""
+        return await rich_message.send(session, peer, content, self.safe_call, report=self._report)
+
+    def _assign(self, recipients, content, content_b):
+        """An A/B run's (`content_b`): each recipient's variant, half A and half B at random, before the queues are
+        split — so every worker sends both."""
+        self._contents = {"A": content, "B": content_b}
+        self._variants = {}
+        if content_b is None:
+            return
+        labels = (list(outreach.VARIANTS) * (len(recipients) // 2 + 1))[:len(recipients)]
+        random.shuffle(labels)
+        self._variants = {self.recipient_key(r): label for r, label in zip(recipients, labels)}
+
+    def _content_for(self, recipient):
+        return self._contents[self._variants.get(self.recipient_key(recipient), "A")]
 
     async def resolve_peer(self, session, recipient, foreign=False):
         if isinstance(recipient, dict):
@@ -256,13 +274,14 @@ class PmMailingFunc(TelethonFunction):
 
         try:
             peer = await self.resolve_peer(session, recipient, foreign)
+            content = self._content_for(recipient)
 
             try:
-                await self._deliver(session, peer)
+                sent = await self._deliver(session, peer, content)
             except PeerIdInvalidError:
                 if isinstance(recipient, dict) and recipient.get("username"):
                     fallback = True
-                    await self._deliver(session, await self.by_username(session, recipient))
+                    sent = await self._deliver(session, await self.by_username(session, recipient), content)
                 else:
                     raise
         except AccountLimited:
@@ -285,7 +304,7 @@ class PmMailingFunc(TelethonFunction):
             return
 
         self.record_success(recipient)
-        await self._log_send(session, recipient, peer)
+        await self._log_send(session, recipient, peer, sent)
         self._limits.bump(account_key)
         self.progress_ok()
         await self._report(
@@ -297,19 +316,24 @@ class PmMailingFunc(TelethonFunction):
             )
         )
 
-    async def _log_send(self, session, recipient, peer):
-        """The send in the run's outreach log (modules/outreach.py), if the run is one's: whom, by which worker.
-        A failure here is reported, never the mailing's."""
+    async def _log_send(self, session, recipient, peer, sent=None):
+        """The send in the run's outreach log (modules/outreach.py), if the run is one's: whom, by which worker,
+        which variant (an A/B run's), the sent message's id (an album's last), for its read. A failure here is
+        reported, never the mailing's."""
         if self._run_id is None:
             return
         try:
+            source = None
             if isinstance(recipient, dict):
-                user, username = recipient["user_id"], recipient.get("username")
+                user, username, source = recipient["user_id"], recipient.get("username"), recipient.get("group")
             else:  # a list's @name or number: the id the send resolved, from the session's cache
                 user = await session.get_peer_id(peer)
                 username = None if self._is_phone(recipient) else recipient.lstrip("@")
             worker = os.path.basename(self.storage.get_session_path(session) or "")
-            outreach.log_send(self.storage.home, self._run_id, worker, user, username)
+            ids = [getattr(m, "id", None) for m in (sent if isinstance(sent, list) else [sent])]
+            msg = max((i for i in ids if isinstance(i, int)), default=None)
+            outreach.log_send(self.storage.home, self._run_id, worker, user, username,
+                              self._variants.get(self.recipient_key(recipient)), msg, source)
         except Exception as err:
             await self._report(f"аналитика: отправка {self.recipient_label(recipient)} не записана: {err}")
 
@@ -337,6 +361,21 @@ class PmMailingFunc(TelethonFunction):
         """A username as compared across a base and a list (@Alice = alice); None for an id or a phone."""
         name = str(text or "").lstrip("@").casefold()
         return name if name and not name.lstrip("+").isdigit() else None
+
+    async def hold_paused(self, report):
+        """The workers whose people say no (modules/paused_workers.py: the newly paused said, with why) sit the run
+        out on hold: their own people wait for them, the shared ones go to the others."""
+        home = self.storage.home
+        for name, why in (await asyncio.to_thread(paused_workers.check, home)).items():
+            await report(f"⏸ {name} — на паузе рассылки: {why}. Вернуть — его карточка в {menu_path(ACCOUNT_LIST)}.")
+        paused = paused_workers.paused(home)
+        if not paused:
+            return
+        out = [s for s in self.sessions if os.path.basename(self.storage.get_session_path(s) or "") in paused]
+        if out:
+            self.sessions = [s for s in self.sessions if s not in out]
+            self.on_hold = self.on_hold + out  # a new list: on_hold defaults to a class attribute
+            await report(f"⏸ Пропущено воркеров на паузе рассылки: {len(out)} — их получатели ждут их.")
 
     def drop_gone(self, recipients) -> list:
         """The recipients not kept as gone (requires load_stats first): no one can write to those. Before a
@@ -373,11 +412,13 @@ class PmMailingFunc(TelethonFunction):
 
         return [r for r in recipients if not sent(r)]
 
-    async def run(self, recipients, content, report, run_id=None):
-        """`run_id`: the outreach run (modules/outreach.add_run) its sends are logged under; None: not logged."""
+    async def run(self, recipients, content, report, run_id=None, content_b=None, assigned=None):
+        """`run_id`: the outreach run (modules/outreach.add_run) its sends are logged under; None: not logged.
+        `content_b`: an A/B run's second variant (_assign). `assigned`: whose each person is ({"<user_id>": worker
+        id}, split_queues'); None: the contacts ledger's."""
         self._report = report
         self._run_id = run_id
-        self._content = content
+        self._assign(recipients, content, content_b)
         self._me_cache = {}
         self._active_accounts = set()
         self._unsaved = 0
@@ -395,11 +436,13 @@ class PmMailingFunc(TelethonFunction):
         self.load_stats()  # the gone ones its callers dropped (drop_gone, before their limit)
         self._limits = DailyCounter(LIMITS_PATH, self.settings.per_account_daily)  # 0: unlimited
         await self.check_workers(report)
+        await self.hold_paused(report)
         self.progress_total(len(recipients))
 
         try:
             processed = waiting = 0
-            queues = self.split_queues(recipients, contacts_ledger.load(self.storage.home))
+            queues = self.split_queues(recipients, contacts_ledger.load(self.storage.home) if assigned is None
+                                       else assigned)
             # where each base row stands in its queue: a requirements check takes the people after it
             self._positions = {id(row): (rows, i) for _, rows in queues
                                for i, row in enumerate(rows) if isinstance(row, dict)}

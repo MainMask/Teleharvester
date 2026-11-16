@@ -98,26 +98,6 @@ class TelethonFunction(BaseFunction):
         key = profile_done.worker_key(self.storage, self.storage.get_session_path(session))
         profile_done.mark(key, classname or type(self).__name__, value)
 
-    @staticmethod
-    def parse_picks(raw: str, total: int) -> list[int]:
-        """Account indexes from a typed answer (sessions/add_session.py): "all" every one, else numbers and ranges
-        from 1 ("1,3,5-8"); [] for "" (back) or an answer that is none of these."""
-        raw = raw.strip().lower()
-        if not raw:
-            return []
-        if raw == "all":
-            return list(range(total))
-        picked = set()
-        for part in raw.replace(" ", "").split(","):
-            first, _, last = part.partition("-")
-            if not first.isdigit() or (last and not last.isdigit()):
-                return []
-            first, last = int(first), int(last or first)
-            if not 1 <= first <= last <= total:
-                return []
-            picked.update(range(first - 1, last))
-        return sorted(picked)
-
     async def by_username(self, session, row):
         """A base row's peer by its username, if the username is still that person's: an old base's
         username may have been taken by someone else since, who must not be written to or added."""

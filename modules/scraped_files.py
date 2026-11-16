@@ -10,7 +10,7 @@ import pyarrow.parquet as pq
 
 from modules import json_file
 from scraper.datafiles import read_table
-from scraper.scrape import _channel_ref, group_channel
+from scraper.channels import _channel_ref, group_channel
 
 BASES_DIR = "assets/databases"  # default scrape output; holds the <name>_participants bases
 # the bot's scrapes in progress, continued after a bot restart (bot/routers/scraping/scrape.py):
@@ -190,12 +190,8 @@ def missed_path(input_path: str, channel: str) -> str:
 
 def scrape_markers() -> dict:
     """The bot's scrapes to continue, {<project's folder>: marker}; none from a broken file."""
-    try:
-        markers = json_file.load(SCRAPE_MARKER, {})
-    except (OSError, ValueError):  # a half-written / broken marker: nothing to continue
-        return {}
-    return markers if isinstance(markers, dict) and "out_dir" not in markers else {}  # "out_dir": one from
-    # before projects scraped each on their own, until projects.migrate() makes it its project's
+    markers = json_file.load_or(SCRAPE_MARKER, {})  # a half-written / broken marker: nothing to continue
+    return markers if isinstance(markers, dict) else {}
 
 
 def unfinished_scrape(path: str) -> bool:
@@ -203,13 +199,9 @@ def unfinished_scrape(path: str) -> bool:
     a checkpoint in BASES_DIR (one stopped with ⏹ or by an error has no marker)."""
     if any(marker.get("account") == path for marker in scrape_markers().values()):
         return True
-    for resume in Path(BASES_DIR).glob("*_partial/checkpoint/resume.json"):
-        try:
-            if json_file.load(resume, {}).get("account") == path:
-                return True
-        except (OSError, ValueError):  # a half-written / broken checkpoint: nothing to continue
-            continue
-    return False
+    # a half-written / broken checkpoint: nothing to continue
+    return any(json_file.load_or(resume, {}).get("account") == path
+               for resume in Path(BASES_DIR).glob("*_partial/checkpoint/resume.json"))
 
 
 def verify_presets(path: str) -> tuple[list[str], tuple[str, str] | None]:

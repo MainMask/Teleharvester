@@ -1,10 +1,6 @@
 
-from telethon.tl.functions.account import SetPrivacyRequest
-from telethon.tl.types import InputPrivacyKeyStatusTimestamp, InputPrivacyValueDisallowAll
-
 from functions.base import TelethonFunction
-
-HIDE = SetPrivacyRequest(InputPrivacyKeyStatusTimestamp(), [InputPrivacyValueDisallowAll()])  # the warmup's too
+from modules.tdata_import import HIDE_LAST_SEEN as HIDE  # the warmup's too
 
 
 class HideLastSeenFunc(TelethonFunction):

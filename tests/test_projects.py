@@ -2,7 +2,6 @@
 bot's projects screens on the same model, a project's scrape included."""
 
 import asyncio
-import conftest
 import json
 import os
 import types
@@ -13,11 +12,11 @@ import pytest
 
 from bot.callbacks import ChoiceCB, FunctionCB, MenuAction, MenuCB, NavCB
 from bot.services.jobs import JobManager
-from modules.registry import (BASE, BOT_FUNCTIONS_BY_KEY, CARD, COLLECT, MANAGE, PROJECTS,
-                              RISK_NOTE, SCREENS)
-from modules import json_file, projects, scraped_files
-from test_sync import _Msg, _SCallback, _SMsg, _State, _buttons, _pool, _scrapes
+from modules import json_file, project_card, projects, scraped_files
+from modules.registry import BASE, BOT_FUNCTIONS_BY_KEY, CARD, COLLECT, MAILING, MANAGE, PROJECTS, RISK_NOTE, SCREENS
 
+import conftest
+from fakes import Callback, Message, State, button_texts, record_scrapes, worker_pool
 
 NO_WORKERS = "🤖 Воркеров нет — добавьте их: «🤖 Аккаунты» → «➕ Добавить» (по номеру, из файлов или из свободных)."
 
@@ -148,42 +147,42 @@ def test_project_files_are_its_own_by_exact_name(tmp_path, monkeypatch):
 def test_card_shows_channels_an_interrupted_scrape_and_files(tmp_path, monkeypatch):
     monkeypatch.setattr(scraped_files, "BASES_DIR", str(tmp_path))
     project = projects.add("Green", ["@a", "@b"])
-    assert "📂 Файлов скрапа пока нет." in projects.collect_text(project)
-    assert projects.label(project) == "📁 Green · каналов: 2"
+    assert "📂 Файлов скрапа пока нет." in project_card.collect_text(project)
+    assert project_card.label(project) == "📁 Green · каналов: 2"
 
     _write_parquet(tmp_path / "Green_posts_01.01.2024-31.01.2024.parquet", rows=3)
     _checkpoint(tmp_path, "Green", t_index=1240)
-    summary = projects.summary(project, 0)
-    assert summary.startswith(f"📁 Green\n\n{NO_WORKERS}\n\n{projects.base_line(project)}\n\n📢 Каналы — 2\n\n")
+    summary = project_card.summary(project, 0)
+    assert summary.startswith(
+        f"📁 <b>Green</b>\n\n{NO_WORKERS}\n\n{project_card.base_line(project)}\n\n📢 Каналы — 2\n\n")
     assert "собрано постов 1240" in summary
-    collect = projects.collect_text(project)
+    collect = project_card.collect_text(project)
     assert collect.startswith("1. @a\n❔ название — при «▶️ Скрап»\n\n2. @b\n")
     assert f"📂 Файлы в {tmp_path} — 1\n• posts · 01.01.2024-31.01.2024 · 3" in collect
-    assert projects.label(project) == "📁 Green · каналов: 2 ⏸"
+    assert project_card.label(project) == "📁 Green · каналов: 2 ⏸"
 
 
 def test_card_lists_at_most_max_card_files(tmp_path):
     project = projects.add("Green", ["@a"])
-    for day in range(1, projects.MAX_CARD_FILES + 6):
+    for day in range(1, project_card.MAX_CARD_FILES + 6):
         _write_parquet(tmp_path / f"Green_posts_{day:02}.01.2024-31.01.2024.parquet")
-    card = projects.collect_text(project)
-    assert card.count("\n• posts · ") == projects.MAX_CARD_FILES and card.endswith("… и ещё 5")
+    card = project_card.collect_text(project)
+    assert card.count("\n• posts · ") == project_card.MAX_CARD_FILES and card.endswith("… и ещё 5")
 
 
 def test_bot_card_fits_a_message_with_long_channel_titles(tmp_path):
-    from scraper.scrape import ChatInfo
+    from scraper.channels import ChatInfo
 
-    channels = [f"@chan{i:02}" for i in range(projects.MAX_CARD_CHANNELS)]
+    channels = [f"@chan{i:02}" for i in range(project_card.MAX_CARD_CHANNELS)]
     projects.add("Green", channels)
     projects.remember("Green", [ChatInfo(raw, "Т" * 128 + " › " + "Т" * 100, None, -1001234567890 - i, raw[1:])
                                 for i, raw in enumerate(channels)])
-    for day in range(1, projects.MAX_CARD_FILES + 1):
+    for day in range(1, project_card.MAX_CARD_FILES + 1):
         _write_parquet(tmp_path / f"Green_posts_{day:02}.01.2024-31.01.2024.parquet")
     [project] = projects.load()
-    card = projects.collect_text(project, html=True)
-    assert len(card) <= projects.MAX_CARD_TEXT and "\n\n… и ещё " in card
-    assert card.count("\n• posts · ") == projects.MAX_CARD_FILES  # the files stay whole
-    assert f"\n\n{projects.MAX_CARD_CHANNELS}. " in projects.collect_text(project)  # plain text: every channel
+    card = project_card.collect_text(project)
+    assert len(card) <= project_card.MAX_CARD_TEXT and "\n\n… и ещё " in card
+    assert card.count("\n• posts · ") == project_card.MAX_CARD_FILES  # the files stay whole
 
 
 def test_importable_offers_the_finished_scrapes_with_no_project_yet(tmp_path):
@@ -208,17 +207,17 @@ def _router():
     return types.SimpleNamespace(**{**vars(views), **vars(listing), **vars(manage), **vars(card)})
 
 
-CARD_BUTTONS = ["📥 Сбор ›", "🎯 База и рассылка ›", "🤖 Аккаунты ›", "💬 Активность ›", "🛠 Управление ›",
-                "⬅️ Назад"]
-OLD_KEYS = {"collect": COLLECT, "base": BASE, "manage": MANAGE, "contacts": "addcontacts", "mail": "pmmailing",
-            "clear": "clearbase"}
+CARD_BUTTONS = ["🤖 Аккаунты ›", "📥 Сбор ›", "🎯 База ›", "📣 Рассылки ›", "📮 Входящие ›", "📈 Итоги ›",
+                "💬 Активность ›", "🛠 Управление ›", "⬅️ Назад"]
+OLD_KEYS = {"collect": COLLECT, "base": BASE, "mailing": MAILING, "manage": MANAGE, "contacts": "addcontacts",
+            "mail": "pmmailing", "clear": "clearbase"}
 
 
 def _in(name=None, pool=None, **slots):
     """conftest.Workspaces with the chat (id 1) in the project `name` — by default the one a state made by hand
     names ("project_name"), else the last made —, as its card's or its screen's button makes it
     (ProjectMiddleware)."""
-    workspaces = conftest.Workspaces(pool or _pool(), **slots)
+    workspaces = conftest.Workspaces(pool or worker_pool(), **slots)
     items = projects.load()
     project = next((p for p in items if p.name == name), items[-1] if items else None)
     if project is not None:
@@ -250,11 +249,11 @@ def _press(callback, action, state, workspaces=None, personal=None):
 
 def test_bot_with_no_projects_offers_a_new_one():
     router = _router()
-    start = _SCallback()
-    asyncio.run(router.projects_screen(start.message, _State(), False))
+    start = Callback()
+    asyncio.run(router.projects_screen(start.message, State(), False))
     text, markup = start.message.answers[0]
     assert text.startswith("<b>📁 Проекты</b> — пока ни одного") and "Без проекта" not in text
-    assert _buttons(markup) == ["➕ Новый проект"]  # all the work is a project's
+    assert button_texts(markup) == ["➕ Новый проект"]  # all the work is a project's
 
 
 def test_bot_lists_projects_a_page_at_a_time():
@@ -262,19 +261,19 @@ def test_bot_lists_projects_a_page_at_a_time():
     router = _router()
     for i in range(25):
         projects.add(f"P{i:02}", ["@a"])
-    state, start = _State(), _SCallback()
+    state, start = State(), Callback()
     asyncio.run(router.projects_screen(start.message, state, False))
-    first = _buttons(start.message.answers[0][1])
+    first = button_texts(start.message.answers[0][1])
     assert first[:20] == [f"📁 P{i:02} · каналов: 1" for i in range(20)]
     assert first[20:] == ["◀️", "📄 стр. 1/2", "▶️", "➕ Новый проект"]
 
-    page = _SCallback()
+    page = Callback()
     asyncio.run(router.project_pick(page, ChoiceCB(scope="prj", value="pg.1"), state, conftest.Workspaces()))
-    second = _buttons(page.message.edits[0][1])  # in the list's place
+    second = button_texts(page.message.edits[0][1])  # in the list's place
     assert second == [*(f"📁 P{i:02} · каналов: 1" for i in range(20, 25)), "◀️", "📄 стр. 2/2", "▶️",
                       "➕ Новый проект"]
 
-    card = _SCallback()  # a button of the second page opens its project
+    card = Callback()  # a button of the second page opens its project
     asyncio.run(router.project_pick(card, ChoiceCB(scope="prj", value="22"), state, conftest.Workspaces()))
     assert card.message.edits[0][0].startswith("📁 <b>P22</b>")
 
@@ -283,27 +282,27 @@ def test_bot_creates_a_project_and_shows_its_card():
     from bot.states import Projects
 
     router = _router()
-    state = _State()
-    asyncio.run(router.project_pick(_SCallback(), ChoiceCB(scope="prj", value="new"), state, conftest.Workspaces()))
+    state = State()
+    asyncio.run(router.project_pick(Callback(), ChoiceCB(scope="prj", value="new"), state, conftest.Workspaces()))
     assert state.state == Projects.name
 
-    bad = _Msg(text="a/b")
+    bad = Message(text="a/b")
     asyncio.run(router.project_name(bad, state))
-    assert "Не подходит" in bad.answers[0][0] and state.state == Projects.name
-    asyncio.run(router.project_name(_Msg(text="Green"), state))
+    assert "Не подходит" in bad.shown[0][0] and state.state == Projects.name
+    asyncio.run(router.project_name(Message(text="Green"), state))
     assert state.state == Projects.channels
 
-    empty = _Msg(text=" , ")
+    empty = Message(text=" , ")
     asyncio.run(router.project_channels(empty, state, conftest.Workspaces()))
-    assert "ни одного канала" in empty.answers[0][0] and projects.load() == []
+    assert "ни одного канала" in empty.shown[0][0] and projects.load() == []
 
-    done = _Msg(text="@a, t.me/b")
+    done = Message(text="@a, t.me/b")
     asyncio.run(router.project_channels(done, state, conftest.Workspaces()))
     assert projects.load() == [projects.Project("Green", ["@a", "t.me/b"], id=1)]
-    text, markup = done.answers[0]
-    # its screens in the order of the work: on its files, on its workers, then ⚙️ to the project itself
-    assert text.startswith("📁 <b>Green</b>") and _buttons(markup) == CARD_BUTTONS
-    assert [len(row) for row in markup.inline_keyboard] == [2, 2, 1, 1]
+    text, markup = done.shown[0]
+    # its screens in the order of the work: its accounts first, then on its files, then 🛠 to the project itself
+    assert text.startswith("📁 <b>Green</b>") and button_texts(markup) == CARD_BUTTONS
+    assert [len(row) for row in markup.inline_keyboard] == [2, 2, 2, 2, 1]
     assert state.data == {"project_names": []}
     # every screen it opens is Green's, whichever project the chat is in when it is tapped
     *screens, back = [NavCB.unpack(button.callback_data) for row in markup.inline_keyboard for button in row]
@@ -314,19 +313,19 @@ def test_bot_lists_projects_and_opens_one_by_its_button():
     router = _router()
     projects.add("A", ["@a"])
     projects.add("B", ["@b", "@c"])
-    state = _State()
-    start = _SCallback()
+    state = State()
+    start = Callback()
     asyncio.run(router.projects_screen(start.message, state, False))
-    assert _buttons(start.message.answers[0][1]) == ["📁 A · каналов: 1", "📁 B · каналов: 2", "➕ Новый проект"]
+    assert button_texts(start.message.answers[0][1]) == ["📁 A · каналов: 1", "📁 B · каналов: 2", "➕ Новый проект"]
 
-    pick = _SCallback()
+    pick = Callback()
     asyncio.run(router.project_pick(pick, ChoiceCB(scope="prj", value="1"), state, conftest.Workspaces()))
     # the list becomes the card
     assert pick.message.answers == [] and pick.message.edits[0][0].startswith("📁 <b>B</b>")
 
-    back = _SCallback()
+    back = Callback()
     asyncio.run(_press(back, "back", state))
-    assert back.message.answers == [] and _buttons(back.message.edits[0][1])[:2] == ["📁 A · каналов: 1",
+    assert back.message.answers == [] and button_texts(back.message.edits[0][1])[:2] == ["📁 A · каналов: 1",
                                                                                       "📁 B · каналов: 2"]
 
 
@@ -334,10 +333,10 @@ def test_bot_list_buttons_still_work_after_a_card_is_opened():
     router = _router()
     projects.add("A", ["@a"])
     projects.add("B", ["@b"])
-    state = _State()
-    asyncio.run(router.projects_screen(_SMsg(), state, False))
-    asyncio.run(router.project_pick(_SCallback(), ChoiceCB(scope="prj", value="0"), state, conftest.Workspaces()))
-    again = _SCallback()  # the list's message above, its other button
+    state = State()
+    asyncio.run(router.projects_screen(Message(), state, False))
+    asyncio.run(router.project_pick(Callback(), ChoiceCB(scope="prj", value="0"), state, conftest.Workspaces()))
+    again = Callback()  # the list's message above, its other button
     asyncio.run(router.project_pick(again, ChoiceCB(scope="prj", value="1"), state, conftest.Workspaces()))
     assert again.message.edits[0][0].startswith("📁 <b>B</b>")
 
@@ -345,95 +344,95 @@ def test_bot_list_buttons_still_work_after_a_card_is_opened():
 def test_bot_makes_a_project_from_a_finished_scrape(tmp_path):
     router = _router()
     _posts(tmp_path, "Green", 1_000, channels=["@a", "@b"])
-    state = _State()
-    start = _SCallback()
+    state = State()
+    start = Callback()
     asyncio.run(router.projects_screen(start.message, state, False))
-    assert _buttons(start.message.answers[0][1]) == ["➕ Новый проект", "📥 Из готового скрапа"]
+    assert button_texts(start.message.answers[0][1]) == ["➕ Новый проект", "📥 Из готового скрапа"]
 
-    offer = _SCallback()
+    offer = Callback()
     asyncio.run(router.project_pick(offer, ChoiceCB(scope="prj", value="import"), state, conftest.Workspaces()))
     assert offer.message.answers == []  # in the list's place
-    assert _buttons(offer.message.edits[0][1]) == ["📁 Green · каналов: 2", "⬅️ Назад"]
+    assert button_texts(offer.message.edits[0][1]) == ["📁 Green · каналов: 2", "⬅️ Назад"]
 
-    back = _SCallback()
+    back = Callback()
     asyncio.run(router.project_import(back, ChoiceCB(scope="prj_imp", value="back"), state, conftest.Workspaces()))
     assert back.message.edits[0][0].startswith("<b>📁 Проекты</b>") and projects.load() == []
 
     # again
-    asyncio.run(router.project_pick(_SCallback(), ChoiceCB(scope="prj", value="import"), state, conftest.Workspaces()))
-    pick = _SCallback()
+    asyncio.run(router.project_pick(Callback(), ChoiceCB(scope="prj", value="import"), state, conftest.Workspaces()))
+    pick = Callback()
     asyncio.run(router.project_import(pick, ChoiceCB(scope="prj_imp", value="0"), state, conftest.Workspaces()))
     assert projects.load() == [projects.Project("Green", ["@a", "@b"], id=1)]
     card = pick.message.edits[0][0]
     assert card.startswith("📁 <b>Green</b>") and "📂 Файлов скрапа: 1 — список в «📥 Сбор»" in card
-    collect = _SCallback()  # its files are listed in 📥 Сбор
+    collect = Callback()  # its files are listed in 📥 Сбор
     asyncio.run(_press(collect, "collect", state))
     assert "• posts · 01.01.2024-31.01.2024 · 1" in collect.message.edits[0][0]
 
-    nothing = _SCallback()  # Green has its project now
+    nothing = Callback()  # Green has its project now
     asyncio.run(router.project_pick(nothing, ChoiceCB(scope="prj", value="import"), state, conftest.Workspaces()))
     # in the list's place, with ⬅️
     assert nothing.message.edits[0][0].startswith("<b>📥 Из готового скрапа</b> — не из чего сделать проект")
-    assert _buttons(nothing.message.edits[0][1]) == ["⬅️ Назад"]
+    assert button_texts(nothing.message.edits[0][1]) == ["⬅️ Назад"]
 
 
 def test_bot_makes_a_project_without_channels_by_its_button():
     from bot.routers._common import STALE_BUTTON
 
     router = _router()
-    state = _State()
-    asyncio.run(router.project_pick(_SCallback(), ChoiceCB(scope="prj", value="new"), state, conftest.Workspaces()))
-    asked = _Msg(text="Clients")
+    state = State()
+    asyncio.run(router.project_pick(Callback(), ChoiceCB(scope="prj", value="new"), state, conftest.Workspaces()))
+    asked = Message(text="Clients")
     asyncio.run(router.project_name(asked, state))
-    text, markup = asked.answers[0]
-    assert "Нет каналов? Нажмите «📭 Без каналов»" in text and _buttons(markup) == ["📭 Без каналов", "✖️ Отмена"]
+    text, markup = asked.shown[0]
+    assert "Нет каналов? Нажмите «📭 Без каналов»" in text and button_texts(markup) == ["📭 Без каналов", "✖️ Отмена"]
     none = ChoiceCB.unpack(markup.inline_keyboard[0][0].callback_data)
 
-    tap = _SCallback()
+    tap = Callback()
     asyncio.run(router.project_without_channels(tap, none, state, _in(state.data.get("project_name"))))
     assert projects.load() == [projects.Project("Clients", [], id=1)]
     text, markup = tap.message.answers[0]
     # ⚙️'s button says what to do now
-    assert "📢 Каналов нет" in text and "«➕ Добавить каналы»" in text and _buttons(markup) == CARD_BUTTONS
-    collect = _SCallback()  # 📢 Каналы is 📥 Сбор's, named for what there is to do
+    assert "📢 Каналов нет" in text and "«➕ Добавить каналы»" in text and button_texts(markup) == CARD_BUTTONS
+    collect = Callback()  # 📢 Каналы is 📥 Сбор's, named for what there is to do
     asyncio.run(_press(collect, "collect", state))
-    assert _buttons(collect.message.edits[0][1])[0] == "➕ Добавить каналы"
+    assert button_texts(collect.message.edits[0][1])[0] == "➕ Добавить каналы"
     assert "📢 У проекта нет каналов — добавьте их: «➕ Добавить каналы»." in collect.message.edits[0][0]
 
-    listed = _SCallback()
+    listed = Callback()
     asyncio.run(router.projects_screen(listed.message, state, False))
-    assert _buttons(listed.message.answers[0][1])[0] == "📁 Clients · без каналов"
+    assert button_texts(listed.message.answers[0][1])[0] == "📁 Clients · без каналов"
 
-    again = _AlertCallback()  # the prompt's button once the chat has left its step: nothing is made
+    again = Callback()  # the prompt's button once the chat has left its step: nothing is made
     asyncio.run(router.project_without_channels(again, none, state, _in(state.data.get("project_name"))))
-    assert again.alerts == [(STALE_BUTTON, True)] and not again.message.answers and len(projects.load()) == 1
+    assert again.answers == [(STALE_BUTTON, True)] and not again.message.answers and len(projects.load()) == 1
 
 
 def test_bot_drops_all_the_channels_by_its_button():
     router = _router()
     projects.add("A", ["@a"])
-    state = _State({"project_name": "A"})
-    ask = _SCallback()
+    state = State({"project_name": "A"})
+    ask = Callback()
     asyncio.run(_press(ask, "channels", state))
     markup = ask.message.answers[0][1]
-    assert _buttons(markup) == ["📭 Убрать все каналы", "✖️ Отмена"]
+    assert button_texts(markup) == ["📭 Убрать все каналы", "✖️ Отмена"]
 
-    tap = _SCallback()
+    tap = Callback()
     asyncio.run(router.project_without_channels(tap, ChoiceCB.unpack(markup.inline_keyboard[0][0].callback_data), state,
                                                 _in(state.data.get("project_name"))))
     # back on 📥 Сбор, where the change was started, the result above it
     assert projects.load()[0].channels == [] and tap.message.answers[0][0].startswith(
         f"✅ Каналы убраны.\n\n📁 <b>A</b> › <b>{COLLECT}</b>")
 
-    ask = _SCallback()  # none left: nothing to drop, only to add
+    ask = Callback()  # none left: nothing to drop, only to add
     asyncio.run(_press(ask, "channels", state))
     text, markup = ask.message.answers[0]
-    assert text.startswith("<b>➕ Добавить каналы</b> — у проекта нет каналов") and _buttons(markup) == ["✖️ Отмена"]
+    assert text.startswith("<b>➕ Добавить каналы</b> — у проекта нет каналов") and button_texts(markup) == ["✖️ Отмена"]
 
 
 def test_a_project_s_label_says_it_has_no_channels():
-    assert projects.label(projects.Project("A", ["@a", "@b"])) == "📁 A · каналов: 2"
-    assert projects.label(projects.Project("B", [])) == "📁 B · без каналов"
+    assert project_card.label(projects.Project("A", ["@a", "@b"])) == "📁 A · каналов: 2"
+    assert project_card.label(projects.Project("B", [])) == "📁 B · без каналов"
 
 
 def test_bot_edits_channels_and_deletes_a_project_keeping_its_files(tmp_path, monkeypatch):
@@ -442,26 +441,26 @@ def test_bot_edits_channels_and_deletes_a_project_keeping_its_files(tmp_path, mo
     posts = tmp_path / "A_posts_01.01.2024-31.01.2024.parquet"
     _write_parquet(posts)
     projects.add("A", ["@a"])
-    state = _State({"project_name": "A"})
+    state = State({"project_name": "A"})
 
-    asyncio.run(_press(_SCallback(), "channels", state))
-    edited = _Msg(text="@x @y")
+    asyncio.run(_press(Callback(), "channels", state))
+    edited = Message(text="@x @y")
     asyncio.run(router.project_edit(edited, state, _in(state.data.get("project_name"))))
-    assert projects.load()[0].channels == ["@x", "@y"] and edited.answers[0][0].startswith(
+    assert projects.load()[0].channels == ["@x", "@y"] and edited.shown[0][0].startswith(
         f"✅ Каналы сохранены: 2.\n\n📁 <b>A</b> › <b>{COLLECT}</b>")
-    collect = _SCallback()  # named in 📥 Сбор
+    collect = Callback()  # named in 📥 Сбор
     asyncio.run(_press(collect, "collect", state))
     assert "\n\n1. @x\n" in collect.message.edits[0][0]
 
-    asked = _SCallback()
+    asked = Callback()
     asyncio.run(_press(asked, "delete", state))
-    keep = _SCallback()
+    keep = Callback()
     asyncio.run(router.project_delete(keep, ChoiceCB(scope="prj_del", value=_cancel_value(asked)), state, _in("A")))
     assert projects.load() and keep.message.edits[0][0].startswith("📁 <b>A</b> › <b>🛠 Управление</b>")  # back
 
-    confirm = _SCallback()
+    confirm = Callback()
     asyncio.run(_press(confirm, "delete", state))
-    gone = _SCallback()
+    gone = Callback()
     asyncio.run(router.project_delete(gone, ChoiceCB(scope="prj_del", value=_delete_value(confirm)), state,
                                       conftest.Workspaces()))
     assert projects.load() == [] and posts.exists()
@@ -473,17 +472,17 @@ def test_bot_an_older_card_s_button_acts_on_its_own_project():
     acts on A (ProjectMiddleware makes A the chat's again: test_workspaces.py), never on B."""
     router = _router()
     a, b = projects.add("A", ["@a"]), projects.add("B", ["@b"])
-    state = _State()
-    asyncio.run(router.projects_screen(_SMsg(), state, False))
-    card_a = _SCallback()
+    state = State()
+    asyncio.run(router.projects_screen(Message(), state, False))
+    card_a = Callback()
     asyncio.run(router.project_pick(card_a, ChoiceCB(scope="prj", value="0"), state, conftest.Workspaces()))
     asyncio.run(_press(card_a, "manage", state, _in("A")))  # its ⚙️
     rename_a = next(MenuCB.unpack(button.callback_data) for row in card_a.message.edits[1][1].inline_keyboard
-                    for button in row if button.text == "🏷 Переименовать")
+                    for button in row if button.text == "✏️ Переименовать")
     assert rename_a.project == a.id != b.id
-    asyncio.run(router.project_pick(_SCallback(), ChoiceCB(scope="prj", value="1"), state, conftest.Workspaces()))
+    asyncio.run(router.project_pick(Callback(), ChoiceCB(scope="prj", value="1"), state, conftest.Workspaces()))
 
-    old = _SCallback()  # 🏷 on A's screen above: in A, as its button says
+    old = Callback()  # 🏷 on A's screen above: in A, as its button says
     asyncio.run(_press(old, "rename", state, _in("A")))
     assert "«A»" in old.message.answers[0][0]
 
@@ -491,32 +490,33 @@ def test_bot_an_older_card_s_button_acts_on_its_own_project():
 def test_bot_card_s_manage_screen_takes_its_place_and_goes_back_to_it():
     router = _router()
     a = projects.add("A", ["@a"])
-    state = _State()
-    asyncio.run(router.projects_screen(_SMsg(), state, False))
-    card = _SCallback()
+    state = State()
+    asyncio.run(router.projects_screen(Message(), state, False))
+    card = Callback()
     asyncio.run(router.project_pick(card, ChoiceCB(scope="prj", value="0"), state, conftest.Workspaces()))
     asyncio.run(_press(card, "manage", state))
     text, markup = card.message.edits[1]  # in the card's place
     # each button with what it does, as on the other screens; 🧹 neither shown nor described: nothing to clear
     assert text == ("📁 <b>A</b> › <b>🛠 Управление</b>\n\n"
                     "<b>🌍 Регион: СНГ (RU)</b> — язык и страна имён, username, bio, фото и контента прогрева\n"
-                    "<b>🏷 Переименовать</b> — новое имя проекта, его файлы переименуются вместе с ним\n"
+                    "<b>✏️ Переименовать</b> — новое имя проекта, его файлы переименуются вместе с ним\n"
                     "<b>🗑 Удалить</b> — проект удаляется, файлы скрапа остаются; воркеров сначала перенесите") \
         and card.message.answers == []
-    assert _buttons(markup) == ["🌍 Регион: СНГ (RU)", "🏷 Переименовать", "🗑 Удалить", "⬅️ Назад"]
+    assert button_texts(markup) == ["🌍 Регион: СНГ (RU)", "✏️ Переименовать", "🗑 Удалить", "⬅️ Назад"]
     assert [len(row) for row in markup.inline_keyboard] == [1, 2, 1]
     *own, back = [button.callback_data for row in markup.inline_keyboard for button in row]
     assert {MenuCB.unpack(data).project for data in own} == {a.id}  # they act on A
     assert NavCB.unpack(back) == NavCB(screen=CARD, project=a.id)  # ⬅️: A's card
 
-    # 🌍: the project's next region, the screen anew in its place; 👤 Профиль's lists take it (warmup.region)
+    # 🌍: the project's next region, the screen anew in its place; 🪪 Профиль's lists take it (warmup.region)
     from modules import warmup
     asyncio.run(_press(card, "region", state))
-    assert "🌍 Регион: Global (EN)" in _buttons(card.message.edits[-1][1]) and card.message.answers == []
+    assert "🌍 Регион: Global (EN)" in button_texts(card.message.edits[-1][1]) and card.message.answers == []
     assert warmup.region(projects.home(a)) == "en"
 
     asyncio.run(_press(card, "card", state))
-    assert card.message.edits[-1][0].startswith("📁 <b>A</b>") and _buttons(card.message.edits[-1][1]) == CARD_BUTTONS
+    text, markup = card.message.edits[-1]
+    assert text.startswith("📁 <b>A</b>") and button_texts(markup) == CARD_BUTTONS
 
 
 def _delete_value(confirm):
@@ -534,18 +534,18 @@ def test_bot_an_old_delete_confirmation_s_cancel_never_opens_another_project():
     router = _router()
     projects.add("A", ["@a"])
     projects.add("B", ["@b"])
-    state = _State()
-    asyncio.run(router.projects_screen(_SMsg(), state, False))
-    asyncio.run(router.project_pick(_SCallback(), ChoiceCB(scope="prj", value="0"), state, conftest.Workspaces()))
-    confirm_a = _SCallback()
+    state = State()
+    asyncio.run(router.projects_screen(Message(), state, False))
+    asyncio.run(router.project_pick(Callback(), ChoiceCB(scope="prj", value="0"), state, conftest.Workspaces()))
+    confirm_a = Callback()
     asyncio.run(_press(confirm_a, "delete", state))
-    asyncio.run(router.project_pick(_SCallback(), ChoiceCB(scope="prj", value="1"), state, conftest.Workspaces()))
-    asyncio.run(_press(_SCallback(), "delete", state))  # «Удалить проект «B»?»
+    asyncio.run(router.project_pick(Callback(), ChoiceCB(scope="prj", value="1"), state, conftest.Workspaces()))
+    asyncio.run(_press(Callback(), "delete", state))  # «Удалить проект «B»?»
 
-    old = _AlertCallback()
+    old = Callback()
     asyncio.run(router.project_delete(old, ChoiceCB(scope="prj_del", value=_cancel_value(confirm_a)), state,
                                       conftest.Workspaces()))
-    assert old.alerts == [("Кнопка устарела — откройте 📁 Проекты заново.", True)]
+    assert old.answers == [("Кнопка устарела — откройте 📁 Проекты заново.", True)]
     assert not old.message.edits and not old.message.answers
 
 
@@ -553,38 +553,38 @@ def test_bot_an_old_delete_confirmation_does_not_delete_the_project_opened_since
     router = _router()
     projects.add("A", ["@a"])
     projects.add("B", ["@b"])
-    state = _State()
-    asyncio.run(router.projects_screen(_SMsg(), state, False))
+    state = State()
+    asyncio.run(router.projects_screen(Message(), state, False))
     # A's card
-    asyncio.run(router.project_pick(_SCallback(), ChoiceCB(scope="prj", value="0"), state, conftest.Workspaces()))
-    confirm_a = _SCallback()
+    asyncio.run(router.project_pick(Callback(), ChoiceCB(scope="prj", value="0"), state, conftest.Workspaces()))
+    confirm_a = Callback()
     # «Удалить проект «A»?»
     asyncio.run(_press(confirm_a, "delete", state))
     # B's card
-    asyncio.run(router.project_pick(_SCallback(), ChoiceCB(scope="prj", value="1"), state, conftest.Workspaces()))
+    asyncio.run(router.project_pick(Callback(), ChoiceCB(scope="prj", value="1"), state, conftest.Workspaces()))
 
-    old = _AlertCallback()  # 🗑 on A's confirmation above: said in a pop-up over it
+    old = Callback()  # 🗑 on A's confirmation above: said in a pop-up over it
     asyncio.run(router.project_delete(old, ChoiceCB(scope="prj_del", value=_delete_value(confirm_a)), state,
                                       conftest.Workspaces()))
     assert [p.name for p in projects.load()] == ["A", "B"]
-    assert old.alerts == [("Кнопка устарела — откройте 📁 Проекты заново.", True)] and not old.message.answers
+    assert old.answers == [("Кнопка устарела — откройте 📁 Проекты заново.", True)] and not old.message.answers
 
     # B's own confirmation shown meanwhile: still not A's button that deletes B
     # «Удалить проект «B»?»
-    asyncio.run(_press(_SCallback(), "delete", state))
-    old = _AlertCallback()
+    asyncio.run(_press(Callback(), "delete", state))
+    old = Callback()
     asyncio.run(router.project_delete(old, ChoiceCB(scope="prj_del", value=_delete_value(confirm_a)), state,
                                       conftest.Workspaces()))
     assert [p.name for p in projects.load()] == ["A", "B"]
-    assert old.alerts == [("Кнопка устарела — откройте 📁 Проекты заново.", True)]
+    assert old.answers == [("Кнопка устарела — откройте 📁 Проекты заново.", True)]
 
 
 def test_bot_reports_an_unreadable_file():
     router = _router()
     with open(projects.PATH, "w", encoding="utf-8") as file:
         file.write("{broken")
-    start = _SCallback()
-    asyncio.run(router.projects_screen(start.message, _State(), False))
+    start = Callback()
+    asyncio.run(router.projects_screen(start.message, State(), False))
     assert "не читается" in start.message.answers[0][0]
 
 
@@ -594,26 +594,26 @@ def test_bot_project_scrape_skips_name_and_channels_and_runs_on_them(monkeypatch
 
     monkeypatch.setattr(scraping.common, "DEFAULT_OUT", str(tmp_path))
     monkeypatch.setattr(scraped_files, "BASES_DIR", str(tmp_path))
-    calls = _scrapes(monkeypatch)
+    calls = record_scrapes(monkeypatch)
     projects.add("Green", ["@a", "t.me/b"])
-    state = _State({"project_name": "Green"})
+    state = State({"project_name": "Green"})
 
-    go = _SCallback()
-    asyncio.run(_press(go, "scrape", state, _in(state.data.get("project_name"), _pool(), scrapes=JobManager())))
+    go = Callback()
+    asyncio.run(_press(go, "scrape", state, _in(state.data.get("project_name"), worker_pool(), scrapes=JobManager())))
     # one account: taken at once; the channels as if typed and named (no lookup here) -> the dates
     assert state.state == Scrape.date_min and go.message.answers[-1][0].startswith("Пришлите дату «с»")
     assert state.data["name"] == "Green" and state.data["out_dir"] == str(tmp_path)
 
-    asyncio.run(scraping.scrape.scrape_dmin(_Msg(text="01.01.2024"), state))
-    asyncio.run(scraping.scrape.scrape_run(_Msg(text="31.01.2024"), state))
-    asyncio.run(scraping.scrape.scrape_go(_SCallback(), ChoiceCB(scope="scrape_go", value="run"), state, _pool(), None,
-                                   JobManager()))
+    asyncio.run(scraping.scrape.scrape_dmin(Message(text="01.01.2024"), state))
+    asyncio.run(scraping.scrape.scrape_run(Message(text="31.01.2024"), state))
+    asyncio.run(scraping.scrape.scrape_go(Callback(), ChoiceCB(scope="scrape_go", value="run"), state,
+                                          worker_pool(), None, JobManager()))
     [params] = calls
     assert (params.name, params.channels, params.resume) == ("Green", ["@a", "t.me/b"], False)
 
 
 def test_a_flow_started_on_a_screen_leaves_its_other_buttons_working(monkeypatch, tmp_path):
-    """A screen's buttons need nothing a flow clears (they carry their project): 🏷 Переименовать begun and
+    """A screen's buttons need nothing a flow clears (they carry their project): ✏️ Переименовать begun and
     left, ▶️ Скрап on the same 📥 Сбор… screen still runs."""
     from bot.routers import scraping
     from bot.states import Projects, Scrape
@@ -621,12 +621,12 @@ def test_a_flow_started_on_a_screen_leaves_its_other_buttons_working(monkeypatch
     monkeypatch.setattr(scraping.common, "DEFAULT_OUT", str(tmp_path))
     monkeypatch.setattr(scraped_files, "BASES_DIR", str(tmp_path))
     projects.add("Green", ["@a"])
-    state = _State()
-    asyncio.run(_press(_SCallback(), "rename", state))
+    state = State()
+    asyncio.run(_press(Callback(), "rename", state))
     assert state.state == Projects.rename
-    go = _AlertCallback()
-    asyncio.run(_press(go, "scrape", state, _in("Green", _pool(), scrapes=JobManager())))
-    assert state.state == Scrape.date_min and go.alerts == [(None, False)]  # no stale pop-up
+    go = Callback()
+    asyncio.run(_press(go, "scrape", state, _in("Green", worker_pool(), scrapes=JobManager())))
+    assert state.state == Scrape.date_min and go.answers == [(None, False)]  # no stale pop-up
 
 
 def test_bot_project_scrape_offers_to_continue_and_fresh_keeps_the_channels(monkeypatch, tmp_path):
@@ -637,16 +637,16 @@ def test_bot_project_scrape_offers_to_continue_and_fresh_keeps_the_channels(monk
     monkeypatch.setattr(scraped_files, "BASES_DIR", str(tmp_path))
     _checkpoint(tmp_path, "Green")
     projects.add("Green", ["@new"])
-    state = _State({"project_name": "Green"})
+    state = State({"project_name": "Green"})
 
-    go = _SCallback()
-    asyncio.run(_press(go, "scrape", state, _in(state.data.get("project_name"), _pool(), scrapes=JobManager())))
+    go = Callback()
+    asyncio.run(_press(go, "scrape", state, _in(state.data.get("project_name"), worker_pool(), scrapes=JobManager())))
     # in 📥 Сбор's place, as the account's question
     assert state.state == Scrape.resume and "незавершённый скрап «Green»" in go.message.edits[0][0]
 
-    fresh = _SCallback()
-    asyncio.run(scraping.scrape.scrape_resume(fresh, ChoiceCB(scope="scrape_resume", value="fresh"), state, _pool(),
-                                       None, JobManager()))
+    fresh = Callback()
+    asyncio.run(scraping.scrape.scrape_resume(fresh, ChoiceCB(scope="scrape_resume", value="fresh"), state,
+                                              worker_pool(), None, JobManager()))
     assert state.state == Scrape.date_min and state.data["channels"] == "@new"  # not asked again
 
 
@@ -663,17 +663,17 @@ def test_bot_project_without_channels_continues_its_scrape_but_never_starts_it_a
     monkeypatch.setattr(scraping.common, "lookup", lookup)
     _checkpoint(tmp_path, "Green")
     projects.add("Green", [])
-    state = _State({"project_name": "Green"})
+    state = State({"project_name": "Green"})
 
-    go = _SCallback()
-    asyncio.run(_press(go, "scrape", state, _in(state.data.get("project_name"), _pool(), scrapes=JobManager())))
+    go = Callback()
+    asyncio.run(_press(go, "scrape", state, _in(state.data.get("project_name"), worker_pool(), scrapes=JobManager())))
     text, markup = go.message.edits[0]
-    assert _buttons(markup) == ["▶️ Продолжить", "✖️ Отмена"]
+    assert button_texts(markup) == ["▶️ Продолжить", "✖️ Отмена"]
     assert text.endswith(f"🆕 Начать заново нельзя. {projects.NO_CHANNELS_TEXT}")
 
-    stale = _SCallback()
-    asyncio.run(scraping.scrape.scrape_resume(stale, ChoiceCB(scope="scrape_resume", value="fresh"), state, _pool(),
-                                              None, JobManager()))
+    stale = Callback()
+    asyncio.run(scraping.scrape.scrape_resume(stale, ChoiceCB(scope="scrape_resume", value="fresh"), state,
+                                              worker_pool(), None, JobManager()))
     assert [answer for answer, _ in stale.message.answers] == [projects.NO_CHANNELS_TEXT]
     assert state.state is None and projects.unfinished("Green") is not None  # the checkpoint is kept
 
@@ -720,14 +720,14 @@ def test_topup_continues_the_newest_scrape_from_a_week_before_its_end(tmp_path):
 def test_card_offers_the_top_up_and_says_when_its_channels_differ(tmp_path):
     project = projects.add("Green", ["@a"])
     _scraped(tmp_path, "Green", channels=("@old",))
-    card = projects.summary(project, 0)
+    card = project_card.summary(project, 0)
     assert f"⏩ Дособор: с 24.01.2024 по {_today():%d.%m.%Y}" in card
     # one block each, as the card lists its own channels
     assert "Каналы дособора — как в прошлом скрапе (новому каналу нужна вся история: «▶️ Скрап»):\n\n1. @old" \
         in card
 
     _checkpoint(tmp_path, "Green")  # unfinished: continuing it comes first
-    assert "🔄" not in projects.summary(project, 0)
+    assert "🔄" not in project_card.summary(project, 0)
 
 
 def test_bot_top_up_goes_from_the_card_to_the_summary_and_runs_on_the_files_data(monkeypatch, tmp_path):
@@ -736,30 +736,30 @@ def test_bot_top_up_goes_from_the_card_to_the_summary_and_runs_on_the_files_data
 
     router = _router()
     monkeypatch.setattr(scraping.common, "DEFAULT_OUT", str(tmp_path))
-    calls = _scrapes(monkeypatch)
+    calls = record_scrapes(monkeypatch)
     project = projects.add("Green", ["@new"])
     path = _scraped(tmp_path, "Green", channels=("@a",), keyword="war")
-    state = _State()
+    state = State()
 
-    card = _SCallback()
+    card = Callback()
     asyncio.run(router.show_card(card.message, state, conftest.Workspaces(), project))
     asyncio.run(_press(card, "collect", state))
-    assert "⏩ Дособрать" in _buttons(card.message.edits[0][1])
+    assert "⏩ Дособрать" in button_texts(card.message.edits[0][1])
 
-    go = _SCallback()
-    asyncio.run(_press(go, "topup", state, _in(state.data.get("project_name"), _pool(), scrapes=JobManager())))
+    go = Callback()
+    asyncio.run(_press(go, "topup", state, _in(state.data.get("project_name"), worker_pool(), scrapes=JobManager())))
     text, markup = go.message.answers[-1]
     assert state.state == Scrape.confirm
     assert text.startswith("<b>⏩ Дособрать</b> — каналы:\n\n1. @a\n\nПериод: 24.01.2024")
-    assert f"Дособор к {path.name}" in text and _buttons(markup) == ["▶️ Запустить", "🎛 Дополнительно", "✖️ Отмена"]
+    assert f"Дособор к {path.name}" in text and button_texts(markup) == ["▶️ Запустить", "🎛 Дополнительно", "✖️ Отмена"]
 
-    more = _SCallback()
-    asyncio.run(scraping.scrape.scrape_go(more, ChoiceCB(scope="scrape_go", value="more"), state, _pool(), None,
+    more = Callback()
+    asyncio.run(scraping.scrape.scrape_go(more, ChoiceCB(scope="scrape_go", value="more"), state, worker_pool(), None,
                                    JobManager()))
-    assert not any(b.startswith("🔎") for b in _buttons(more.message.edits[0][1]))  # the keyword is fixed
+    assert not any(b.startswith("🔎") for b in button_texts(more.message.edits[0][1]))  # the keyword is fixed
 
-    asyncio.run(scraping.scrape.scrape_option(_SCallback(), ChoiceCB(scope="scrape_opt", value="run"), state,
-                                       _pool(), None, JobManager()))
+    asyncio.run(scraping.scrape.scrape_option(Callback(), ChoiceCB(scope="scrape_opt", value="run"), state,
+                                       worker_pool(), None, JobManager()))
     [params] = calls
     assert (params.name, params.channels, params.keyword, params.extend) == ("Green", ["@a"], "war", str(path))
     assert (params.date_min.date().isoformat(), params.date_max.date()) == ("2024-01-24", _today())
@@ -770,9 +770,9 @@ def test_bot_offers_no_top_up_while_a_scrape_is_unfinished(tmp_path):
     project = projects.add("Green", ["@a"])
     _scraped(tmp_path, "Green")
     _checkpoint(tmp_path, "Green")
-    card = _SCallback()
-    asyncio.run(router.show_card(card.message, _State(), conftest.Workspaces(), project))
-    assert "⏩ Дособрать" not in _buttons(card.message.answers[0][1])
+    card = Callback()
+    asyncio.run(router.show_card(card.message, State(), conftest.Workspaces(), project))
+    assert "⏩ Дособрать" not in button_texts(card.message.answers[0][1])
 
 
 # --- the card runs the sections' flows on the project's files only ------------------------------
@@ -804,21 +804,10 @@ def _two_projects(tmp_path):
 
 
 def _card_action(action, state, pool=None):
-    callback = _AlertCallback()
-    asyncio.run(_press(callback, action, state, _in(state.data.get("project_name"), pool or _pool(),
+    callback = Callback()
+    asyncio.run(_press(callback, action, state, _in(state.data.get("project_name"), pool or worker_pool(),
                                                     scrapes=JobManager())))
     return callback
-
-
-class _AlertCallback(_SCallback):
-    """A tap that keeps what the bot answered it with: a pop-up's text."""
-
-    def __init__(self):
-        super().__init__()
-        self.alerts = []
-
-    async def answer(self, text=None, show_alert=False, **kwargs):
-        self.alerts.append((text, show_alert))
 
 
 def test_the_top_up_button_reads_the_posts_file_off_the_event_loop(tmp_path, monkeypatch):
@@ -833,46 +822,51 @@ def test_the_top_up_button_reads_the_posts_file_off_the_event_loop(tmp_path, mon
         return None  # its posts file gone meanwhile
 
     monkeypatch.setattr(projects, "topup", topup)
-    callback = _card_action("topup", _State({"project_name": "Green"}))
+    callback = _card_action("topup", State({"project_name": "Green"}))
     assert threads and threads[0] is not threading.main_thread()
     # in a pop-up over 📥 Сбор, nothing run
-    assert callback.alerts == [("Дособирать не к чему: у проекта нет готового файла постов.", True)]
+    assert callback.answers == [("Дособирать не к чему: у проекта нет готового файла постов.", True)]
     assert callback.message.answers == []
 
 
 def test_card_shows_every_function_and_says_what_to_collect_first(tmp_path):
     router = _router()
     project = projects.add("Green", ["@a"])
-    card = _SCallback()
-    asyncio.run(router.show_card(card.message, _State(), conftest.Workspaces(), project))
-    assert _buttons(card.message.answers[0][1]) == CARD_BUTTONS
-    # no files yet: every function in its section; the base's risky ones marked (its upload and clearing are
-    # not), and the mark explained
-    state = _State({"project_name": "Green"})
-    collect, base = _SCallback(), _SCallback()
+    card = Callback()
+    asyncio.run(router.show_card(card.message, State(), conftest.Workspaces(), project))
+    assert button_texts(card.message.answers[0][1]) == CARD_BUTTONS
+    # no files yet: every function in its section; the mailings' risky ones marked (the base's upload and
+    # clearing are not), and the mark explained
+    state = State({"project_name": "Green"})
+    collect, base = Callback(), Callback()
     asyncio.run(_press(collect, "collect", state))
-    assert _buttons(collect.message.edits[0][1]) == [
-        "📢 Каналы", "▶️ Скрап", "👥 Участники групп", "🔍 Верификация", "📈 Анализ", "⬅️ Назад"]
+    assert button_texts(collect.message.edits[0][1]) == [
+        "📢 Каналы", "▶️ Скрап", "👥 Участники", "🔍 Верификация", "🔬 Анализ", "⬅️ Назад"]
     assert RISK_NOTE not in collect.message.edits[0][0]
     asyncio.run(_press(base, "base", state))
     text, markup = base.message.edits[0]
-    assert _buttons(markup) == ["📄 Свой список", "📦 Скачать базу", "📇 В контакты", "📨 Рассылка",
-                                "📬 Автоответ ›", "🧪 Гипотезы ›", "⬅️ Назад"]  # no 🧹
-    assert text.startswith("📁 <b>Green</b> › <b>🎯 База и рассылка</b>\n\n🎯 Базы пока нет — сначала") and \
-        text.endswith(f"<i>{RISK_NOTE}</i>")
+    assert button_texts(markup) == ["📄 Свой список", "📦 Скачать базу", "⬅️ Назад"]  # no 🧹
+    assert text.startswith("📁 <b>Green</b> › <b>🎯 База</b>\n\n🎯 Базы пока нет — сначала") and RISK_NOTE not in text
+    mailings = Callback()
+    asyncio.run(_press(mailings, "mailing", state))
+    text, markup = mailings.message.edits[0]
+    assert button_texts(markup) == ["📇 В контакты", "📨 Рассылка", "🔁 Дожим", "✈️ Автопилот ›", "⬅️ Назад"]
+    # its screens are no workers' actions: each risky function marked, not the title
+    assert text.startswith("📁 <b>Green</b> › <b>📣 Рассылки</b>\n\n🎯 Базы пока нет — сначала") and \
+        "<b>📨 Рассылка</b> ⚠️" in text and text.endswith(f"<i>{RISK_NOTE}</i>")
 
-    no_base = "У проекта ещё нет базы — сначала «▶️ Скрап», «👥 Участники групп» или «📄 Свой список»."
+    no_base = "У проекта ещё нет базы — сначала «▶️ Скрап», «👥 Участники» или «📄 Свой список»."
     for action, why in (("verify", "У проекта ещё нет файла постов — сначала «▶️ Скрап»."), ("mail", no_base),
                         ("exportbase", no_base)):
-        tap = _AlertCallback()
+        tap = Callback()
         asyncio.run(_press(tap, action, state))
-        assert tap.alerts == [(why, True)] and tap.message.answers == []  # a pop-up over the card, nothing run
+        assert tap.answers == [(why, True)] and tap.message.answers == []  # a pop-up over the card, nothing run
         assert state.state is None
 
     _scraped_files(tmp_path)  # a base and a posts file: they run
-    tap = _AlertCallback()
+    tap = Callback()
     asyncio.run(_press(tap, "verify", state))
-    assert tap.alerts == [(None, False)] and tap.message.answers
+    assert tap.answers == [(None, False)] and tap.message.answers
 
 
 def test_the_scraper_s_functions_of_a_project_without_accounts_say_so_in_a_pop_up(tmp_path, monkeypatch):
@@ -882,10 +876,10 @@ def test_the_scraper_s_functions_of_a_project_without_accounts_say_so_in_a_pop_u
     monkeypatch.setattr(scraped_files, "BASES_DIR", str(tmp_path))
     projects.add("Green", ["@a"])
     _scraped_files(tmp_path)  # a posts file: the verify has what to check
-    state = _State({"project_name": "Green"})
+    state = State({"project_name": "Green"})
     for action in ("scrape", "members", "verify"):
         tap = _card_action(action, state, _pool_of())
-        assert tap.alerts == [(scraping.common.NO_ACCOUNTS, True)], action
+        assert tap.answers == [(scraping.common.NO_ACCOUNTS, True)], action
         assert tap.message.answers == [] and tap.message.edits == [] and state.state is None, action
 
 
@@ -894,16 +888,16 @@ def test_card_mailing_offers_the_project_s_bases_only(tmp_path):
     from bot.states import PmMailing
 
     _two_projects(tmp_path)
-    state = _State({"project_name": "Green"})
+    state = State({"project_name": "Green"})
     callback = _card_action("mail", state)
-    # it waits for a list or a path too: a new message, 🎯 База и рассылка stays above it
+    # it waits for a list or a path too: a new message, 📣 Рассылки stays above it
     text, markup = callback.message.answers[-1]
     assert not callback.message.edits
-    assert _buttons(markup) == ["📚 Вся база · 2", "📄 participants · 01.01.2024-31.01.2024 · 2",
+    assert button_texts(markup) == ["📚 Вся база · 2", "📄 participants · 01.01.2024-31.01.2024 · 2",
                                 "📄 assets/targets.txt", "✖️ Отмена"]
     assert state.state == PmMailing.path
 
-    pick = _SCallback()
+    pick = Callback()
     asyncio.run(mailing.mail_base(pick, ChoiceCB(scope="mail_base", value="0"), state))
     assert state.data["path"] == str(tmp_path / "Green_participants_01.01.2024-31.01.2024.parquet")
     assert pick.message.edits[0][0] == "Пропустить тех, кому уже писали раньше?"  # the mailing goes on as usual
@@ -913,8 +907,8 @@ def test_card_contacts_offer_the_project_s_bases_only_and_need_workers(tmp_path,
     from bot.routers import audience
 
     _two_projects(tmp_path)
-    no_workers = _card_action("contacts", _State({"project_name": "Green"}), pool=_pool_of())
-    [(text, popup)] = no_workers.alerts  # over the screen, nothing asked
+    no_workers = _card_action("contacts", State({"project_name": "Green"}), pool=_pool_of())
+    [(text, popup)] = no_workers.answers  # over the screen, nothing asked
     assert popup and text.startswith("У проекта нет воркеров. Добавьте: ") and not no_workers.message.answers
 
     launched = []
@@ -923,33 +917,33 @@ def test_card_contacts_offer_the_project_s_bases_only_and_need_workers(tmp_path,
         launched.append(path)
 
     monkeypatch.setattr(audience, "_launch", launch)
-    state = _State({"project_name": "Green"})
+    state = State({"project_name": "Green"})
     callback = _card_action("contacts", state)
-    assert _buttons(callback.message.answers[-1][1]) == [  # a new message: it waits for a path too
+    assert button_texts(callback.message.answers[-1][1]) == [  # a new message: it waits for a path too
         "📚 Вся база · 2", "📄 participants · 01.01.2024-31.01.2024 · 2", "📄 assets/contacts.parquet", "✖️ Отмена"]
-    asyncio.run(audience.run_base(_SCallback(), ChoiceCB(scope="contacts_base", value="0"), state, _pool(),
+    asyncio.run(audience.run_base(Callback(), ChoiceCB(scope="contacts_base", value="0"), state, worker_pool(),
                                   {}, ns(active=False)))
     assert launched == [str(tmp_path / "Green_participants_01.01.2024-31.01.2024.parquet")]
 
 
 def test_card_verify_offers_the_project_s_posts_only(tmp_path):
     _two_projects(tmp_path)
-    callback = _card_action("verify", _State({"project_name": "Green"}))  # one account: taken at once
-    assert _buttons(callback.message.answers[-1][1]) == ["📄 posts · 01.01.2024-31.01.2024 · 2", "✖️ Отмена"]
+    callback = _card_action("verify", State({"project_name": "Green"}))  # one account: taken at once
+    assert button_texts(callback.message.answers[-1][1]) == ["📄 posts · 01.01.2024-31.01.2024 · 2", "✖️ Отмена"]
 
 
 def test_card_analysis_offers_the_project_s_files_only(tmp_path):
     from bot.routers import scraping
 
     _two_projects(tmp_path)
-    state = _State({"project_name": "Green"})
+    state = State({"project_name": "Green"})
     menu = _card_action("analysis", state).message.edits[-1][1]
-    links = _SCallback()
+    links = Callback()
     asyncio.run(scraping.analysis.analysis_tool(links, _tap(menu, "🔗 Ссылки на другие каналы"), state))
-    assert _buttons(links.message.answers[0][1]) == ["📄 posts · 01.01.2024-31.01.2024 · 2", "✖️ Отмена"]
-    read = _SCallback()
+    assert button_texts(links.message.answers[0][1]) == ["📄 posts · 01.01.2024-31.01.2024 · 2", "✖️ Отмена"]
+    read = Callback()
     asyncio.run(scraping.analysis.analysis_tool(read, _tap(menu, "👀 Посмотреть файл"), state))
-    assert sorted(_buttons(read.message.answers[0][1])[:-1]) == ["📄 participants · 01.01.2024-31.01.2024 · 2",
+    assert sorted(button_texts(read.message.answers[0][1])[:-1]) == ["📄 participants · 01.01.2024-31.01.2024 · 2",
                                                                  "📄 posts · 01.01.2024-31.01.2024 · 2"]
 
 
@@ -966,20 +960,20 @@ def test_project_analysis_menu_keeps_its_project(tmp_path):
 
     _two_projects(tmp_path)
     other = projects.add("Other", ["@o"])
-    state = _State({"project_name": "Green"})
+    state = State({"project_name": "Green"})
     menu = _card_action("analysis", state).message.edits[-1][1]
 
-    read = _SCallback()  # a run: 👀 the project's posts file
+    read = Callback()  # a run: 👀 the project's posts file
     asyncio.run(scraping.analysis.analysis_tool(read, _tap(menu, "👀 Посмотреть файл"), state))
     asyncio.run(scraping.analysis.analysis_file_pick(read, ChoiceCB(scope="an_file", value="0"), state, JobManager()))
-    assert read.message.answers[-1][0] == "✅ 👀 Посмотреть файл: готово."
+    assert read.message.answers[-1][0] == "✅ Готово: 👀 Посмотреть файл"
 
-    links = _SCallback()  # the same menu after the run: still the project's files only
+    links = Callback()  # the same menu after the run: still the project's files only
     asyncio.run(scraping.analysis.analysis_tool(links, _tap(menu, "🔗 Ссылки на другие каналы"), state))
-    assert _buttons(links.message.answers[0][1]) == ["📄 posts · 01.01.2024-31.01.2024 · 2", "✖️ Отмена"]
+    assert button_texts(links.message.answers[0][1]) == ["📄 posts · 01.01.2024-31.01.2024 · 2", "✖️ Отмена"]
 
-    asyncio.run(scraping.analysis.analysis_project(_SCallback().message, state, other))  # Other's menu since
-    alerts, stale = [], _SCallback()
+    asyncio.run(scraping.analysis.analysis_project(Callback().message, state, other))  # Other's menu since
+    alerts, stale = [], Callback()
     stale.answer = lambda text=None, **kwargs: alerts.append(text) or asyncio.sleep(0)
     asyncio.run(scraping.analysis.analysis_tool(stale, _tap(menu, "🔗 Ссылки на другие каналы"), state))
     assert alerts == [STALE_BUTTON] and stale.message.answers == []
@@ -1094,17 +1088,17 @@ def test_bot_renames_a_project_from_its_card(tmp_path):
 
     router = _router()
     _green_on_disk(tmp_path)
-    state = _State({"project_name": "Green", "project_names": ["Green", "Green_x"]})
+    state = State({"project_name": "Green", "project_names": ["Green", "Green_x"]})
     _card_action("rename", state)
     assert state.state == Projects.rename
 
-    bad = _Msg(text="Green_x")
+    bad = Message(text="Green_x")
     asyncio.run(router.project_rename(bad, state, _in("Green", scrapes=JobManager(), analyses=JobManager())))
-    assert "Не подходит: проект с таким именем уже есть" in bad.answers[0][0] and state.state == Projects.rename
+    assert "Не подходит: проект с таким именем уже есть" in bad.shown[0][0] and state.state == Projects.rename
 
-    done = _Msg(text="Blue")
+    done = Message(text="Blue")
     asyncio.run(router.project_rename(done, state, _in("Green", scrapes=JobManager(), analyses=JobManager())))
-    [(screen, _)] = done.answers  # 🛠 Управление, the result above it
+    [(screen, _)] = done.shown  # 🛠 Управление, the result above it
     assert screen.startswith(f"✅ Проект «Green» теперь «Blue». Переименовано файлов и папок: {len(GREEN) + 2}."
                              f"\n\n📁 <b>Blue</b> › <b>{MANAGE}</b>")
     assert state.data["project_names"] == ["Blue", "Green_x"]  # the list's buttons follow the rename
@@ -1120,14 +1114,14 @@ def test_bot_wont_rename_while_a_scraper_or_analysis_job_runs(tmp_path, slot):
     _green_on_disk(tmp_path)
     before = _bases(tmp_path)
     jobs = {"scrapes": JobManager(), "analyses": JobManager()}
-    assert jobs[slot].acquire("👥 Участники групп", cancelable=False, timeout=0)
-    state = _State({"project_name": "Green", "project_names": ["Green", "Green_x"]})
+    assert jobs[slot].acquire("👥 Участники", cancelable=False, timeout=0)
+    state = State({"project_name": "Green", "project_names": ["Green", "Green_x"]})
     state.state = Projects.rename
 
-    msg = _Msg(text="Blue")
+    msg = Message(text="Blue")
     asyncio.run(router.project_rename(msg, state, _in("Green", scrapes=jobs["scrapes"], analyses=jobs["analyses"])))
 
-    assert msg.answers[0][0] == ("⛔ Занято: идёт «👥 Участники групп». Дождитесь окончания или остановите в "
+    assert msg.shown[0][0] == ("⛔ Занято: идёт «👥 Участники». Дождитесь окончания или остановите в "
                                  "📊 Задачи.\nКогда она закончится, пришлите имя ещё раз.")
     assert state.state == Projects.rename  # the name can be sent again
     assert _bases(tmp_path) == before and [p.name for p in projects.load()] == ["Green", "Green_x"]
@@ -1149,7 +1143,7 @@ def test_every_analysis_output_is_renamed_with_its_project():
 # --- the channels' names on the card ----------------------------------------------------------
 
 def _info(raw, title=None, problem=None, chat_id=None, username=None):
-    from scraper.scrape import ChatInfo
+    from scraper.channels import ChatInfo
 
     return ChatInfo(raw, title, problem, chat_id, username)
 
@@ -1182,7 +1176,7 @@ def test_a_check_names_every_chat_of_the_project_s_work_and_writes_only_a_change
         "t.me/+join": {"title": "«Клуб»", "id": None, "username": None},
         "@other": {"title": "«Чужой»", "id": -1009, "username": "other"},  # shown by name in the flows too
     }
-    assert projects.chat_list(project, ["@other", "@x"]) == "1. «Чужой»\n👤 @other · 🆔 -1009\n\n2. @x"
+    assert project_card.chat_list(project, ["@other", "@x"]) == "1. «Чужой»\n👤 @other · 🆔 <code>-1009</code>\n\n2. @x"
     mtime = os.stat(projects.PATH).st_mtime_ns
     projects.remember("Green", [_info("@a", "«Канал А»", None, -1001, "a")])  # nothing new
     projects.remember("Nope", [_info("@a", "«Канал А»")])  # no such project
@@ -1192,7 +1186,7 @@ def test_a_check_names_every_chat_of_the_project_s_work_and_writes_only_a_change
 def test_new_channels_keep_the_names_checked_and_an_old_file_still_reads():
     with open(projects.PATH, "w", encoding="utf-8") as file:  # written before the names were kept
         json.dump([{"name": "Green", "channels": ["@a", "@b"]}], file)
-    assert projects.load() == [projects.Project("Green", ["@a", "@b"])]  # no id until migrate()
+    assert projects.load() == [projects.Project("Green", ["@a", "@b"])]
     projects.remember("Green", [_info("@a", "«Канал А»", None, -1001, "a"), _info("@b", "«Канал Б»")])
     # a channel dropped and added back, or shown in a flow, is still named
     assert set(projects.set_channels("Green", ["@b", "@c"]).chats) == {"@a", "@b"}
@@ -1205,9 +1199,9 @@ def test_the_card_lists_the_channels_as_the_accounts_list_does(tmp_path, monkeyp
                                 _info("-1001629147115", "«Цитадель»", None, -1001629147115),
                                 _info("t.me/+join", "«Клуб»", "аккаунт не состоит в чате — вступите")])
     [project] = projects.load()
-    assert projects.collect_text(project) == (
-        "1. «Канал А»\n👤 @a · 🆔 -1001\n\n"
-        "2. «Цитадель»\n🆔 -1001629147115\n\n"
+    assert project_card.collect_text(project) == (
+        "1. «Канал А»\n👤 @a · 🆔 <code>-1001</code>\n\n"
+        "2. «Цитадель»\n🆔 <code>-1001629147115</code>\n\n"
         "3. «Клуб»\n🔗 t.me/+join\n\n"  # no problem kept: it is the checking account's
         "4. @new\n❔ название — при «▶️ Скрап»\n\n"
         "📂 Файлов скрапа пока нет.")
@@ -1216,7 +1210,7 @@ def test_the_card_lists_the_channels_as_the_accounts_list_does(tmp_path, monkeyp
 def test_a_card_lists_twenty_channels_then_counts_the_rest(tmp_path, monkeypatch):
     monkeypatch.setattr(scraped_files, "BASES_DIR", str(tmp_path))
     project = projects.add("Big", [f"@c{i}" for i in range(25)])
-    card = projects.collect_text(project)
+    card = project_card.collect_text(project)
     assert "20. @c19\n" in card and "@c20" not in card and "… и ещё 5" in card
 
 
@@ -1231,24 +1225,23 @@ def test_the_bot_s_project_scrape_names_the_channels_on_its_card(monkeypatch, tm
 
     monkeypatch.setattr(scraping.common, "lookup", lookup)
     projects.add("Green", ["@a", "t.me/b"])
-    state = _State({"project_name": "Green"})
-    go = _SCallback()
-    asyncio.run(_press(go, "scrape", state, _in(state.data.get("project_name"), _pool(), scrapes=JobManager())))
+    state = State({"project_name": "Green"})
+    go = Callback()
+    asyncio.run(_press(go, "scrape", state, _in(state.data.get("project_name"), worker_pool(), scrapes=JobManager())))
     assert "1. «Канал А»\n👤 @a · 🆔 <code>-1001</code>" in go.message.answers[-2][0]  # as on the card
-    card = projects.collect_text(projects.load()[0])
-    assert "1. «Канал А»\n👤 @a · 🆔 -1001\n\n2. «Канал Б»\n🔗 t.me/b · 🆔 -1002" in card
+    card = project_card.collect_text(projects.load()[0])
+    assert "1. «Канал А»\n👤 @a · 🆔 <code>-1001</code>\n\n2. «Канал Б»\n🔗 t.me/b · 🆔 <code>-1002</code>" in card
 
 
-def test_the_bot_s_card_copies_ids_and_its_plain_text_has_no_tags(tmp_path, monkeypatch):
+def test_the_bot_s_card_copies_ids_and_escapes_names(tmp_path, monkeypatch):
     monkeypatch.setattr(scraped_files, "BASES_DIR", str(tmp_path))
     projects.add("A&B", ["-1001629147115", "@new"])
     projects.remember("A&B", [_info("-1001629147115", "«Берлога <1>»", None, -1001629147115)])
     [project] = projects.load()
-    assert projects.summary(project, 0, html=True).startswith(
-        f"📁 <b>A&amp;B</b>\n\n{NO_WORKERS}\n\n{projects.base_line(project)}\n\n📢 Каналы — 2")
-    assert projects.collect_text(project, html=True).startswith(
+    assert project_card.summary(project, 0).startswith(
+        f"📁 <b>A&amp;B</b>\n\n{NO_WORKERS}\n\n{project_card.base_line(project)}\n\n📢 Каналы — 2")
+    assert project_card.collect_text(project).startswith(
         "1. «Берлога &lt;1&gt;»\n🆔 <code>-1001629147115</code>\n\n2. @new\n")
-    assert "<code>" not in projects.collect_text(project) and "&amp;" not in projects.summary(project, 0)
 
     class Msg:
         def __init__(self):
@@ -1290,52 +1283,52 @@ def test_bot_uploads_a_list_and_the_mailing_offers_it(tmp_path):
 
     router = _router()
     projects.add("Clients", [])
-    state = _State({"project_name": "Clients"})
-    ask = _SCallback()
+    state = State({"project_name": "Clients"})
+    ask = Callback()
     asyncio.run(_press(ask, "upload", state))
     assert state.state == Projects.upload and "по одному @username" in ask.message.answers[0][0]
 
-    pasted = _Msg(text="@anna_k\n@bobby\nне имя")
+    pasted = Message(text="@anna_k\n@bobby\nне имя")
     asyncio.run(router.project_upload(pasted, state, _in(state.data.get("project_name"))))
-    [(screen, _)] = pasted.answers  # 🎯 База и рассылка, where the list was uploaded from, the result above it
+    [(screen, _)] = pasted.shown  # 🎯 База, where the list was uploaded from, the result above it
     assert screen.startswith("✅ В список проекта добавлено: 2, всего в нём: 2. Пропущено строк: 1 — не @username, "
                              f"не ссылка t.me и не номер.\n\n📁 <b>Clients</b> › <b>{BASE}</b>")
-    assert "🎯 База: людей 2 (без повторов) · написали 0 · в контактах 0" in screen and "• list · 2" in screen
+    assert "🎯 База: людей 2 (без повторов)" in screen and "• list · 2" in screen
     # a list has no IDs: the mailing, not the contacts, which say why
-    contacts = _AlertCallback()
+    contacts = Callback()
     asyncio.run(_press(contacts, "contacts", state))
-    assert contacts.alerts[0][0].endswith("Загруженный список для контактов не подходит: в нём нет ID.")
+    assert contacts.answers[0][0].endswith("Загруженный список для контактов не подходит: в нём нет ID.")
 
-    asyncio.run(_press(_SCallback(), "upload", state))
-    sent = _Msg(document=ns(file_id="f", file_name="more.TXT", file_size=20), content="@bobby\n@carlos\n".encode())
+    asyncio.run(_press(Callback(), "upload", state))
+    sent = Message(document=ns(file_id="f", file_name="more.TXT", file_size=20), file="@bobby\n@carlos\n".encode())
     asyncio.run(router.project_upload(sent, state, _in(state.data.get("project_name"))))
-    assert sent.answers[0][0].startswith("✅ В список проекта добавлено: 1, всего в нём: 3.\n\n")
+    assert sent.shown[0][0].startswith("✅ В список проекта добавлено: 1, всего в нём: 3.\n\n")
 
-    mail = _SCallback()
+    mail = Callback()
     asyncio.run(_press(mail, "mail", state))
-    assert _buttons(mail.message.answers[-1][1]) == ["📚 Вся база · 3", "📄 list · 3", "📄 assets/targets.txt",
+    assert button_texts(mail.message.answers[-1][1]) == ["📚 Вся база · 3", "📄 list · 3", "📄 assets/targets.txt",
                                                    "✖️ Отмена"]
-    asyncio.run(mailing.mail_base(_SCallback(), ChoiceCB(scope="mail_base", value="0"), state))
+    asyncio.run(mailing.mail_base(Callback(), ChoiceCB(scope="mail_base", value="0"), state))
     assert state.data["path"] == str(tmp_path / "Clients_participants_list.txt")
 
 
 def test_bot_asks_again_for_a_list_with_no_one_in_it():
     router = _router()
     projects.add("Clients", [])
-    state = _State({"project_name": "Clients"})
-    nothing = _Msg(text="привет\n-")
+    state = State({"project_name": "Clients"})
+    nothing = Message(text="привет\n-")
     asyncio.run(router.project_upload(nothing, state, _in(state.data.get("project_name"))))
-    assert nothing.answers == [("Ни одного @username, ссылки t.me или номера в списке. Пришлите ещё раз:", None)]
-    other = _Msg(document=ns(file_name="list.csv", file_size=20))
+    assert nothing.shown == [("Ни одного @username, ссылки t.me или номера в списке. Пришлите ещё раз:", None)]
+    other = Message(document=ns(file_name="list.csv", file_size=20))
     asyncio.run(router.project_upload(other, state, _in(state.data.get("project_name"))))
-    assert other.answers == [("Нужен .txt файл или список текстом. Пришлите ещё раз:", None)]
+    assert other.shown == [("Нужен .txt файл или список текстом. Пришлите ещё раз:", None)]
     assert not scraped_files.list_path("Clients").exists()
 
 
 # --- a typed channel that can't be one is caught as it is typed -------------------------------------
 
 def test_what_can_t_be_a_channel_is_caught():
-    from scraper.scrape import bad_channels, parse_channels
+    from scraper.channels import bad_channels, parse_channels
 
     good = "@chan durov t.me/+AbC https://t.me/c/123/4 -1001629147115 telegram.me/x 123"
     assert bad_channels(parse_channels(good)) == []
@@ -1344,18 +1337,18 @@ def test_what_can_t_be_a_channel_is_caught():
 
 def test_bot_asks_again_for_channels_that_can_t_be_ones():
     router = _router()
-    state = _State({"new_name": "Green"})
-    typed = _Msg(text="@a, -, канал")
+    state = State({"new_name": "Green"})
+    typed = Message(text="@a, -, канал")
     asyncio.run(router.project_channels(typed, state, conftest.Workspaces()))
-    assert typed.answers == [("Не похоже на канал: «-», «канал» — нужен @username, ссылка t.me или числовой id. "
+    assert typed.shown == [("Не похоже на канал: «-», «канал» — нужен @username, ссылка t.me или числовой id. "
                               "Пришлите список ещё раз:", None)]
     assert projects.load() == []
 
     projects.add("A", ["@a"])
-    state = _State({"project_name": "A"})
-    edited = _Msg(text="@b —")
+    state = State({"project_name": "A"})
+    edited = Message(text="@b —")
     asyncio.run(router.project_edit(edited, state, _in(state.data.get("project_name"))))
-    assert edited.answers[0][0].startswith("Не похоже на канал: «—»") and projects.load()[0].channels == ["@a"]
+    assert edited.shown[0][0].startswith("Не похоже на канал: «—»") and projects.load()[0].channels == ["@a"]
 
 
 # --- 🧹 Очистить: the bases only ever added to, moved out of the project's way -------------------------
@@ -1373,8 +1366,8 @@ def test_bot_card_sums_up_the_workers_warmup_and_the_base():
     sessions = Path(conftest.home()) / "sessions"
     sessions.mkdir(parents=True)
     (sessions / "w1.session").touch()
-    card = _SCallback()
-    asyncio.run(_router().show_card(card.message, _State(), _in("Green", _pool_of(str(sessions / "w1.session"))),
+    card = Callback()
+    asyncio.run(_router().show_card(card.message, State(), _in("Green", _pool_of(str(sessions / "w1.session"))),
                                     project))
     text = card.message.answers[0][0]
     assert "🤖 Воркеров: 1 · ✅ Прогрето 0 из 1\n\n🎯 Базы пока нет" in text
@@ -1384,7 +1377,7 @@ def test_base_line_counts_the_people_whom_the_mailing_wrote_to_and_the_contacts(
     from modules import contacts_ledger, json_file
 
     project = projects.add("Clients", [])
-    assert projects.base_line(project) == ("🎯 Базы пока нет — сначала «▶️ Скрап», «👥 Участники групп» "
+    assert project_card.base_line(project) == ("🎯 Базы пока нет — сначала «▶️ Скрап», «👥 Участники» "
                                            "или «📄 Свой список».")
     _members_base(tmp_path, "Clients", rows=3)
     projects.add_to_list("Clients", ["@anna_k", "@bobby"])
@@ -1392,8 +1385,8 @@ def test_base_line_counts_the_people_whom_the_mailing_wrote_to_and_the_contacts(
     json_file.save(f"{projects.home(project)}/pm_mailing.json",
                    {"1": {"count": 1}, "2": {"count": 2}, "3": {"count": 0, "gone": "2026-01-01"}})
     contacts_ledger.save(projects.home(project), {"1": 111})
-    assert projects.base_line(project) == "🎯 База: людей 5 (без повторов) · написали 2 · в контактах 1"
-    text = projects.base_text(project, html=True)
+    assert project_card.base_line(project) == "🎯 База: людей 5 (без повторов) · написали 2 · в контактах 1"
+    text = project_card.base_text(project)
     assert text.startswith("🎯 База: людей 5") and "• participants · members · 3" in text and "• list · 2" in text
 
 
@@ -1407,9 +1400,9 @@ def test_a_ledger_broken_by_hand_leaves_the_card_open_and_says_which(tmp_path):
         path = f"{projects.home(project)}/{name}"
         with open(path, "w", encoding="utf-8") as file:
             file.write("{broken")
-        line = projects.base_line(project)
+        line = project_card.base_line(project)
         assert line.startswith("🎯 База: людей 3 (без повторов) · ") and f"⚠️ {name} не читается" in line
-        assert line in projects.summary(project, 0)
+        assert line in project_card.summary(project, 0)
         os.remove(path)
 
 
@@ -1429,44 +1422,44 @@ def test_clear_moves_the_file_to_previous_where_it_can_be_taken_back(tmp_path):
 def test_bot_clears_a_list_after_its_confirmation(tmp_path):
     router = _router()
     projects.add("Clients", [])
-    state = _State({"project_name": "Clients"})
-    base = _SCallback()
+    state = State({"project_name": "Clients"})
+    base = Callback()
     asyncio.run(_press(base, "base", state))
-    assert "🧹 Очистить базу" not in _buttons(base.message.edits[0][1])  # nothing to clear yet
+    assert "🧹 Очистить базу" not in button_texts(base.message.edits[0][1])  # nothing to clear yet
 
     _members_base(tmp_path, "Clients", rows=3)
     projects.add_to_list("Clients", ["@anna_k", "@bobby"])
-    ask = _SCallback()
+    ask = Callback()
     asyncio.run(_press(ask, "clear", state))
     text, offer = ask.message.edits[0]  # in 📨's place
-    assert "Clients_previous/" in text and _buttons(offer) == ["🧹 Участники групп · 3", "🧹 Список · 2",
+    assert "Clients_previous/" in text and button_texts(offer) == ["🧹 Участники групп · 3", "🧹 Список · 2",
                                                                "✖️ Отмена"]
 
     def tap(label):  # a button of the confirmation shown last
         return ChoiceCB.unpack(next(b for row in offer.inline_keyboard for b in row if b.text == label).callback_data)
 
-    back = _SCallback()
+    back = Callback()
     asyncio.run(router.project_clear(back, tap("✖️ Отмена"), state, conftest.Workspaces(scrapes=JobManager())))
-    assert back.message.edits[0][0].startswith("📁 <b>Clients</b> › <b>🎯 База и рассылка</b>")
+    assert back.message.edits[0][0].startswith("📁 <b>Clients</b> › <b>🎯 База</b>")
     assert scraped_files.list_path("Clients").exists()
 
     asyncio.run(_press(ask, "clear", state))
     offer = ask.message.edits[-1][1]
-    done = _SCallback()
+    done = Callback()
     asyncio.run(router.project_clear(done, tap("🧹 Список · 2"), state, conftest.Workspaces(scrapes=JobManager())))
     text, markup = done.message.edits[0]
     assert text.startswith("✅ Очищено: список. Файл — в ") and "Clients_previous" in text
     assert not scraped_files.list_path("Clients").exists() and scraped_files.members_base("Clients").exists()
-    assert f"› <b>{BASE}</b>" in text  # 🎯 База и рассылка, under the note
+    assert f"› <b>{BASE}</b>" in text  # 🎯 База, under the note
 
-    stale = _AlertCallback()  # the confirmation's button once another card is shown: nothing cleared
+    stale = Callback()  # the confirmation's button once another card is shown: nothing cleared
     asyncio.run(router.project_clear(stale, tap("🧹 Участники групп · 3"), state,
                                      conftest.Workspaces(scrapes=JobManager())))
-    assert stale.alerts[0][0].startswith("Кнопка устарела") and scraped_files.members_base("Clients").exists()
-    base = _SCallback()
+    assert stale.answers[0][0].startswith("Кнопка устарела") and scraped_files.members_base("Clients").exists()
+    base = Callback()
     asyncio.run(_press(base, "base", state))
     text, markup = base.message.edits[0]
-    assert "🧹 Очистить базу" in _buttons(markup)  # the members' base is left
+    assert "🧹 Очистить базу" in button_texts(markup)  # the members' base is left
     assert "<b>🧹 Очистить базу</b> — участники групп или загруженный список уходят в " \
            "&lt;имя&gt;_previous/, оттуда их можно вернуть" in text
 
@@ -1475,16 +1468,16 @@ def test_bot_wont_clear_while_members_are_collected(tmp_path):
     router = _router()
     projects.add("Clients", [])
     _members_base(tmp_path, "Clients")
-    state = _State({"project_name": "Clients"})
-    ask = _SCallback()
+    state = State({"project_name": "Clients"})
+    ask = Callback()
     asyncio.run(_press(ask, "clear", state))
     members = ChoiceCB.unpack(ask.message.edits[0][1].inline_keyboard[0][0].callback_data)
     scrapes = JobManager()
-    scrapes.acquire("👥 Участники групп", cancelable=False, timeout=0)
-    busy = _AlertCallback()
+    scrapes.acquire("👥 Участники", cancelable=False, timeout=0)
+    busy = Callback()
     asyncio.run(router.project_clear(busy, members, state, conftest.Workspaces(scrapes=scrapes)))
     # in a pop-up over the confirmation, which stays: it can be tapped again once the job is over
-    assert busy.alerts == [("⛔ Занято: идёт «👥 Участники групп». Дождитесь окончания или остановите в 📊 Задачи.",
+    assert busy.answers == [("⛔ Занято: идёт «👥 Участники». Дождитесь окончания или остановите в 📊 Задачи.",
                             True)]
     assert busy.message.answers == [] and busy.message.edits == []
     assert scraped_files.members_base("Clients").exists()
@@ -1495,8 +1488,8 @@ def test_bot_wont_clear_while_members_are_collected(tmp_path):
 def test_the_channels_prompt_shows_them_by_name_and_as_a_list_to_copy():
     projects.add("Green", ["-1001629147115", "@b"])
     projects.remember("Green", [_info("-1001629147115", "«Берлога»", None, -1001629147115)])
-    state = _State({"project_name": "Green"})
-    ask = _SCallback()
+    state = State({"project_name": "Green"})
+    ask = Callback()
     asyncio.run(_press(ask, "channels", state))
     text = ask.message.answers[0][0]
     assert text.startswith("<b>📢 Каналы</b> — сейчас:\n\n1. «Берлога»\n🆔 <code>-1001629147115</code>\n\n2. @b\n\n")
@@ -1506,29 +1499,29 @@ def test_the_channels_prompt_shows_them_by_name_and_as_a_list_to_copy():
 def test_a_chat_list_is_kept_within_its_limit():
     project = projects.Project("Green", [])
     raws = [f"@chan{i}" for i in range(25)]
-    listed = projects.chat_list(project, raws)
+    listed = project_card.chat_list(project, raws)
     assert listed.startswith("1. @chan0\n\n2. @chan1") and listed.endswith("20. @chan19\n\n… и ещё 5")
-    assert projects.chat_list(project, raws, budget=30) == "1. @chan0\n\n2. @chan1\n\n… и ещё 23"  # whole blocks
-    assert projects.chat_list(None, ["@x"], problems={"@x": "нет такого"}) == "1. @x\n⚠️ нет такого"
+    assert project_card.chat_list(project, raws, budget=30) == "1. @chan0\n\n2. @chan1\n\n… и ещё 23"  # whole blocks
+    assert project_card.chat_list(None, ["@x"], problems={"@x": "нет такого"}) == "1. @x\n⚠️ нет такого"
 
 
 def test_the_groups_of_members_get_named_on_the_project(monkeypatch):
     from bot.routers import scraping
-    from scraper.scrape import ChatInfo
+    from scraper.channels import ChatInfo
 
     async def lookup(message, pool, personal, account, chats):
         return [ChatInfo("@grp", "«Группа»", None, -1005, "grp")]
 
     monkeypatch.setattr(scraping.common, "lookup", lookup)
     projects.add("Green", [])
-    state = _State({"only_project": "Green", "account": "sessions/w.jsession"})
+    state = State({"only_project": "Green", "account": "sessions/w.jsession"})
     went = []
 
     async def ready(message, state, deps):
         went.append(True)
 
     monkeypatch.setattr(scraping.members, "_members_ready", ready)
-    asyncio.run(scraping.members.members_chats(_SMsg(text="@grp"), state, _pool(), None, None))
+    asyncio.run(scraping.members.members_chats(Message(text="@grp"), state, worker_pool(), None, None))
     assert went and projects.find("Green").chat("@grp").title == "«Группа»"
 
 
@@ -1538,23 +1531,23 @@ def test_bot_a_delete_or_clear_confirmation_left_too_long_does_nothing(tmp_path)
     router = _router()
     projects.add("Clients", [])
     _members_base(tmp_path, "Clients")
-    state = _State({"project_name": "Clients"})
+    state = State({"project_name": "Clients"})
     long_ago = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=1)
 
-    confirm = _SCallback()
+    confirm = Callback()
     asyncio.run(_press(confirm, "delete", state))
-    late = _AlertCallback()
+    late = Callback()
     # asked an hour ago, in the screen's place (Telegram's edit_date: a unix time)
     late.message.date, late.message.edit_date = long_ago, int(long_ago.timestamp())
     asyncio.run(router.project_delete(late, ChoiceCB(scope="prj_del", value=_delete_value(confirm)), state,
                                       conftest.Workspaces()))
-    assert late.alerts == [("Подтверждение устарело — нажмите «🗑 Удалить» заново.", True)] and projects.load()
+    assert late.answers == [("Подтверждение устарело — нажмите «🗑 Удалить» заново.", True)] and projects.load()
 
-    ask = _SCallback()
+    ask = Callback()
     asyncio.run(_press(ask, "clear", state))
     members = ChoiceCB.unpack(ask.message.edits[0][1].inline_keyboard[0][0].callback_data)
-    late = _AlertCallback()
+    late = Callback()
     late.message.date, late.message.edit_date = long_ago, int(long_ago.timestamp())
     asyncio.run(router.project_clear(late, members, state, conftest.Workspaces(scrapes=JobManager())))
-    assert late.alerts == [("Подтверждение устарело — нажмите «🧹 Очистить базу» заново.", True)]
+    assert late.answers == [("Подтверждение устарело — нажмите «🧹 Очистить базу» заново.", True)]
     assert scraped_files.members_base("Clients").exists()

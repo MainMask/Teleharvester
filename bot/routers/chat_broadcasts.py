@@ -1,5 +1,5 @@
-"""💬 Активность: the workers writing in a chat — 🗨 Комментарии — к посту, 🆕 — к новым постам (under each new post
-of the channels watched), ⚡ Чат — сразу, 🔔 Чат — по слову. One chain of steps (FSM data "flow" says which): what to
+"""💬 Активность: the workers writing in a chat — 🗨 Комменты к посту, 🆕 к новым постам (under each new post
+of the channels watched), ⚡ В чат сразу, 🔔 В чат по слову. One chain of steps (FSM data "flow" says which): what to
 send and the mentions (the chats'), a sticker set, the chat's link or the trigger, the messages count — or 🆕's
 channels, comments a post and pause —, then the message itself."""
 import asyncio
@@ -10,7 +10,7 @@ from aiogram.types import CallbackQuery, Message
 
 from bot.callbacks import ChoiceCB, FunctionCB
 from bot.keyboards.common import cancel_kb, choice_kb, yes_no_kb
-from bot.routers._common import (CHAT_FORMAT, SEND_MESSAGE_PROMPT, STALE_STEP, back_answer, build_content, busy_step,
+from bot.routers._common import (SEND_MESSAGE_PROMPT, STALE_STEP, back_answer, build_content, busy_step,
                                  left_flow, read_text_document, require_post_link, require_text, resolve, stale_tap,
                                  start_form, typed_channels)
 from bot.routers.projects import views
@@ -24,6 +24,7 @@ from bot.states import ChatPost
 from functions.broadcast import INSTANT_MODES, MENTION_ASK, MENTION_WHO, MMODE_OPTIONS, MODE_OPTIONS, STICKERS
 from modules.registry import ACTIVITY, title
 from modules.settings import Settings, count_text, parse_seconds
+from scraper.channels import CHAT_FORMAT
 
 router = Router()
 
@@ -149,8 +150,7 @@ async def watch_own(callback: CallbackQuery, state: FSMContext, pool: WorkerPool
 
 @router.message(ChatPost.channels)
 async def watch_channels(message: Message, state: FSMContext, pool: WorkerPool):
-    raw = await require_text(message)
-    channels = raw and await typed_channels(message, raw)
+    channels = await typed_channels(message)
     if channels:
         await _ask_per_post(message.answer, state, pool, channels)
 
@@ -293,20 +293,20 @@ async def _save_options(message: Message, data: dict, settings: Settings, manage
 # ================= The message: the run =================
 
 def _job(flow: str, data: dict, contents: list):
-    """The flow's job, for manager.run: (factory, header, done; None: the default summary). `contents`: the message,
-    or (the comments) its variants."""
+    """The flow's job, for manager.run: (factory, header). `contents`: the message, or (the comments) its
+    variants."""
     if flow == "comments":
-        return lambda f, r: f.run(data["link"], contents, r), "Рассылка в комментарии…", None
+        return lambda f, r: f.run(data["link"], contents, r), "Рассылка в комментарии…"
     content = contents[0]
     mentions = (data.get("mention_all", False), data.get("mention_mode"), data.get("sticker_set"))
     if flow == "instant":
         return (lambda f, r: f.run(data["choice"], *mentions, content, data["link"], r),
-                "Мгновенная рассылка…", None)
+                "Мгновенная рассылка…")
 
     async def listen(func, reporter):  # chat: the workers wait for the trigger
         broadcast = func.prepare(data["choice"], *mentions, content)
         await asyncio.gather(*func.listener_coros(broadcast, reporter))
-    return listen, "Слушатель рассылки…", None
+    return listen, "Слушатель рассылки…"
 
 
 @router.message(ChatPost.message)
@@ -345,8 +345,8 @@ async def message_input(
                            {key: data[key] for key in _NEEDS["watch"]} | {"contents": contents})
         return
     instance, bot_function = resolve(functions, flow)
-    factory, header, done = _job(flow, data, contents)
-    started = await manager.run(message.bot, message.chat.id, pool, instance, bot_function, factory, header, done,
+    factory, header = _job(flow, data, contents)
+    started = await manager.run(message.bot, message.chat.id, pool, instance, bot_function, factory, header,
                                 cleanup=cleanup)
     if started and flow == "chat":
         await message.answer(f"Отправьте триггер «{settings.trigger}» в чат. Остановить — кнопкой ⏹ Стоп выше.")

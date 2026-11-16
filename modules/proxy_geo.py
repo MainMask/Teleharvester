@@ -5,7 +5,8 @@ rebalance_now).
 A proxy's country: ipinfo.io asked through the proxy itself (https://ipinfo.io/country → "RU"), so the service sees the
 proxy's exit IP only — no account, no login. Kept in projects/<id>/proxies_geo.json by proxy (scheme://user@ip:port,
 no password: a rotating provider's one host:port has many logins); a check that failed is not kept, it is tried again
-RETRY_AFTER later.
+RETRY_AFTER later. A full check (check_all: 📶 in 🌐 Прокси, and daily) asks ipinfo.io/json and opens a connection to
+Telegram through each proxy: its state, ping, exit IP and provider kept in modules/proxy_status.py, its country here.
 
 The accounts: on the project's pool (proxies.txt) only — the permanently restricted ones on their own proxies stay
 (functions/spamblock.rehome), a `.session` worker keeps no proxy —, each onto a proxy of its number's country
@@ -14,7 +15,8 @@ is and is told, so proxies of its country can be added. An account already on a 
 nor one on a proxy whose country could not be told: it may well be its own.
 """
 import asyncio
-import hashlib
+import datetime
+import json
 import math
 import os
 import re
@@ -25,8 +27,9 @@ from collections import Counter
 from python_socks import ProxyType
 from python_socks.async_.asyncio import Proxy as SocksProxy
 
-from modules import json_file, phone_countries, projects, restricted_workers, tdata_import
-from modules.registry import title
+from modules import json_file, phone_countries, projects, proxy_status, restricted_workers, tdata_import
+from modules.registry import PROXIES
+from modules.proxy_status import name as _name  # the proxy in the cache
 from modules.types.proxy import ACCOUNTS_PER_PROXY, Proxy
 
 GEO_NAME = "proxies_geo.json"  # in the project's folder
@@ -34,23 +37,20 @@ HOST, PATH = "ipinfo.io", "/country"
 TIMEOUT = 15  # seconds for one proxy's check
 AT_ONCE = 5  # proxies checked side by side
 RETRY_AFTER = 6 * 3600  # seconds before a proxy whose check failed is checked again
+TELEGRAM = ("149.154.167.50", 443)  # a Telegram data centre (DC2): a check's ping
 
 _failed: dict[str, float] = {}  # proxy -> when its check last failed (time.monotonic): in memory, a restart retries
 _TYPES = {"socks5": ProxyType.SOCKS5, "socks4": ProxyType.SOCKS4, "http": ProxyType.HTTP}
 _CODE = re.compile(rb"(?m)^([A-Z]{2})\s*$")  # a body of its own line: plain, or a chunk of a chunked one
 
 
-def _name(proxy: Proxy) -> str:
-    """The proxy in the cache: its password as a short hash, never itself — a provider may pick the exit's country
-    by the password (`pass_country-kz`), so two that differ by it alone are two proxies."""
-    tail = f"#{hashlib.sha256(proxy.password.encode()).hexdigest()[:8]}" if proxy.password else ""
-    return f"{proxy.proxy_type}://{proxy.user or ''}@{proxy.ip}:{proxy.port}{tail}"
+def _socks(proxy: Proxy) -> SocksProxy:
+    return SocksProxy(_TYPES[proxy.proxy_type], proxy.ip, proxy.port, proxy.user or None, proxy.password or None)
 
 
-async def _fetch(proxy: Proxy) -> bytes:
-    """The service's raw HTTP answer, asked through `proxy`."""
-    sock = await SocksProxy(_TYPES[proxy.proxy_type], proxy.ip, proxy.port, proxy.user or None,
-                            proxy.password or None).connect(HOST, 443, timeout=TIMEOUT)
+async def _fetch(proxy: Proxy, path: str = PATH) -> bytes:
+    """The service's raw HTTP answer to `path`, asked through `proxy`."""
+    sock = await _socks(proxy).connect(HOST, 443, timeout=TIMEOUT)
     try:
         reader, writer = await asyncio.open_connection(sock=sock, ssl=ssl.create_default_context(),
                                                        server_hostname=HOST)
@@ -58,7 +58,7 @@ async def _fetch(proxy: Proxy) -> bytes:
         sock.close()
         raise
     try:
-        writer.write(f"GET {PATH} HTTP/1.1\r\nHost: {HOST}\r\nUser-Agent: curl/8.0\r\nAccept: */*\r\n"
+        writer.write(f"GET {path} HTTP/1.1\r\nHost: {HOST}\r\nUser-Agent: curl/8.0\r\nAccept: */*\r\n"
                      "Connection: close\r\n\r\n".encode())
         await writer.drain()
         return await reader.read()  # to its end (Connection: close): headers and body may come apart
@@ -83,16 +83,75 @@ async def lookup(proxy: Proxy) -> str | None:
         return None
 
 
+def _info(response: bytes) -> dict | None:
+    """{"ip", "country", "org"} of a 200 answer to /json (its body plain, or chunked); None for any other."""
+    head, _, body = response.partition(b"\r\n\r\n")
+    if not re.match(rb"HTTP/1\.[01] 200", head):
+        return None
+    if re.search(rb"(?im)^transfer-encoding:\s*chunked", head):
+        whole = b""
+        try:
+            while (size := int(body.partition(b"\r\n")[0].split(b";")[0].strip() or b"0", 16)) > 0:
+                body = body.partition(b"\r\n")[2]
+                whole, body = whole + body[:size], body[size + 2:]
+        except ValueError:  # a chunk's size not a number: an answer cut or garbled on the way
+            return None
+        body = whole
+    try:
+        found = json.loads(body)
+    except ValueError:
+        return None
+    return {key: found.get(key) for key in ("ip", "country", "org")} if isinstance(found, dict) else None
+
+
+async def _ping(proxy: Proxy) -> int:
+    """Milliseconds to open a connection to Telegram through `proxy`: what the accounts' clients do."""
+    start = time.monotonic()
+    sock = await _socks(proxy).connect(*TELEGRAM, timeout=TIMEOUT)
+    sock.close()
+    return round((time.monotonic() - start) * 1000)
+
+
+async def check(proxy: Proxy) -> dict:
+    """The proxy as it is now: {"state" (proxy_status OK, NO_TG, DEAD), "ping", "ip", "org", "country"}."""
+    async def tried(coroutine):
+        try:
+            return await asyncio.wait_for(coroutine, TIMEOUT)
+        except Exception:  # a dead proxy, a refusal, a timeout
+            return None
+
+    response, ping = await asyncio.gather(tried(_fetch(proxy, "/json")), tried(_ping(proxy)))
+    info = (_info(response) if response else None) or {}
+    state = proxy_status.OK if ping is not None else proxy_status.NO_TG if info else proxy_status.DEAD
+    return {"state": state, "ping": ping, **{key: info.get(key) for key in ("ip", "org", "country")}}
+
+
+async def check_all(home: str, proxies: list[Proxy]) -> dict:
+    """Every proxy checked now (AT_ONCE at a time), kept (proxy_status) with its time, its country found kept too
+    (a newer one over the one before). {proxy.key(): its check}."""
+    semaphore = asyncio.Semaphore(AT_ONCE)
+
+    async def one(proxy):
+        async with semaphore:
+            return await check(proxy)
+
+    unique = list({proxy.key(): proxy for proxy in proxies}.values())
+    results = await asyncio.gather(*map(one, unique))
+    at = datetime.datetime.now().isoformat(timespec="minutes")
+    proxy_status.save_checks(home, {_name(proxy): {**{key: result[key] for key in ("state", "ping", "ip", "org")},
+                                                   "at": at} for proxy, result in zip(unique, results)})
+    if found := {_name(proxy): result["country"] for proxy, result in zip(unique, results) if result["country"]}:
+        json_file.save(_path(home), {**_known(home), **found})
+    return {proxy.key(): result for proxy, result in zip(unique, results)}
+
+
 def _path(home: str) -> str:
     return os.path.join(home, GEO_NAME)
 
 
 def _known(home: str) -> dict:
     """The countries found so far; {} for a broken file (edited by hand): checked again rather than break a screen."""
-    try:
-        return json_file.load(_path(home), {})
-    except (OSError, ValueError):
-        return {}
+    return json_file.load_or(_path(home), {})
 
 
 def cached(home: str, proxy: Proxy | None) -> str | None:
@@ -102,11 +161,11 @@ def cached(home: str, proxy: Proxy | None) -> str | None:
 
 
 def first_of(home: str, proxies: list[Proxy], country: str | None) -> list[Proxy]:
-    """`proxies`, the ones of `country` (as last found) first: a new account's proxy (modules/login.role_proxy)."""
-    if not country:
-        return proxies
-    known = _known(home)
-    return sorted(proxies, key=lambda proxy: known.get(_name(proxy)) != country)
+    """`proxies` for a new account (modules/login.role_proxy): the ones that answered at their last check first, of
+    them the ones of `country` (as last found) first; a dead one last, still taken when no other has a place."""
+    known, dead = _known(home), proxy_status.dead(home, proxies)
+    return sorted(proxies, key=lambda proxy: (proxy.key() in dead,
+                                              bool(country) and known.get(_name(proxy)) != country))
 
 
 def wait_minutes(count: int) -> int:
@@ -151,22 +210,25 @@ async def ensure(home: str, before=None):
     await countries(home, pool, before)
 
 
-def plan(accounts: dict, pool: list[Proxy], found: dict, busy=()) -> dict:
+def plan(accounts: dict, pool: list[Proxy], found: dict, busy=(), dead=()) -> dict:
     """Where the accounts go: `accounts` {path: (its country or None, its proxy or None)}, the ones on the pool;
     `found` {proxy.key(): country or None} (countries). The ones on a proxy of another country, or on none (of a
     known country, not `busy`), give their places up, then each takes the least used proxy of its country with a
     place free;
     one with none goes back to its proxy (or, taken meanwhile, to any with a place) and is told among "unmatched".
-    So two accounts on each other's country's proxies, both full, change places.
-    Returns {"moves": {path: Proxy}, "unmatched": Counter(country), "busy": [paths]}."""
+    So two accounts on each other's country's proxies, both full, change places. No one goes onto a `dead` proxy
+    (its key: no answer at its last check, proxy_status.dead), and one on a dead proxy of its country moves off it
+    onto a live one of its country with a place — never onto another country's: else it stays, among "stranded".
+    Returns {"moves": {path: Proxy}, "unmatched": Counter(country), "busy": [paths], "stranded": [paths]}."""
     keys = {proxy.key() for proxy in pool}
     load = Counter(proxy.key() for _, proxy in accounts.values() if proxy is not None and proxy.key() in keys)
 
     def misplaced(path):
-        """Of a known country, on no proxy or on one known to be of another: one whose proxy's country could not
-        be told may well be on its own — not moved for it."""
+        """Of a known country, on no proxy, on a dead one or on one known to be of another: one whose proxy's
+        country could not be told may well be on its own — not moved for it."""
         country, proxy = accounts[path]
-        return bool(country) and (proxy is None or found.get(proxy.key()) not in (None, country))
+        return bool(country) and (proxy is None or proxy.key() in dead
+                                  or found.get(proxy.key()) not in (None, country))
 
     waiting = [path for path in sorted(accounts) if misplaced(path)]
     # the ones with no proxy last: they take only places left free, never one given up by an account that, finding
@@ -182,32 +244,43 @@ def plan(accounts: dict, pool: list[Proxy], found: dict, busy=()) -> dict:
     moves, unmatched = {}, Counter()
     for path in movable:
         country, old = accounts[path]
-        target = least(p for p in pool if found.get(p.key()) == country and load[p.key()] < ACCOUNTS_PER_PROXY)
+        target = least(p for p in pool if found.get(p.key()) == country and p.key() not in dead
+                       and load[p.key()] < ACCOUNTS_PER_PROXY)
         if target is None:
-            unmatched[country] += 1
+            # one on a dead proxy of its own country is on its country's still: told among "stranded" only
+            unmatched[country] += old is None or found.get(old.key()) != country
             if old is None or load[old.key()] < ACCOUNTS_PER_PROXY:
                 target = old
             else:  # its place taken by one of the country: any place free (as many as were given up)
-                target = least(p for p in pool if load[p.key()] < ACCOUNTS_PER_PROXY) or old
+                target = least(p for p in pool if p.key() not in dead and load[p.key()] < ACCOUNTS_PER_PROXY) or old
         if target is not None:
             load[target.key()] += 1
         if (target and target.key()) != (old and old.key()):
             moves[path] = target
-    return {"moves": moves, "unmatched": unmatched, "busy": [path for path in waiting if path in busy]}
+    held = [path for path in waiting if path in busy]
+    stranded = [path for path in sorted(accounts) if path not in held
+                and (proxy := moves.get(path, accounts[path][1])) is not None and proxy.key() in dead]
+    return {"moves": moves, "unmatched": +unmatched, "busy": held, "stranded": stranded}
+
+
+ALL_MATCH = "🌍 Страны аккаунтов и прокси совпадают."  # report's when there was nothing to do or tell
 
 
 def report(result: dict, unknown: int) -> str:
     """What rebalance did, in a few lines; `unknown`: the pool's proxies whose country could not be told."""
-    if not (result["moves"] or result["unmatched"] or result["busy"] or unknown):
-        return "🌍 Страны аккаунтов и прокси совпадают."
+    if not (result["moves"] or result["unmatched"] or result["busy"] or result["stranded"] or unknown):
+        return ALL_MATCH
     lines = [f"🌍 Прокси по странам: пересажено аккаунтов — {len(result['moves'])}."]
     if result["unmatched"]:
         countries_ = ", ".join(f"{phone_countries.flag(code)} {code} — {count}"
                                for code, count in result["unmatched"].most_common())
         lines.append(f"⚠️ Нет свободного прокси своей страны: {countries_}. Эти аккаунты остались без прокси своей "
-                     f"страны — добавьте прокси этих стран: «{title('proxy')}».")
+                     f"страны — добавьте прокси этих стран: «{PROXIES}».")
     if result["busy"]:
         lines.append(f"⏳ Заняты сейчас: {len(result['busy'])} — пересадятся в следующий раз.")
+    if result["stranded"]:
+        lines.append(f"❌ На неотвечающих прокси остались: {len(result['stranded'])} акк. — нет свободного живого "
+                     f"прокси их страны, добавьте прокси: «{PROXIES}».")
     if unknown:
         lines.append(f"⚠️ Не удалось узнать страну прокси: {unknown} (не отвечает?) — аккаунты на них не трогаю, "
                      "проверю позже (через 6 ч).")
@@ -220,18 +293,30 @@ def _lists(home: str) -> tuple[list[Proxy], list[Proxy]]:
             tdata_import.load_proxies(projects.restricted_proxies_path(home)))
 
 
-async def rebalance(storage, in_use=set) -> str:
+def moves_by_country(home: str | None, path: str, proxy: Proxy) -> bool:
+    """rebalance moves the account (`path`, on `proxy`) by its country: on the project's pool, not one of the
+    restricted kept on their own proxies (a list for them set). No for a personal one (`home` None) or a list broken."""
+    if not home:
+        return False
+    try:
+        pool, spare = _lists(home)
+    except ValueError:
+        return False
+    return proxy.key() in {other.key() for other in pool} and not (spare and path in restricted_workers.load())
+
+
+async def rebalance(storage, in_use=set, before=None) -> str:
     """The project's accounts onto proxies of their countries (see the module's doc), but the `in_use()` ones —
     asked after the countries are checked, right before the moves, as an account may be taken meanwhile. The
-    report, or "" without a proxy list."""
+    report, or "" without a proxy list. `before`: as countries'."""
     try:
         pool, _ = _lists(storage.home)
-        found = await countries(storage.home, pool) if pool else {}
+        found = await countries(storage.home, pool, before) if pool else {}
         # read again: a list sent while the countries were checked replaced this one (its new proxies' countries
         # unknown till the next check: no one moves onto them now)
         pool, spare = _lists(storage.home)
     except ValueError as err:  # a list edited by hand
-        return f"⚠️ Страны прокси не сверены: {err}. Исправьте: «{title('proxy')}»."
+        return f"⚠️ Страны прокси не сверены: {err}. Исправьте: «{PROXIES}»."
     if not pool:
         return ""
     found = {proxy.key(): found.get(proxy.key()) for proxy in pool}
@@ -246,7 +331,7 @@ async def rebalance(storage, in_use=set) -> str:
                 for path, js in storage.jsessions_paths.items()
                 if (js.account.proxy is None and path not in aside)
                 or (js.account.proxy is not None and js.account.proxy.key() in keys)}
-    result = plan(accounts, pool, found, in_use())
+    result = plan(accounts, pool, found, in_use(), proxy_status.dead(storage.home, pool))
     for path, proxy in result["moves"].items():
         storage.set_proxy(path, proxy)
     return report(result, sum(code is None for code in found.values()))

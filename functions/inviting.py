@@ -15,8 +15,9 @@ from telethon.errors import (
 
 from functions.base import TelethonFunction
 from functions.base.base import AccountLimited
+from modules import stop_list
 from modules.account_limits import DailyCounter
-from scraper.scrape import channel_slug
+from scraper.channels import channel_slug
 
 
 class InvitingFunc(TelethonFunction):
@@ -167,10 +168,13 @@ class InvitingFunc(TelethonFunction):
                     await report(f"[!] {err}")
                     continue
 
-                return [
-                    user.id for user in participants
-                    if not (user.bot or user.deleted or user.is_self)
-                ]
+                people = [user for user in participants if not (user.bot or user.deleted or user.is_self)]
+                # who asked not to be written to (modules/stop_list.py): not invited either
+                rows = [{"user_id": user.id, "username": user.username} for user in people]
+                kept, stopped = stop_list.drop(rows, stop_list.load())
+                if stopped:
+                    await report(f"🚫 Пропущено из стоп-листа (просили не писать): {stopped}")
+                return [row["user_id"] for row in kept]
 
         return None
 

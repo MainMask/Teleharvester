@@ -221,7 +221,17 @@ def _sibling_reactors(input_path: str) -> list[Path]:
 
 REACTOR_BATCH_ROWS = 200_000  # reactor rows read at a time: a giant scrape's reactors file is never read whole
 POSTS_BATCH_ROWS = 500  # posts read at a time: a post carries its comments' JSON (GreenBase: ~20 KB each)
-REACTOR_COLUMNS = ["Reactor ID", "Reactor Username", "Reactor Access Hash", "Reactor Name"]
+REACTOR_COLUMNS = ["Reactor ID", "Reactor Username", "Reactor Access Hash", "Reactor Name", "Date", "Group"]
+TIME_FORMAT = "%Y-%m-%d %H:%M:%S"  # a person's Last Active: as the scrape writes its dates, so they compare as text
+
+
+def _moment(value) -> str | None:
+    """A post's, comment's or reaction's date as TIME_FORMAT text; None for none."""
+    if value is None or (not isinstance(value, str) and pd.isna(value)):
+        return None
+    if isinstance(value, str):
+        return value[:19] or None
+    return pd.Timestamp(value).strftime(TIME_FORMAT)
 
 
 def _reactor_batches(path: Path):
@@ -245,7 +255,9 @@ def _reactor_batches(path: Path):
 def participants(input_path: str, output: str, reactors: str | None = None,
                  fmt: str = "parquet", owner_id: int | None = None) -> Path:
     """One row per unique person who wrote a message (a group's posts), commented or
-    reacted: ID, username, access hash, name, counts. People with no access hash are skipped.
+    reacted: ID, username, access hash, name, counts, when they were last active and where (Last Active, Group: the
+    newest of their messages, comments and reactions). People with no access hash are skipped. The freshest first:
+    the mailing writes to them before the rest (modules/project_base.merged).
 
     owner_id: the account that scraped — the access hashes are valid for it only; written
     as an "Owner ID" column so a mailing can tell which worker may use them. None takes it
@@ -257,7 +269,7 @@ def participants(input_path: str, output: str, reactors: str | None = None,
     """
     # a giant scrape's posts file is read in batches, and never its posts' text
     columns = ["Group", "Message ID", "Url", "Comments List", "Author ID", "Author Username",
-               "Author Access Hash", "Author Name"]
+               "Author Access Hash", "Author Name", "Date"]
     if Path(input_path).suffix.lower() == ".parquet":
         posts = pq.ParquetFile(input_path)
         _require_columns(pd.DataFrame(columns=posts.schema_arrow.names), ["Comments List"], input_path)
@@ -278,15 +290,16 @@ def participants(input_path: str, output: str, reactors: str | None = None,
 
     # one entry per person, filled as the events stream by: memory follows the number of
     # people, not of comments/reactions/messages (millions on a giant scrape)
-    people: dict[int, list] = {}  # ID -> [username, access hash, name, comments, reactions, messages]
+    # ID -> [username, access hash, name, comments, reactions, messages, last active, its group]
+    people: dict[int, list] = {}
 
-    def add(pid, username, access_hash, name, column: int):
+    def add(pid, username, access_hash, name, column: int, at=None, group=None):
         pid = _as_int(pid)
         if pid is None or pid <= 0:  # anonymous, or a channel/chat entity (negative ID)
             return
         if pid == owner_id:  # the scraping account itself: no one to mail
             return
-        person = people.setdefault(pid, ["", None, "", 0, 0, 0])
+        person = people.setdefault(pid, ["", None, "", 0, 0, 0, None, None])
         if not person[0] and isinstance(username, str) and username not in _NON_USER:
             person[0] = username
         if person[1] is None:
@@ -294,17 +307,24 @@ def participants(input_path: str, output: str, reactors: str | None = None,
         if not person[2] and isinstance(name, str):
             person[2] = name
         person[column] += 1
+        at = _moment(at)
+        if at and (person[6] is None or at > person[6]):
+            person[6] = at
+            person[7] = group if isinstance(group, str) and group else person[7]
 
     for df in batches:
-        for _post, c in _comment_pairs(df):
+        for post, c in _comment_pairs(df):
             add(c.get("Comment Author ID"), c.get("Comment Author Username"),
-                c.get("Comment Author Access Hash"), c.get("Comment Author Name"), 3)
+                c.get("Comment Author Access Hash"), c.get("Comment Author Name"), 3,
+                c.get("Comment Date"), post.get("Group"))
         if "Author Access Hash" in df.columns:  # a file scraped before authors were kept has none
-            for aid, au, ah, an in zip(df["Author ID"], df["Author Username"],
-                                       df["Author Access Hash"], df["Author Name"]):
+            dates = df["Date"] if "Date" in df.columns else [None] * len(df)
+            groups = df["Group"] if "Group" in df.columns else [None] * len(df)
+            for aid, au, ah, an, at, group in zip(df["Author ID"], df["Author Username"],
+                                                  df["Author Access Hash"], df["Author Name"], dates, groups):
                 # a user's message only: a channel's own posts (or an anonymous admin's) carry no hash
                 if not pd.isna(ah):
-                    add(aid, au, ah, an, 5)
+                    add(aid, au, ah, an, 5, at, group)
 
     if reactors:
         reactor_files = [Path(reactors)]
@@ -317,8 +337,11 @@ def participants(input_path: str, output: str, reactors: str | None = None,
             names = rdf["Reactor Name"] if "Reactor Name" in rdf.columns else [""] * len(rdf)
             hashes = (rdf["Reactor Access Hash"] if "Reactor Access Hash" in rdf.columns
                       else [None] * len(rdf))
-            for rid, ru, rh, rn in zip(rdf["Reactor ID"], rdf["Reactor Username"], hashes, names):
-                add(rid, ru, rh, rn, 4)
+            dates = rdf["Date"] if "Date" in rdf.columns else [None] * len(rdf)
+            groups = rdf["Group"] if "Group" in rdf.columns else [None] * len(rdf)
+            for rid, ru, rh, rn, at, group in zip(rdf["Reactor ID"], rdf["Reactor Username"], hashes, names,
+                                                  dates, groups):
+                add(rid, ru, rh, rn, 4, at, group)
         print(f"  + reactors from {rf.name}")
 
     ids = sorted(people)
@@ -335,7 +358,11 @@ def participants(input_path: str, output: str, reactors: str | None = None,
     if agg.empty:  # an empty base would still be offered for the mailing
         raise SystemExit(f"{input_path}: не найдено ни авторов, ни комментаторов, ни реакций с access hash.")
     agg["Total"] = agg["Comments"] + agg["Reactions"] + agg["Messages"]
-    agg = agg.sort_values("Total", ascending=False, ignore_index=True)
+    agg["Last Active"] = pd.array([people[int(i)][6] for i in agg["ID"]], dtype="string")
+    agg["Group"] = pd.array([people[int(i)][7] for i in agg["ID"]], dtype="string")
+    # the freshest first, the most active of a day first; a person with no date (an old scrape's) last
+    agg = agg.sort_values(["Last Active", "Total"], ascending=[False, False], na_position="last",
+                          ignore_index=True)
     if owner_id is not None:
         agg["Owner ID"] = pd.array([owner_id] * len(agg), dtype="Int64")
 

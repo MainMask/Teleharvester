@@ -10,7 +10,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
 from bot.callbacks import ChoiceCB
-from bot.keyboards.common import cancel_kb, choice_kb, scrape_kb
+from bot.keyboards.common import cancel_kb, choice_kb, stop_kb
 from bot.keyboards.menu import back_kb
 from bot.routers._common import require_text, typed_channels
 from bot.routers.scraping import common
@@ -19,12 +19,11 @@ from bot.services.delegation import WorkerPool
 from bot.services.jobs import JobManager
 from bot.services.screens import head
 from bot.states import Scrape
-from modules import json_file, projects, scraped_files
+from modules import json_file, project_card, projects, scraped_files
 from modules.registry import COLLECT, title
 from modules.scraper_creds import build_credentials
-from scraper.scrape import (
-    ScrapeParams, parse_channels, parse_date, pending_resume, resume_params,
-)
+from scraper.channels import parse_channels, started
+from scraper.scrape import ScrapeParams, parse_date, pending_resume, resume_params
 
 router = Router()
 
@@ -74,7 +73,7 @@ async def scrape_project(message: Message, state: FSMContext, project, deps: dic
     the channels are named on the chosen account as if typed, the rest is asked as usual."""
     await state.clear()
     await state.update_data(name=project.name, out_dir=common.DEFAULT_OUT, channels=", ".join(project.channels))
-    await _scrape_named(message, state, deps, "project")
+    await _scrape_named(message, state, deps)
 
 
 async def topup_project(message: Message, state: FSMContext, project, plan, deps: dict):
@@ -91,7 +90,7 @@ async def topup_project(message: Message, state: FSMContext, project, plan, deps
     await common.choose_account(message, state, "topup", **deps)
 
 
-async def _scrape_named(message: Message, state: FSMContext, deps: dict, flow: str):
+async def _scrape_named(message: Message, state: FSMContext, deps: dict):
     """The scrape's name is set: offer to continue an interrupted scrape under it, else ask the account."""
     data = await state.get_data()
     meta = pending_resume(common.DEFAULT_OUT, data["name"])
@@ -101,7 +100,7 @@ async def _scrape_named(message: Message, state: FSMContext, deps: dict, flow: s
         await state.set_state(Scrape.resume)
         await message.edit_text(  # in 📥 Сбор's place, as the account's question
             f"{head(SCRAPE)} — есть незавершённый скрап «{html.escape(meta['name'])}».\n\n"
-            f"Каналы:\n\n{projects.chat_list(projects.find(data['name']), meta['channels'], html=True)}\n\n"
+            f"Каналы:\n\n{project_card.chat_list(projects.find(data['name']), meta['channels'])}\n\n"
             f"Период: {meta['date_min'][:10]} – {meta['date_max'][:10]}\n"
             f"Уже собрано постов: {meta.get('t_index', 0)}"
             + ("" if fresh else f"\n\n🆕 Начать заново нельзя. {projects.NO_CHANNELS_TEXT}"),
@@ -112,7 +111,7 @@ async def _scrape_named(message: Message, state: FSMContext, deps: dict, flow: s
             ])),
         )
         return
-    await common.choose_account(message, state, flow, **deps)
+    await common.choose_account(message, state, "project", **deps)
 
 
 @router.callback_query(Scrape.resume, ChoiceCB.filter(F.scope == "scrape_resume"))
@@ -152,13 +151,10 @@ async def _resume_on_chosen(message: Message, state: FSMContext, deps: dict):
 
 @router.message(Scrape.channels)
 async def scrape_channels(message: Message, state: FSMContext, pool: WorkerPool, personal):
-    raw = await require_text(message)
-    if raw is None:
-        return
-    channels = await typed_channels(message, raw)
+    channels = await typed_channels(message)
     if channels is None:
         return
-    await state.update_data(channels=raw)
+    await state.update_data(channels=message.text.strip())
     # a list corrected for this run: those of the project's own channels in it get named on its card
     if await common.check_chats(message, state, pool, personal, channels, (await state.get_data()).get("name")):
         await _ask_date_min(message, state)
@@ -179,18 +175,12 @@ async def _check_project_channels(message: Message, state: FSMContext, deps: dic
 
 
 async def _ask_date_min(message: Message, state: FSMContext, deps: dict | None = None):
-    await state.set_state(Scrape.date_min)
-    await message.answer(common.DATE_MIN_ASK, reply_markup=cancel_kb(Scrape.date_min))
+    await common.ask_date_min(message, state, Scrape.date_min)
 
 
 @router.message(Scrape.date_min)
 async def scrape_dmin(message: Message, state: FSMContext):
-    date_min = await require_text(message)
-    if not await common.date_or_ask(message, date_min):
-        return
-    await state.update_data(date_min=date_min)
-    await state.set_state(Scrape.date_max)
-    await message.answer(common.DATE_MAX_ASK, reply_markup=cancel_kb(Scrape.date_max))
+    await common.date_min_given(message, state, Scrape.date_max)
 
 
 def _scrape_params(data: dict) -> ScrapeParams:
@@ -228,7 +218,7 @@ async def scrape_run(message: Message, state: FSMContext):
         return
 
     if params.date_min > params.date_max:
-        await message.answer("Дата «с» позже даты «по». Пришлите дату «по» ещё раз:")
+        await message.answer(common.DATES_REVERSED)
         return
 
     await state.update_data(date_max=date_max)
@@ -249,7 +239,7 @@ async def _ask_go(message: Message, state: FSMContext, deps: dict | None = None)
                  f"«{MORE}» — комментарии, реакции, база участников, фильтр по слову, лимит постов.")
     await message.answer(
         f"{head(title('topup') if data.get('extend') else SCRAPE)} — каналы:\n\n"
-        f"{projects.chat_list(projects.find(data['name']), parse_channels(data['channels']), html=True)}"
+        f"{project_card.chat_list(projects.find(data['name']), parse_channels(data['channels']))}"
         "\n\n"
         f"Период: {html.escape(data['date_min'])} – {html.escape(data['date_max'])}\n" + files,
         parse_mode="HTML",
@@ -395,9 +385,9 @@ async def _run_scrape(bot, chat_id: int, scrapes: JobManager, pool: WorkerPool, 
         _write_marker(pool.storage.home, {"out_dir": out_dir, "name": params.name, "account": params.account,
                                           "chat_id": chat_id, **(resumes or {})})
         status = await bot.send_message(
-            chat_id, f"{common.started(head(SCRAPE), html.escape(account.label))}\n"
+            chat_id, f"{started(head(SCRAPE), html.escape(account.label))}\n"
                      f"Остальные функции бота доступны{'' if account.personal else ' — без этого воркера'}.",
-            parse_mode="HTML", reply_markup=scrape_kb(scrapes.key))
+            parse_mode="HTML", reply_markup=stop_kb(scrapes.key, "scrape_stop"))
         await scraping.do_scrape(build_credentials(account.client), params)
     except SystemExit as err:
         # a str code is a user-input error with its reason; an int one an interrupted run,

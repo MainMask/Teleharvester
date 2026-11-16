@@ -13,6 +13,7 @@ from modules import login, phone_countries, projects, proxy_geo, restricted_work
 from modules.types.proxy import Proxy
 
 import conftest
+from fakes import State
 
 RU1, RU2, KZ1, US1 = (Proxy("socks5", f"10.0.0.{i}", 1080, "u", "secret") for i in range(1, 5))
 FOUND = {RU1.key(): "RU", RU2.key(): "RU", KZ1.key(): "KZ", US1.key(): "US"}
@@ -230,7 +231,7 @@ def test_with_no_countries_known_yet_a_new_account_s_proxy_is_of_its_country_onc
 def test_a_failed_rebalance_is_told_not_raised(monkeypatch):
     from bot.routers.accounts import proxies
 
-    async def rebalance(storage, in_use):
+    async def rebalance(storage, in_use, before=None):
         raise OSError("диск полон")
 
     monkeypatch.setattr(proxy_geo, "rebalance", rebalance)
@@ -252,20 +253,14 @@ def test_a_login_s_summary_shows_the_proxy_it_is_on_after_the_rebalance(monkeypa
         storage.jsessions_paths["sessions/7.jsession"].account.proxy = final
         return "🌍 Прокси по странам: пересажено аккаунтов — 1."
 
-    class _State:
-        async def get_data(self):
-            return {"role": "worker", "project": 1}
-
-        async def clear(self):
-            pass
-
     answers = []
     monkeypatch.setattr(login_router.sign_in, "already_known", lambda *args: False)
     monkeypatch.setattr(login_router.sign_in, "store", store)
     monkeypatch.setattr(login_router, "rebalance_now", rebalance_now)
     message = ns(chat=ns(id=1), answer=lambda text, **kw: asyncio.sleep(0, answers.append(text)))
     login_ = ns(proxy=first, password=None, client=None)
-    asyncio.run(login_router._finish(message, _State(), ns(storage=storage, count=lambda: 1), None, login_,
+    state = State({"role": "worker", "project": 1})
+    asyncio.run(login_router._finish(message, state, ns(storage=storage, count=lambda: 1), None, login_,
                                      ns(phone="79161234567")))
     assert "🌐 Прокси: socks5://2.2.2.2:1080" in answers[-1] and "пересажено аккаунтов — 1" in answers[-1]
 
@@ -285,6 +280,19 @@ def test_the_wait_for_the_countries_is_told_only_when_some_are_checked(monkeypat
     asyncio.run(proxy_geo.ensure(conftest.home(), before))
     asyncio.run(proxy_geo.ensure(conftest.home(), before))  # known now: no wait, nothing said
     assert told == [1]
+
+
+def test_a_rebalance_tells_the_wait_for_the_countries_it_checks_first(monkeypatch):
+    """A rehome after a status check rebalances too: its countries' check is said, not waited in silence."""
+    _lists("socks5://1.1.1.1:1080\nsocks5://2.2.2.2:1080\n")
+    told = []
+
+    async def before(count):
+        told.append(count)
+
+    storage = _Storage({"ru": ("79161234567", Proxy("socks5", "1.1.1.1", 1080))})
+    asyncio.run(proxy_geo.rebalance(storage, before=before))
+    assert told == [2]
 
 
 def test_one_with_no_proxy_takes_no_place_one_finding_no_proxy_of_its_country_must_have_back():

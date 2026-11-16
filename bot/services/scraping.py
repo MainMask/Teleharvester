@@ -43,6 +43,7 @@ def new_files(path, before: dict, prefixes: tuple[str, ...]) -> list[str]:
 # back to the OS, an out-of-memory kill takes only the job, and a stop or a shutdown works
 # at any step. spawn: a fresh interpreter, none of the bot's memory, loop or sockets.
 _CTX = multiprocessing.get_context("spawn")
+LAST_MESSAGE_WAIT = 1  # seconds a child that has ended gets to deliver its last message
 CHILD_STOP_GRACE = 20  # seconds a stopped job gets on a shutdown (systemd's TimeoutStopSec is 30)
 PROGRESS_EVERY = 0.5   # seconds: a job reports progress per post / member, the bot needs far less
 
@@ -109,7 +110,7 @@ async def _run_in_process(target, credentials, params):
                 if process.is_alive():
                     continue
                 try:  # gone: its last message may still be on the way
-                    message = await asyncio.to_thread(events.get, True, 1)
+                    message = await asyncio.to_thread(events.get, True, LAST_MESSAGE_WAIT)
                 except queue.Empty:
                     hint = " — вероятно, не хватило памяти" if process.exitcode == -signal.SIGKILL else ""
                     raise RuntimeError(f"процесс скрапера аварийно завершился (код {process.exitcode}{hint})")

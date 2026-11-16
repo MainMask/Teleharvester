@@ -15,6 +15,10 @@ def test_http_without_auth():
     assert p.as_telethon() == ("http", "5.6.7.8", 3128)
 
 
+def test_blank_credentials_are_none():
+    assert Proxy("socks5", "1.2.3.4", 1080, "", "").as_telethon() == ("socks5", "1.2.3.4", 1080)
+
+
 def test_whitespace_is_stripped():
     p = Proxy.from_url("  socks4://9.9.9.9:9050\n")
     assert (p.proxy_type, p.ip, p.port) == ("socks4", "9.9.9.9", 9050)

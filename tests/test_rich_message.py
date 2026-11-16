@@ -2,6 +2,8 @@
 import asyncio
 from types import SimpleNamespace
 
+import pytest
+
 from telethon import errors, types
 
 from modules.rich_message import (
@@ -9,11 +11,11 @@ from modules.rich_message import (
     MediaItem,
     RichContent,
     _send_once,
-    send,
     convert_entities,
     has_custom_emoji,
-    strip_custom_emoji,
     refusal_reason,
+    send,
+    strip_custom_emoji,
 )
 
 
@@ -123,12 +125,16 @@ def _send(worker, content):
 
 
 class TestMediaUploadedOnce:
-    def test_second_send_reuses_the_workers_media(self):
-        content = RichContent(media=[MediaItem(path="a.jpg")])
+    @pytest.mark.parametrize("paths, sent", [
+        pytest.param(["a.jpg"], ["a.jpg", "media:a.jpg"], id="one"),
+        pytest.param(["a.jpg", "b.jpg"], [["a.jpg", "b.jpg"], ["media:a.jpg", "media:b.jpg"]], id="album"),
+    ])
+    def test_a_second_send_reuses_the_workers_media(self, paths, sent):
+        content = RichContent(media=[MediaItem(path=path) for path in paths])
         worker = _Worker()
         _send(worker, content)
         _send(worker, content)
-        assert worker.files == ["a.jpg", "media:a.jpg"]
+        assert worker.files == sent
 
     def test_each_worker_uploads_its_own(self):
         content = RichContent(media=[MediaItem(path="a.jpg")])
@@ -136,13 +142,6 @@ class TestMediaUploadedOnce:
         _send(first, content)
         _send(second, content)
         assert first.files == ["a.jpg"] and second.files == ["a.jpg"]
-
-    def test_album_reuses_the_media_list(self):
-        content = RichContent(media=[MediaItem(path="a.jpg"), MediaItem(path="b.jpg")])
-        worker = _Worker()
-        _send(worker, content)
-        _send(worker, content)
-        assert worker.files == [["a.jpg", "b.jpg"], ["media:a.jpg", "media:b.jpg"]]
 
     def test_expired_reference_uploads_again(self):
         content = RichContent(media=[MediaItem(path="a.jpg")])
@@ -222,3 +221,48 @@ class TestRecipientSettingsRefusal:
             except errors.RPCError:
                 pass
             assert worker.calls == 1 and reports == []
+
+
+class TestMentionsAndCaptions:
+    def test_mention_converted_to_input_entity(self):
+        from telethon import types as tl
+
+        from modules.rich_message import RichContent, send
+
+        sent = []
+
+        class _S:
+            async def get_input_entity(self, user_id):
+                if user_id == 2:
+                    raise ValueError("unknown")
+                return tl.InputUser(user_id, 99)
+
+            async def send_message(self, peer, text, formatting_entities=None, **kw):
+                sent.append(formatting_entities)
+
+        async def safe_call(make):
+            return await make()
+
+        entities = [tl.MessageEntityMentionName(0, 2, user_id=1),
+                    tl.MessageEntityMentionName(2, 2, user_id=2),
+                    tl.MessageEntityBold(0, 4)]
+        asyncio.run(send(_S(), "peer", RichContent(text="abcd", entities=entities), safe_call))
+
+        kinds = [type(e).__name__ for e in sent[0]]
+        assert kinds == ["InputMessageEntityMentionName", "MessageEntityBold"]  # unknown user dropped
+
+    def test_caption_not_parsed_as_markdown(self):
+        from modules.rich_message import MediaItem, RichContent, _send_once
+
+        calls = []
+
+        class _S:
+            async def send_file(self, peer, path, **kw):
+                calls.append(kw)
+
+        async def safe_call(make):
+            return await make()
+
+        content = RichContent(text="use **kwargs", media=[MediaItem(path="a.jpg")])
+        asyncio.run(_send_once(_S(), "peer", content, [], safe_call))
+        assert calls[0]["parse_mode"] is None

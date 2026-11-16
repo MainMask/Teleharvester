@@ -1,20 +1,28 @@
 """Offline tests for `scraper verify` (fake client, no Telegram network)."""
 
+import asyncio
 import json
 import sys
 import time
 import types
 from datetime import datetime, timezone
+from types import SimpleNamespace as ns
 
 import pandas as pd
 import pytest
 from telethon.errors import ChannelPrivateError, FloodWaitError
+from telethon.sessions import StringSession
+from telethon.sync import TelegramClient
 from telethon.tl.types import ForumTopic
 
-import scraper.verify as verify
 import scraper.scrape as scrape
+import scraper.verify as verify
+from bot.services.delegation import WorkerPool
+from bot.services.jobs import JobManager
 from scraper.config import Credentials
 from scraper.verify import VerifyParams
+
+from fakes import Message, State
 
 
 def _m(mid, y, mo, d, *, service=False, replies=None):
@@ -99,11 +107,6 @@ def _params(tmp_path, ids, **kw):
     )
 
 
-def test_verify_clean(tmp_path, capsys):
-    verify.run(Credentials(1, "h", ""), _params(tmp_path, REAL_IN_WINDOW))
-    assert "RESULT: 0 posts missed" in capsys.readouterr().out
-
-
 def test_verify_detects_missed_post(tmp_path, capsys):
     out = tmp_path / "missed.parquet"
     with pytest.raises(SystemExit):
@@ -116,11 +119,11 @@ def test_verify_detects_missed_post(tmp_path, capsys):
     assert flagged["Reason"].tolist() == ["missed"]
 
 
-def test_verify_ignores_service_and_out_of_window(tmp_path, capsys):
+def test_verify_clean_ignores_service_and_out_of_window(tmp_path, capsys):
     verify.run(Credentials(1, "h", ""), _params(tmp_path, REAL_IN_WINDOW))
     log = capsys.readouterr().out
     assert "1 service" in log and "1 outside dates" in log
-    assert "0 REAL POSTS MISSED" in log
+    assert "0 REAL POSTS MISSED" in log and "RESULT: 0 posts missed" in log
 
 
 def _monotonic_channel(monkeypatch):
@@ -134,24 +137,6 @@ def test_verify_detects_short_scrape(tmp_path, capsys, monkeypatch):
     with pytest.raises(SystemExit):
         verify.run(Credentials(1, "h", ""), _params(tmp_path, [90, 98, 100]))
     assert "window starts at id 88" in capsys.readouterr().out
-
-
-def test_verify_comment_sample(tmp_path, capsys):
-    verify.run(Credentials(1, "h", ""),
-               _params(tmp_path, REAL_IN_WINDOW,
-                       comment_sample=5,
-                       cols={"Comments": [0, 10, 0, 0]}))  # post 90 -> only 10 of 40
-    log = capsys.readouterr().out
-    assert "short thread id 90  captured 10 / server 40" in log
-    assert "0 posts missed; 1 thread(s) look short" in log
-
-
-def test_verify_comment_check_covers_threads_with_nothing_captured(tmp_path, capsys):
-    verify.run(Credentials(1, "h", ""),
-               _params(tmp_path, REAL_IN_WINDOW,
-                       comment_sample=1,
-                       cols={"Comments": [0, 0, 0, 0]}))  # post 90's 40 comments all lost
-    assert "short thread id 90  captured 0 / server 40" in capsys.readouterr().out
 
 
 def test_verify_detects_scrape_cut_short_at_the_bottom(tmp_path, capsys, monkeypatch):
@@ -225,12 +210,11 @@ def test_verify_dedups_str_and_int_ids(tmp_path, capsys):
                   "Comments List": ["[]", ten, "[]", "[]"]}
                  ).to_parquet(tmp_path / "SomeChannel_until_00004.parquet")
     verify.run(Credentials(1, "h", ""), VerifyParams(
-        input=str(tmp_path), channel="@a", comment_sample=5,
+        input=str(tmp_path), channel="@a",
         date_min=datetime(2024, 1, 1, tzinfo=timezone.utc),
         date_max=datetime(2024, 12, 31, 23, 59, 59, tzinfo=timezone.utc)))
     out = capsys.readouterr().out
     assert "saved posts:          4" in out
-    assert "short thread id 90  captured 10 / server 40" in out
 
 
 def test_verify_folder_with_missed_file_lists_groups(tmp_path):
@@ -299,17 +283,6 @@ def test_verify_private_channel_exits_cleanly(tmp_path, monkeypatch):
     monkeypatch.setattr(scrape, "TelegramClient", PrivateChannelClient)
     with pytest.raises(SystemExit, match="-100123: "):
         verify.run(Credentials(1, "h", ""), _params(tmp_path, REAL_IN_WINDOW))
-
-
-def test_verify_comment_check_ignores_megagroup_reply_threads(tmp_path, capsys, monkeypatch):
-    # a group's reply thread (comments=False) is not a comment section; scrape never collects it
-    monkeypatch.setitem(CHANNEL, 88, types.SimpleNamespace(
-        id=88, date=datetime(2024, 1, 1, 12, tzinfo=timezone.utc), action=None,
-        replies=types.SimpleNamespace(replies=40, comments=False)))
-    verify.run(Credentials(1, "h", ""),
-               _params(tmp_path, REAL_IN_WINDOW, comment_sample=1,
-                       cols={"Comments": [0, 40, 0, 0]}))
-    assert "short thread" not in capsys.readouterr().out
 
 
 def test_verify_reports_progress_of_the_absent_id_probe(tmp_path):
@@ -382,3 +355,31 @@ def test_verify_stop_works_while_connecting(tmp_path, capsys, monkeypatch):
         verify.run(Credentials(1, "h", ""), _params(tmp_path, REAL_IN_WINDOW, stop=stop))
     assert time.monotonic() - started < 10  # not after the connect gave up
     assert "Verification interrupted" in capsys.readouterr().out
+
+
+class TestVerifyBadInputReported:
+    def test_bad_input_shows_reason_and_frees_slot(self):
+        from bot.routers import scraping
+        from bot.services import scraping as svc
+
+        async def _boom(creds, params):  # verify.run raises SystemExit(str) on bad input
+            raise SystemExit("@x: channel not found")
+
+        client = TelegramClient(StringSession(), 1, "x")
+        m = Message("02.01.2024")
+        manager = JobManager()
+        original = svc.do_verify
+        svc.do_verify = _boom
+        try:
+            # one worker in the pool, as the scraper's account
+            pool = WorkerPool(ns(sessions=[client], jsessions_paths={},
+                                 get_session_path=lambda c: "sessions/a.jsession"))
+            state = State({"input": "nope.parquet", "channel": "@x", "date_min": "01.01.2024",
+                           "account": "sessions/a.jsession"})
+            asyncio.run(scraping.verify.verify_run(m, state, pool, None, manager))
+        finally:
+            svc.do_verify = original
+
+        assert any("Неверные параметры" in r and "channel not found" in r for r in m.texts)
+        assert not any("прервана" in r for r in m.texts)
+        assert manager.active is False  # slot released on the error path

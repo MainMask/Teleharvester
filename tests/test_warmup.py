@@ -16,7 +16,6 @@ from modules import content, restricted_workers, warmup
 
 import conftest
 
-
 # --- the module ---
 
 def _assets(region="ru", **pools):

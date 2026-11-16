@@ -1,25 +1,21 @@
-"""The session scripts' sign-in and login codes (functions/sign_in.py): the bot's rules (modules/login.py)."""
+"""The session scripts' sign-in and login codes (sessions/cli.py): the bot's rules (modules/login.py)."""
 
 import asyncio
-import conftest
 import contextlib
 import json
-import types
 from datetime import datetime, timezone
+from types import SimpleNamespace as ns
 
 import pytest
 from telethon import errors
 from telethon.tl.types.auth import SentCodeTypeApp
 
-from functions import sign_in as cli
 from modules import login as sign_in
 from modules.scraper_creds import scrape_accounts
 from modules.types.proxy import Proxy
+from sessions import cli
 
-
-def ns(**kw):
-    return types.SimpleNamespace(**kw)
-
+import conftest
 
 SETTINGS = ns(api_id=1, api_hash="h")
 
@@ -83,7 +79,7 @@ class _Workers:
 
     def __init__(self, phones=()):
         self.phones, self.added = set(phones), []
-        self.jsessions_paths, self.json_sessions = {}, []
+        self.jsessions_paths = {}
 
     def is_phone_exists(self, phone):
         return phone in self.phones
@@ -99,7 +95,7 @@ class _Workers:
 
 
 def _add(monkeypatch, answers, client, workers=None, proxy=None, passwords=(), personal=None):
-    """AddByPhoneFunc with typed `answers` and `client` as the fresh sign-in client."""
+    """AddAccount with typed `answers` and `client` as the fresh sign-in client."""
     console, passwords = _Console(answers), list(passwords)
     personal = personal if personal is not None else _Workers()
     monkeypatch.setattr(cli, "personal_storage", lambda api_id, api_hash: personal)
@@ -108,7 +104,7 @@ def _add(monkeypatch, answers, client, workers=None, proxy=None, passwords=(), p
     monkeypatch.setattr(sign_in, "new_client", lambda p: (client, ns(lang_pack="android")))
     monkeypatch.setattr(sign_in.tdata_import, "load_proxies", lambda path: [proxy] if proxy else [])
     workers = workers if workers is not None else _Workers()  # an empty one is falsy (__len__)
-    asyncio.run(cli.AddByPhoneFunc(workers, SETTINGS).execute())
+    asyncio.run(cli.AddAccount(workers, SETTINGS).execute())
     return console, workers
 
 
@@ -118,9 +114,9 @@ def test_add_account_offers_the_files_import_as_the_bot_does(monkeypatch):
     async def import_files(self):
         ran.append(type(self).__name__)
 
-    monkeypatch.setattr(cli.AddByPhoneFunc, "import_files", import_files)
+    monkeypatch.setattr(cli.AddAccount, "import_files", import_files)
     console, workers = _add(monkeypatch, ["3"], _Client([]))
-    assert "[3] 📥 Из файлов" in console.text and ran == ["AddByPhoneFunc"] and workers.added == []
+    assert "[3] 📎 Из файлов" in console.text and ran == ["AddAccount"] and workers.added == []
 
 
 def test_a_worker_gets_a_pool_proxy_and_keeps_its_password(monkeypatch, tmp_path):
@@ -133,6 +129,27 @@ def test_a_worker_gets_a_pool_proxy_and_keeps_its_password(monkeypatch, tmp_path
     assert saved["proxy"]["ip"] == "1.1.1.1" and saved["password"] == "secret"
     assert workers.added == ["sessions/79991234567.jsession"] and "✅ Аккаунт добавлен" in console.text
     assert not client.connected
+
+
+def test_a_worker_is_set_up_as_the_bot_s_and_its_proxy_is_of_its_number_s_country(monkeypatch, tmp_path):
+    """As the bot's 🤖 Воркер по номеру: its number and visit hidden, no channel in its profile — what failed said; its
+    proxy picked by its number's country."""
+    class _Setup(_Client):
+        requests = []
+
+        async def __call__(self, request):
+            self.requests.append(type(request).__name__)
+            if type(request).__name__ == "UpdatePersonalChannelRequest":
+                raise RuntimeError("flood")
+
+    countries = []
+    monkeypatch.setattr(sign_in.proxy_geo, "first_of",
+                        lambda home, pool, country: countries.append(country) or pool)
+    client = _Setup()
+    console, _ = _add(monkeypatch, ["1", "+79991234567", "12345"], client,
+                      proxy=Proxy("socks5", "1.1.1.1", 1080, "u", "p"))
+    assert client.requests.count("SetPrivacyRequest") == 3 and "не удалось убрать канал из профиля" in console.text
+    assert countries == ["RU"]
 
 
 def test_a_personal_account_has_no_proxy_nor_password(monkeypatch, tmp_path):
@@ -207,7 +224,7 @@ def test_codes_of_a_given_file(monkeypatch):
     account = _Account([ns(message="Login code: 12345", date=datetime.now(timezone.utc))])
     console = _Console(["n"])
     monkeypatch.setattr(cli, "console", console)
-    asyncio.run(cli.LoginCodesFunc(_Storage("sessions/w.jsession", account), SETTINGS)
+    asyncio.run(cli.LoginCodes(_Storage("sessions/w.jsession", account), SETTINGS)
                 .execute("sessions/./w.jsession"))
     assert "1 2 3 4 5 · только что" in console.text and not account.connected
 
@@ -215,7 +232,7 @@ def test_codes_of_a_given_file(monkeypatch):
 def test_codes_of_an_unknown_file(monkeypatch):
     console = _Console([])
     monkeypatch.setattr(cli, "console", console)
-    asyncio.run(cli.LoginCodesFunc(_Storage("sessions/w.jsession", _Account([])), SETTINGS)
+    asyncio.run(cli.LoginCodes(_Storage("sessions/w.jsession", _Account([])), SETTINGS)
                 .execute("sessions/other.jsession"))
     assert "не найден" in console.text
 
@@ -257,7 +274,7 @@ def test_codes_give_up_on_a_connect_that_hangs(monkeypatch):
     console = _Console([])
     monkeypatch.setattr(cli, "console", console)
     monkeypatch.setattr(sign_in, "FETCH_TIMEOUT", 0.05)
-    asyncio.run(asyncio.wait_for(cli.LoginCodesFunc(_Hanging("sessions/w.jsession", _Account([])), SETTINGS)
+    asyncio.run(asyncio.wait_for(cli.LoginCodes(_Hanging("sessions/w.jsession", _Account([])), SETTINGS)
                                  .execute("sessions/w.jsession"), 2))
     assert "не удалось подключиться (TimeoutError)" in console.text
 

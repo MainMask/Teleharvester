@@ -23,10 +23,7 @@ class DailyCounter:
             self.counts = self._today()
 
     def _today(self) -> dict:
-        try:
-            data = json_file.load(self.path, {})
-        except (OSError, ValueError):
-            data = {}
+        data = json_file.load_or(self.path, {})
 
         # keep only today's counters; stale-date entries already count as 0, so dropping
         # them changes nothing but stops the file growing by one entry per account forever

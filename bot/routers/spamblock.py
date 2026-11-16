@@ -53,10 +53,10 @@ async def offer_rehome(bot, chat_id, workspace):
         return
     await bot.send_message(
         chat_id,
-        f"🔁 Бессрочно ограниченных — на их прокси: {len(pending['out'])}; остальных вне основного пула "
+        f"🌐 Бессрочно ограниченных — на их прокси: {len(pending['out'])}; остальных вне основного пула "
         f"(сняты с ограничения или перенесены из другого проекта) — в пул: {len(pending['back'])}. "
         "Пересадить? Кнопка действует сутки.",
-        reply_markup=choice_kb("rehome", [("🔁 Пересадить", str(workspace.project_id))]),
+        reply_markup=choice_kb("rehome", [("🌐 Пересадить", str(workspace.project_id))]),
     )
 
 

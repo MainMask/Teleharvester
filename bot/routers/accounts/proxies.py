@@ -18,7 +18,7 @@ from bot.services.screens import head
 from bot.states import SetProxy
 from functions.spamblock import rehome, rehome_report, set_restricted_proxies
 from modules import projects, proxy_geo, restricted_workers, tdata_import
-from modules.registry import ACCOUNTS, menu_path, title
+from modules.registry import PROXIES, menu_path, title
 from modules.types.proxy import ACCOUNTS_PER_PROXY, overlap, parse_proxies
 
 router = Router()
@@ -63,10 +63,10 @@ async def proxies_busy(message, pool, manager) -> bool:
     """A list sent while a proxy change would rebuild clients in use (a job, the autoreply poll): told, the step
     stays (the list is sent again), True."""
     if manager.active:  # a job may have started since the prompt
-        await busy_step(message, manager, ACCOUNTS, "пришлите список ещё раз")
+        await busy_step(message, manager, PROXIES, "пришлите список ещё раз")
         return True
     if pool.polling is not None:  # its old client is connected through the old proxy until the poll ends
-        await back_answer(message, POLLING, ACCOUNTS, manager.project_id)
+        await back_answer(message, POLLING, PROXIES, manager.project_id)
         return True
     return False
 
@@ -87,12 +87,12 @@ def in_use(pool) -> set:
     return {path for path in pool.storage.jsessions_paths if pool.busy(path) or pool.scraped(path)}
 
 
-async def rebalance_now(pool) -> str:
+async def rebalance_now(pool, before=None) -> str:
     """The project's accounts onto proxies of their numbers' countries (modules/proxy_geo.rebalance), but the ones
     in use: after a proxy list, after accounts are added. The report, "" without a proxy list; a failure is told in
     it, not raised — the accounts were added all the same."""
     try:
-        return await proxy_geo.rebalance(pool.storage, lambda: in_use(pool))
+        return await proxy_geo.rebalance(pool.storage, lambda: in_use(pool), before=before)
     except Exception as err:  # a file not written (set_proxy), …
         log.exception("rebalance by country")
         return f"⚠️ Пересадка по странам не удалась: {str(err) or type(err).__name__}"
@@ -108,7 +108,9 @@ async def rehome_now(message, pool) -> str | None:
     except ValueError as err:  # a list edited by hand
         await message.answer(f"⚠️ Пересадка невозможна: {err}. Исправьте: {menu_path('proxy')}.")
         return None
-    if geo := await rebalance_now(pool):
+    # the countries not known yet are checked first, which may take minutes: said, not waited in silence
+    if geo := await rebalance_now(pool, lambda count: message.answer(
+            f"🌍 Проверяю страны прокси ({count}) перед пересадкой… до ~{proxy_geo.wait_minutes(count)} мин.")):
         report += f"\n{geo}"
     return report
 
@@ -204,7 +206,7 @@ async def proxy_spare_choice(callback: CallbackQuery, callback_data: ChoiceCB, s
         await callback.answer()
         await state.clear()
         await callback.message.edit_text("✅ Прокси для ограниченных — без изменений.",  # in the question's place
-                                         reply_markup=back_kb(ACCOUNTS, manager.project_id, fresh=False))
+                                         reply_markup=back_kb(PROXIES, manager.project_id, fresh=False))
         return
 
     # 🗑 Не отделять: the list goes, the ones on it back into the pool
@@ -215,7 +217,7 @@ async def proxy_spare_choice(callback: CallbackQuery, callback_data: ChoiceCB, s
     await state.clear()
     report = await rehome_now(callback.message, pool)
     await callback.message.edit_text("🗑 Ограниченные больше не отделяются." + (f"\n{report}" if report else ""),
-                                     reply_markup=back_kb(ACCOUNTS, manager.project_id, fresh=False))
+                                     reply_markup=back_kb(PROXIES, manager.project_id, fresh=False))
 
 
 @router.message(SetProxy.spare)
@@ -237,4 +239,4 @@ async def proxy_spare_apply(message: Message, state: FSMContext, pool: WorkerPoo
     await state.clear()
     report = await rehome_now(message, pool)
     await message.answer("✅ Прокси для ограниченных сохранены." + (f"\n{report}" if report else ""),
-                         reply_markup=back_kb(ACCOUNTS, manager.project_id))
+                         reply_markup=back_kb(PROXIES, manager.project_id))

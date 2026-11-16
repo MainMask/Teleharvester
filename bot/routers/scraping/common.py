@@ -14,7 +14,7 @@ from aiogram.types import CallbackQuery, FSInputFile, Message
 from bot.callbacks import ChoiceCB
 from bot.keyboards.common import cancel_kb, choice_kb, page_of, paged_kb
 from bot.keyboards.menu import back_kb
-from bot.routers._common import pick_from, send_chunked, stale_tap
+from bot.routers._common import PERSONAL_BUSY, pick_from, require_text, send_chunked, stale_tap
 from bot.services import scraping
 from bot.services.delegation import WorkerPool, borrow
 from bot.services.jobs import JobManager, busy
@@ -23,10 +23,8 @@ from bot.services.screens import head
 from modules import projects, scraped_files
 from modules.registry import ADD, COLLECT, menu_path, title
 from modules.scraper_creds import find_account, scrape_accounts
-from scraper.scrape import (
-    CHAT_LOOKUP_TIMEOUT, chat_block, chat_label,
-    lookup_on, parse_date, started,  # noqa: F401 — started: its jobs' first word
-)
+from scraper.channels import CHAT_LOOKUP_TIMEOUT, chat_block, chat_label, lookup_on
+from scraper.scrape import parse_date
 
 router = Router()
 
@@ -45,6 +43,7 @@ DEFAULT_OUT = scraped_files.BASES_DIR
 # a scrape's and a verify's period, asked the same way
 DATE_MIN_ASK = "Пришлите дату «с» (ДД.ММ.ГГГГ или ГГГГ-ММ-ДД):"
 DATE_MAX_ASK = "Пришлите дату «по» (ДД.ММ.ГГГГ или ГГГГ-ММ-ДД):"
+DATES_REVERSED = "Дата «с» позже даты «по». Пришлите дату «по» ещё раз:"  # the «по» step stays
 
 
 async def to_collect(message: Message, text: str, slot: JobManager):
@@ -100,9 +99,6 @@ _BASE_FLOWS = {"scrape_resume", "project", "topup", "members"}  # the flows that
 WORKER_BUSY = ("⛔ Этот воркер сейчас занят задачей бота. Выберите другой аккаунт (например, личный) "
                "или дождитесь её окончания.")
 
-
-PERSONAL_BUSY = ("⛔ Бот сейчас читает коды входа или проверяет названия чатов на этом аккаунте — "
-                 "повторите через несколько секунд.")
 # a personal account is every project's: another one's scrape may run on it
 PERSONAL_SCRAPING = ("⛔ На этом личном аккаунте идёт скрап другого проекта. Выберите другой аккаунт или "
                      "дождитесь его окончания.")
@@ -221,7 +217,7 @@ async def check_chats(message: Message, state: FSMContext, pool: WorkerPool, per
     if project:
         projects.remember(project, infos)
     # a block per chat (chat_block): a long list goes in several messages, each within Telegram's 4096
-    await send_chunked(message, "", [chat_block(i, info, html=True) for i, info in enumerate(infos, 1)])
+    await send_chunked(message, "", [chat_block(i, info) for i, info in enumerate(infos, 1)])
     if all(info.problem is None for info in infos):
         return True
     await message.answer("Пришлите список заново или продолжите как есть:",
@@ -276,3 +272,18 @@ async def date_or_ask(message: Message, raw: str | None, end_of_day: bool = Fals
         await message.answer(f"{err} Пришлите дату ещё раз:")
         return False
     return True
+
+
+async def ask_date_min(message: Message, state: FSMContext, step):
+    await state.set_state(step)
+    await message.answer(DATE_MIN_ASK, reply_markup=cancel_kb(step))
+
+
+async def date_min_given(message: Message, state: FSMContext, date_max_step):
+    """A scrape's or a verify's date «с»: kept, then «по» asked (`date_max_step`); a bad one is asked again."""
+    date_min = await require_text(message)
+    if not await date_or_ask(message, date_min):
+        return
+    await state.update_data(date_min=date_min)
+    await state.set_state(date_max_step)
+    await message.answer(DATE_MAX_ASK, reply_markup=cancel_kb(date_max_step))

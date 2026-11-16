@@ -3,13 +3,17 @@
 Bot-mode workers are online only while a job drives them, so nothing listens for
 replies between jobs. Instead a background loop polls each worker on a timer of its own, a random
 time within settings.autoreply_interval ([min, max] seconds) each time — so no worker keeps a fixed
-period and a project's workers never come in a pack, one after another: it reads the unread private chats, and for each
+period and a project's workers never come in a pack, one after another — and a worker someone just answered (or an
+admin answered from) every HOT_INTERVAL for HOT_WINDOW, a live dialog's next message seen within a minute or two, not
+twenty (heat): it reads the unread private chats, and for each
 person the worker wrote to first it records the first answer (the ledger, and the
 project's outreach log with its text: modules/outreach.py), forwards what they wrote to
 the admins in the bot — with ✍️ Ответить, an answer from that worker (bot/routers/replies.py) —
+— and 💰 Оплатил, the person's payment marked —
 and marks the chat read; with the auto-reply on, it answers them with its project's text (once
 per worker and person). What a person writes later is forwarded too, without another reply.
-Every message both ways goes to the outreach log, the dialog the report shows.
+Every message both ways goes to the outreach log, the dialog the report shows; so does a chat whose last
+message, the worker's, is seen read — the mailing's reads (outreach.log_read).
 A project is polled once it has mailed anyone, or while its auto-reply is on.
 Each project has its own on/off and text (project_settings: config.toml's [autoreply] for a project
 that has set none), changed from the bot (bot/routers/autoreply.py); they take effect on the next round.
@@ -28,9 +32,9 @@ from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from telethon import types
 
-from bot.callbacks import ReplyCB
+from bot.callbacks import InboxCB, LeadCB, PayCB, RefuseCB, ReplyCB, StopCB
 from functions.base.base import pick_seconds
-from modules import json_file, outreach, rich_message
+from modules import json_file, outreach, rich_message, stop_list
 from modules.projects import MAILING_STATS
 from modules.storages.sessions_storage import connect_client, release_client
 from modules.types.account import full_name
@@ -46,27 +50,48 @@ SERVICE_ID = 777000      # Telegram's service account: login codes, never answer
 DIALOGS_LIMIT = 100      # one GetDialogs request; fresh replies sit at the top
 WORKER_TIMEOUT = 120     # a dead proxy must not stall the whole round
 TICK = 60                # at most between the loop's looks: a project turned on, a worker added is seen within it
+HOT_INTERVAL = [60, 120]  # a worker in a live dialog checked this often (s), not every 10-20 min (heat)
+HOT_WINDOW = 3600        # for this long (s) after the person's answer, or an admin's ✍️
 NOTIFY_TEXT_LIMIT = 3000
 MAX_FORWARDED = 10       # unread messages forwarded per chat and round
 NOT_MAILING_LIMIT = 10_000  # past this many, _not_mailing is dropped: each such chat is searched once more
 TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 NOTIFY_ATTEMPTS = 3      # a burst of replies can hit the Bot API's flood limit
 ANSWER = "✍️ Ответить"   # under a forwarded reply: an answer from its worker (bot/routers/replies.py)
+LEAD = "🔖 Лид"           # and its lead's card: its stage, ⏰ (bot/routers/leads.py; its heading too)
+PAID = "💰 Оплатил"      # under it too: the person's payment marked (bot/routers/replies.py)
+STOP = "🚫 Не писать"    # and the person put on the stop list (modules/stop_list.py) — or, once on it:
+UNSTOP = "↩️ Убрать из стоп-листа"
+STOPPED = "🚫 Просит не писать — в стоп-листе, автоответ не отправлен"
+REFUSE, UNREFUSE = "🙅 Отказ", "↩️ Не отказ"  # under it too: the answer a refusal (modules/outreach.py), or not
+REFUSED = "🙅 Отказ — автоответ не отправлен, в 🧪 не лид"
+CLAIM = "🙋 Беру"  # under it too, with more than one admin: who answers them (modules/inbox.claim)
 
 _task = None
 _replied: dict | None = None  # the ledger the running loop holds (rename_worker edits it in place)
 # unread chats found not to be mailing replies, as "path:user_id:last message id": their
 # search request isn't repeated every round, only when the person writes again
 _not_mailing: set = set()
+# reads logged, as "path:user_id:max_id": a chat read up to the same message isn't logged every round (after a
+# restart it is, once: outreach takes the first read that covers a send)
+_reads_seen: set = set()
+_due: dict = {}  # session path -> its next check (time.monotonic): each worker's own timer (due_workers)
+_hot: dict = {}  # session path -> till when (time.monotonic) it is checked every HOT_INTERVAL (heat)
+
+
+def heat(path: str, now: float | None = None):
+    """A person answered the worker `path`, or an admin answered them from it: a live dialog, whose next message is
+    near — the worker checked every HOT_INTERVAL for HOT_WINDOW from now, its next check brought forward to it."""
+    now = time.monotonic() if now is None else now
+    _hot[path] = now + HOT_WINDOW
+    _due[path] = min(_due.get(path, float("inf")), now + pick_seconds(HOT_INTERVAL))
 
 
 def project_settings(home: str, settings) -> dict:
     """The project's {"enabled", "text"}: its own once set from the bot, else config.toml's [autoreply]."""
     default = {"enabled": settings.autoreply_enabled, "text": settings.autoreply_text}
-    try:
-        return {**default, **json_file.load(os.path.join(home, SETTINGS_NAME), {})}
-    except (OSError, ValueError):  # a broken file: the defaults rather than stop the loop
-        return default
+    # a broken file: the defaults rather than stop the loop
+    return {**default, **json_file.load_or(os.path.join(home, SETTINGS_NAME), {})}
 
 
 def save_project_settings(home: str, enabled: bool, text: str):
@@ -74,10 +99,7 @@ def save_project_settings(home: str, enabled: bool, text: str):
 
 
 def load_replied() -> dict:
-    try:
-        return json_file.load(REPLIED_PATH, {})
-    except (OSError, ValueError):  # a broken file: start over rather than stop the loop
-        return {}
+    return json_file.load_or(REPLIED_PATH, {})  # a broken file: start over rather than stop the loop
 
 
 def save_replied(replied: dict):
@@ -181,11 +203,26 @@ async def _handle_dialog(client, dialog, path: str, label: str, text: str | None
             first = False
 
     texts, written = await _unread(client, dialog)  # before our reply lands among them
+    said = "\n".join(texts)
+    if not stop_list.wants_out(said):  # a live dialog: their next message is checked for soon
+        heat(path)
     # logged now, before the auto-reply: the dialog in its order (a round whose notice fails logs them again)
-    log_dialog(home, path, dialog.entity.id, "\n".join(texts), at=written)
+    log_dialog(home, path, dialog.entity.id, said, at=written)
 
     answered = 0
     header = "💬 Ответ на рассылку" if first else "💬 Новое сообщение"
+    refused = False
+    if stop_list.wants_out(said):  # asked to stop: on the stop list, and no auto-reply's pitch for them
+        stop_list.add(dialog.entity.id, dialog.entity.username, stop_list.AUTO)
+        header, refused = f"{header}\n{STOPPED}", True
+    elif outreach.refuses(said):  # a soft no: no pitch either, and no lead in 🧪
+        header, refused = f"{header}\n{REFUSED}", True
+    if refused:
+        text = None
+        try:
+            outreach.log_refusal(home, os.path.basename(path), dialog.entity.id)
+        except OSError as err:
+            log.warning("autoreply: outreach log: %s", err)
     if first and text:
         try:
             await client.send_message(dialog.entity, text, parse_mode=None)  # as typed: no markdown
@@ -208,7 +245,7 @@ async def _handle_dialog(client, dialog, path: str, label: str, text: str | None
     # notify before the read mark: a dropped connection there must not lose it
     reply = ReplyCB(project=project, worker=os.path.basename(path), user=dialog.entity.id)
     delivered = await notify(f"{header}\nОт: {_describe(dialog.entity)}\nВоркер: {html.escape(label)}\n\n"
-                             f"{_incoming(texts, dialog.unread_count)}", profile_url(dialog.entity), reply)
+                             f"{_incoming(texts, dialog.unread_count)}", profile_url(dialog.entity), reply, refused)
     if not delivered:  # no admin got it (the Bot API is down): left unread, the next round forwards it
         return answered
 
@@ -216,13 +253,35 @@ async def _handle_dialog(client, dialog, path: str, label: str, text: str | None
     return answered
 
 
+def _note_read(dialog, path: str, home: str):
+    """A private chat whose last message is the worker's and read: in the outreach log (outreach.log_read), once —
+    from the dialog's own read_outbox_max_id, no request. A chat with no mailing in it is ignored there."""
+    message, raw = dialog.message, getattr(dialog, "dialog", None)
+    if not isinstance(dialog.entity, types.User) or message is None or not message.out or raw is None:
+        return
+    max_id = getattr(raw, "read_outbox_max_id", 0) or 0
+    if max_id < message.id:
+        return
+    key = f"{path}:{dialog.entity.id}:{max_id}"
+    if key in _reads_seen:
+        return
+    if len(_reads_seen) >= NOT_MAILING_LIMIT:  # bounded over weeks: a dropped one is logged once more
+        _reads_seen.clear()
+    _reads_seen.add(key)
+    try:
+        outreach.log_read(home, os.path.basename(path), dialog.entity.id, max_id)
+    except OSError as err:
+        log.warning("autoreply: outreach log: %s", err)
+
+
 async def poll_worker(client, path: str, label: str, text: str | None, replied: dict, notify, home: str,
                       project: int):
     """Handle the worker's unread mailing replies (_handle_dialog) and forward what answered
-    people write later to the admins; returns how many were auto-answered."""
+    people write later to the admins; note the chats read (_note_read); returns how many were auto-answered."""
     answered = 0
 
     async for dialog in client.iter_dialogs(limit=DIALOGS_LIMIT):
+        _note_read(dialog, path, home)
         if not _awaits_reply(dialog):
             continue
         try:
@@ -299,19 +358,41 @@ async def _send(bot, chat_id, message: str, markup=None):
             await asyncio.sleep(err.retry_after)
 
 
+def stop_button(project: int, user: int, on: bool) -> InlineKeyboardButton:
+    """🚫 Не писать (`on`: puts the person on the stop list), else ↩️ — takes them off it."""
+    return InlineKeyboardButton(text=STOP if on else UNSTOP,
+                                callback_data=StopCB(project=project, user=user, on=on).pack())
+
+
+def refuse_button(project: int, worker: str, user: int, on: bool) -> InlineKeyboardButton:
+    """🙅 Отказ (`on`: the person's answer to `worker` marked a refusal), else ↩️ — the mark taken off."""
+    return InlineKeyboardButton(text=REFUSE if on else UNREFUSE,
+                                callback_data=RefuseCB(project=project, worker=worker, user=user, on=on).pack())
+
+
 def make_notify(bot, admins):
-    async def notify(message: str, url: str, reply: ReplyCB | None = None) -> bool:
-        """`message`: HTML (whatever came from Telegram escaped); `reply`: its ✍️ Ответить. True if at least one
-        admin got it."""
+    async def notify(message: str, url: str, reply: ReplyCB | None = None, refused: bool = False) -> bool:
+        """`message`: HTML (whatever came from Telegram escaped); `reply`: its ✍️ Ответить, 💰 Оплатил, 🙋 Беру (with
+        more than one admin), 🚫 (or ↩️, the person on the stop list), 🙅 (or ↩️, `refused`) and 🔖 Лид. True if at
+        least one admin got it."""
         delivered = False
-        answer = []
+        answer, marks = [], []  # its rows; the second row's buttons after 🚫
         if reply:
             try:
-                answer = [InlineKeyboardButton(text=ANSWER, callback_data=reply.pack())]
+                paid = PayCB(project=reply.project, worker=reply.worker, user=reply.user)
+                answer = [[InlineKeyboardButton(text=ANSWER, callback_data=reply.pack()),
+                           InlineKeyboardButton(text=PAID, callback_data=paid.pack())]]
+                if len(admins) > 1:  # one admin answers them: the others see who
+                    claim = InboxCB(project=reply.project, worker=reply.worker, user=reply.user, action="claim")
+                    answer[0].append(InlineKeyboardButton(text=CLAIM, callback_data=claim.pack()))
+                marks = [refuse_button(reply.project, reply.worker, reply.user, not refused),
+                         InlineKeyboardButton(text=LEAD, callback_data=LeadCB(
+                             project=reply.project, worker=reply.worker, user=reply.user, action="card").pack())]
             except ValueError:  # a hand-placed .session's long name: past a button's 64 bytes, the notice goes without
                 log.warning("autoreply: no ✍️ for %s: its file name is too long", reply.worker)
+            answer.append([stop_button(reply.project, reply.user, str(reply.user) not in stop_list.load()), *marks])
         markup = InlineKeyboardMarkup(
-            inline_keyboard=[[InlineKeyboardButton(text="👤 Открыть профиль", url=url)], *([answer] if answer else [])]
+            inline_keyboard=[[InlineKeyboardButton(text="👤 Открыть профиль", url=url)], *answer]
         )
         for admin in admins:
             try:
@@ -319,7 +400,7 @@ def make_notify(bot, admins):
                     await _send(bot, admin, message, markup)
                 except TelegramBadRequest:  # a tg://user link the person's privacy forbids
                     await _send(bot, admin, message,
-                                InlineKeyboardMarkup(inline_keyboard=[answer]) if answer else None)
+                                InlineKeyboardMarkup(inline_keyboard=answer) if answer else None)
                 delivered = True
             except Exception as err:
                 log.warning("autoreply: notify %s: %s", admin, err)
@@ -329,8 +410,9 @@ def make_notify(bot, admins):
 
 def due_workers(pool, due: dict, now: float, interval: list[int]) -> list:
     """The pool's workers whose check is due at `now` (time.monotonic), their next one drawn then
-    (pick_seconds(interval)); `due`: session path -> its next check. A worker not there yet gets its first at a
-    random point of the longest interval: the workers of a project (or of the bot's start) spread at once."""
+    (pick_seconds(interval); HOT_INTERVAL while the worker is hot: heat); `due`: session path -> its next check. A
+    worker not there yet gets its first at a random point of the longest interval: the workers of a project (or of
+    the bot's start) spread at once."""
     ready = []
     for client in pool.workers:
         path = pool.storage.get_session_path(client)
@@ -339,7 +421,9 @@ def due_workers(pool, due: dict, now: float, interval: list[int]) -> list:
         if path not in due:
             due[path] = now + random.uniform(0, max(interval))
         if due[path] <= now:
-            due[path] = now + pick_seconds(interval)
+            if _hot.get(path, now) <= now:  # cooled down (or never hot): the usual interval
+                _hot.pop(path, None)
+            due[path] = now + pick_seconds(HOT_INTERVAL if path in _hot else interval)
             ready.append(client)
     return ready
 
@@ -356,7 +440,8 @@ async def _loop(bot, workspaces, settings, admins):
     global _replied
     replied = _replied = load_replied()
     notify = make_notify(bot, admins)
-    due = {}  # session path -> its next check (time.monotonic): each worker's own timer
+    due = _due  # session path -> its next check (time.monotonic): each worker's own timer, heat brings one forward
+    due.clear()
     # a project's round under way, by its pool: the projects side by side, so one's dead proxies (WORKER_TIMEOUT a
     # worker) hold up only its own workers — they are polled once its round is over
     rounds: dict = {}
@@ -380,6 +465,7 @@ async def _loop(bot, workspaces, settings, admins):
                     rounds[pool] = asyncio.create_task(_round(pool, text, replied, notify, workspace.project_id, ready))
             for path in set(due) - polled:  # gone, or its project not polled now: a new first check when back
                 del due[path]
+                _hot.pop(path, None)
             # until the next worker's check; one overdue waits for its project's round, seen within a TICK after it
             ahead = [moment - time.monotonic() for moment in due.values()]
             wait = min((seconds for seconds in ahead if seconds > 0), default=TICK)

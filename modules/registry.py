@@ -40,9 +40,10 @@ class Screen:
 # paths in messages (menu_path) are built from it, so a button can't lose its description.
 # One tree of screens: each holds its actions, then its functions (under their subheadings), then
 # the screens whose parent it is. The main menu (reply keyboard): the projects — all the work is a
-# project's: its card opens the work on its files (the scrape and the bases, the mailing, the project
-# itself) and on its workers (its accounts, their activity) —, the settings, the jobs running now. Every
-# function has one place in it. How the bot shows a screen: bot/services/screens.py.
+# project's: its card opens its screens in the order of the work — its accounts, collect, the base, the
+# mailings, the answers to them, what they brought —, then its workers' activity and the project itself —,
+# the jobs running now, the settings. Every function has one place in it. How the bot shows a screen:
+# bot/services/screens.py.
 # what the delay and the pause between accounts hold up: the settings' screen and their prompts say the same
 DELAY_HINT = "пауза между действиями воркера: рассылки, вступления, реакции, опросы, жалобы, инвайтинг, контакты"
 PROFILE_PAUSE_HINT = "пауза между воркерами при смене имени, username, bio, фото, 2FA, канала и визита"
@@ -50,7 +51,8 @@ PROJECTS = "📁 Проекты"  # the projects: each one's card runs its scrap
 CARD = "📁 Проект"  # a project's card (bot/routers/projects/), the parent of its screens
 CARD_IN_PATH = "проект"  # how menu_path names the card: it is opened by the project's own name
 COLLECT = "📥 Сбор"
-BASE = "🎯 База и рассылка"
+BASE = "🎯 База"
+MAILING = "📣 Рассылки"
 MANAGE = "🛠 Управление"
 ADD_CHANNELS = "➕ Добавить каналы"  # 📢 Каналы' title for a project without channels
 ACTIVITY = "💬 Активность"
@@ -58,13 +60,19 @@ ACCOUNTS = "🤖 Аккаунты"
 ADD = "➕ Добавить"
 POLL = "📡 Опросить"  # 📋 Список' button (bot/routers/accounts/base.py)
 ACCOUNT_LIST = "📋 Список"
-PROFILE = "👤 Профиль"
+PROXIES = "🌐 Прокси"
+PROFILE = "🪪 Профиль"
 SECURITY = "🔐 Безопасность"
 WARMUP = "🔥 Прогрев"
 WARMUP_STEPS = "🧩 Шаги"
 SETTINGS = "⚙️ Настройки"
+INBOX = "📮 Входящие"
+FUNNEL = "🗂 Воронка"
 AUTOREPLY = "📬 Автоответ"
+STOP_LIST = "🚫 Стоп-лист"
+RESULTS = "📈 Итоги"
 HYPOTHESES = "🧪 Гипотезы"
+AUTOPILOT = "✈️ Автопилот"
 TASKS = "📊 Задачи"
 CHECKS_GROUP = "Проверка"  # 📋 Список's checks: its poll (an action) and @SpamBot's (a function), one row
 PAUSES_GROUP = "Паузы"  # the settings' subheadings
@@ -72,45 +80,35 @@ CAPS_GROUP = "Дневные лимиты на аккаунт"
 SCREENS = {screen.title: screen for screen in (
     # its list and cards: bot/routers/projects/
     Screen(PROJECTS, "ваши проекты: у каждого свои аккаунты, прокси, база и вся работа с ними"),
-    Screen(CARD, "сбор, база и рассылка, аккаунты и их прогрев, активность, управление проектом", PROJECTS),
-    # the card's screens, in the order of the work: collect and check the scrape, then the work on the base
-    Screen(COLLECT, "каналы, скрап, участники групп; проверка и анализ файлов скрапа", CARD, buttons=(
-        Button("channels", "📢 Каналы", "список каналов и групп проекта для скрапа"),
-        Button("scrape", "▶️ Скрап", "посты каналов проекта за период: комментарии, реакции, участники"),
-        Button("topup", "⏩ Дособрать", "новое с прошлого скрапа, в те же файлы"),
-    )),
-    # the base: what it holds (its view: bot/routers/projects/views.py), its list, its clearing, then the work on it
-    Screen(BASE, "люди для рассылки: свой список, очистка, контакты воркеров, ЛС, автоответ", CARD, buttons=(
-        Button("upload", "📄 Свой список", "@username, ссылки t.me или номера: список для рассылки"),
-        Button("exportbase", "📦 Скачать базу", "вся база проекта одним файлом .csv — каждый человек один раз"),
-        Button("clearbase", "🧹 Очистить базу", "участники групп или загруженный список уходят в <имя>_previous/, "
-               "оттуда их можно вернуть"),
-    )),
-    # its view: bot/routers/autoreply.py
-    Screen(AUTOREPLY, "ответ тем, кто ответил на рассылку в ЛС, и их сообщения сюда", BASE, own_buttons=True,
-           refresh=True),
-    # its view: bot/routers/hypotheses.py
-    Screen(HYPOTHESES, "гипотезы рассылки: отправлено, ответили за 72 ч, итоги; отчёт .md для анализа", BASE,
-           own_buttons=True, refresh=True),
+    Screen(CARD, "аккаунты, сбор, база, рассылки, входящие, итоги, активность, управление проектом", PROJECTS),
+    # the card's screens, in the order of the work: the accounts first — nothing runs without them —, then
+    # collect and check the scrape, the base, its mailings, the answers, what they brought
     # its view (the warmup's line): bot/routers/accounts/base.py
-    Screen(ACCOUNTS, "прокси, перенос; добавление, список и проверки, прогрев, профиль, безопасность", CARD, buttons=(
-        Button("proxy", "🌐 Прокси", "задать список прокси проекта и раздать его аккаунтам"),
-        Button("move", "↪️ Перенести", "воркеров в другой проект или в свободные"),
-    )),
+    Screen(ACCOUNTS, "добавление, список и проверки, перенос, прокси, прогрев, профиль, безопасность", CARD),
     # by phone: bot/routers/login.py; from files: accounts/upload.py; the free ones: accounts/move.py
     Screen(ADD, "по номеру, из файлов (tdata, .session) или из свободных аккаунтов", ACCOUNTS, buttons=(
         Button("byphone", "🤖 Воркер по номеру", "вход по номеру и коду; работает в этом проекте"),
         Button("personal", "👤 Личный по номеру", "вход по номеру и коду; общий для всех проектов, только для скрапа"),
-        Button("files", "📥 Из файлов", "ZIP с tdata или файлы .session (+ .json) — воркерами проекта"),
-        Button("free", "📦 Из свободных", "аккаунты, ещё ни в одном проекте, — воркерами проекта"),
+        Button("files", "📎 Из файлов", "ZIP с tdata или файлы .session (+ .json) — воркерами проекта"),
+        Button("free", "🆓 Из свободных", "аккаунты, ещё ни в одном проекте, — воркерами проекта"),
     )),
-    # the accounts' state: its checks, then (its view's own buttons) the categories, the personal accounts, the ZIP
-    # — bot/routers/accounts/base.py, 📡 with workers only
-    Screen(ACCOUNT_LIST, "опрос и проверка SpamBot; аккаунты по категориям и личные: карточки, ZIP, удаление",
-           ACCOUNTS, buttons=(
+    # the accounts' state: its checks, the workers moved out, the batches, then (its view's own buttons) the
+    # categories, the personal accounts, the ZIP — bot/routers/accounts/base.py, 📡 with workers only
+    Screen(ACCOUNT_LIST, "опрос и проверка SpamBot, перенос, партии; аккаунты по категориям и личные: карточки, ZIP, "
+                         "удаление", ACCOUNTS, buttons=(
                Button("profiles", POLL, "профиль и страна каждого воркера (запрос к Telegram), его ограничения по "
                       "последней проверке SpamBot", CHECKS_GROUP),
+               Button("move", "↪️ Перенести", "воркеров в другой проект или в свободные"),
+               Button("batches", "🏷 Партии", "по партиям (продавцам): сколько аккаунтов работают, отправки, лиды и их "
+                      "цена"),
            ), own_buttons=True, refresh=True),
+    # its view (the proxies, each one's card): bot/routers/accounts/proxy_list.py; the upload: accounts/proxies.py
+    Screen(PROXIES, "статус, срок и страна каждого прокси и его аккаунты; загрузка списка", ACCOUNTS, buttons=(
+        Button("proxy", "📤 Загрузить список", "задать список прокси проекта и раздать его аккаунтам"),
+        Button("proxycheck", "📶 Проверить", "жив ли каждый прокси, пинг до Telegram, страна, IP и провайдер; "
+               "сроки с proxy6.net"),
+        Button("proxyterm", "📅 Срок", "до какого дня оплачены прокси (не с proxy6.net)"),
+    ), own_buttons=True, refresh=True),
     # their views: bot/routers/warmup.py
     Screen(WARMUP, "оформление и ежедневная активность аккаунтов перед работой", ACCOUNTS, own_buttons=True,
            refresh=True),
@@ -118,24 +116,64 @@ SCREENS = {screen.title: screen for screen in (
            own_buttons=True),
     Screen(PROFILE, "имя, username, bio, фото, канал в профиле", ACCOUNTS),
     Screen(SECURITY, "2FA, чужие сессии, видимость, очистка диалогов", ACCOUNTS),
+    Screen(COLLECT, "каналы, скрап, участники групп; проверка и анализ файлов скрапа", CARD, buttons=(
+        Button("channels", "📢 Каналы", "список каналов и групп проекта для скрапа"),
+        Button("scrape", "▶️ Скрап", "посты каналов проекта за период: комментарии, реакции, участники"),
+        Button("topup", "⏩ Дособрать", "новое с прошлого скрапа, в те же файлы"),
+    )),
+    # the base: what it holds (its view: bot/routers/projects/views.py), its list, its file, its clearing
+    Screen(BASE, "люди для рассылки: свой список, выгрузка базы одним файлом, очистка", CARD, buttons=(
+        Button("upload", "📄 Свой список", "@username, ссылки t.me или номера: список для рассылки"),
+        Button("exportbase", "📦 Скачать базу", "вся база проекта одним файлом .csv — каждый человек один раз"),
+        Button("clearbase", "🧹 Очистить базу", "участники групп или загруженный список уходят в <имя>_previous/, "
+               "оттуда их можно вернуть"),
+    )),
+    # the mailings on the base (its view: bot/routers/projects/views.py): the contacts, the mailing, the follow-up,
+    # then what runs by itself
+    Screen(MAILING, "в контакты, рассылка и дожим по базе; автопилот", CARD),
+    # its view: bot/routers/autopilot.py
+    Screen(AUTOPILOT, "рассылка и дожим сами каждый день: что включено, когда запуск, выключить", MAILING,
+           own_buttons=True, refresh=True),
+    # its view: bot/routers/inbox.py
+    Screen(INBOX, "кто ответил на рассылку и ждёт ответа: ответить или убрать; воронка, автоответ, стоп-лист", CARD,
+           own_buttons=True, refresh=True),
+    # its view: bot/routers/leads.py
+    Screen(FUNNEL, "как далеко зашли ответившие: интерес, квалификация, счёт, оплата, потери; напоминания", INBOX,
+           own_buttons=True, refresh=True),
+    # its view: bot/routers/autoreply.py
+    Screen(AUTOREPLY, "ответ тем, кто ответил на рассылку в ЛС, и их сообщения сюда", INBOX, own_buttons=True,
+           refresh=True),
+    # its view: bot/routers/stopped.py
+    Screen(STOP_LIST, "кому рассылки и дожим не пишут ни в одном проекте: кто попросил или отмечен «🚫 Не писать»",
+           INBOX, own_buttons=True, refresh=True),
+    # what the mailings brought — its view: bot/routers/results.py; the hypotheses' — bot/routers/hypotheses.py
+    Screen(RESULTS, "что принесли рассылки: расходы, оплаты, цена лида и клиента, лучшие источники и часы; гипотезы, "
+                    "отчёт .md", CARD, own_buttons=True, refresh=True),
+    Screen(HYPOTHESES, "каждая гипотеза рассылки: отправлено, ответили за 72 ч, оплаты, A/B-тесты; закрыть с выводом",
+           RESULTS, own_buttons=True, refresh=True),
     Screen(ACTIVITY, "все воркеры проекта по одной цели: ЛС, комментарии, чаты, вступления, реакции, опросы, "
                      "инвайтинг, жалобы", CARD),
     Screen(MANAGE, "регион, имя, удаление проекта", CARD, buttons=(
         Button("region", "🌍 Регион", "язык и страна имён, username, bio, фото и контента прогрева"),
-        Button("rename", "🏷 Переименовать", "новое имя проекта, его файлы переименуются вместе с ним"),
+        Button("rename", "✏️ Переименовать", "новое имя проекта, его файлы переименуются вместе с ним"),
         Button("delete", "🗑 Удалить", "проект удаляется, файлы скрапа остаются; воркеров сначала перенесите"),
     )),
     # its view: bot/routers/menu.py, as /status
     Screen(TASKS, "что сейчас выполняется во всех проектах: ход задач и их остановка", keeps_form=True,
            refresh=True),
     # its view (the values on its buttons): bot/routers/settings.py
-    Screen(SETTINGS, "задержки и дневные лимиты на аккаунт — общие для всех проектов", buttons=(
+    Screen(SETTINGS, "паузы и дневные лимиты на аккаунт — общие для всех проектов", buttons=(
         Button("delay", "⏱ Задержка", DELAY_HINT, PAUSES_GROUP),
         Button("ppause", "⏳ Пауза профиля", PROFILE_PAUSE_HINT, PAUSES_GROUP),
+        Button("cross_days", "🔀 Между проектами",
+               "сколько дней не писать человеку, которому писал другой проект (рассылка и дожим); 0 — выключено",
+               PAUSES_GROUP),
         Button("cap_pm", "📨 ЛС", "личных сообщений рассылки", CAPS_GROUP),
         Button("cap_invite", "🤝 Инвайты", "приглашений в чат", CAPS_GROUP),
         Button("cap_contacts", "📇 Контакты", "добавлений в контакты", CAPS_GROUP),
         Button("cap_comments", "🗨 Комменты", "комментариев под постами — к посту и к новым постам вместе",
+               CAPS_GROUP),
+        Button("cap_followup", "🔁 Дожим", "повторных сообщений молчащим — внутри лимита 📨 ЛС, остальное новым людям",
                CAPS_GROUP),
     )),
 )}
@@ -160,8 +198,8 @@ def in_project(title: str) -> bool:
 
 # the card's screens on the project's files: their buttons run on the project itself (bot/routers/projects/
 # card.py); the card's others (🤖, 💬) run on its workers
-PROJECT_FILES = (COLLECT, BASE, MANAGE)
-ON_WORKERS = ("addcontacts", "pmmailing")  # the card's functions run by the workers, not on one account
+PROJECT_FILES = (COLLECT, BASE, MAILING, MANAGE)
+ON_WORKERS = ("addcontacts", "pmmailing", "followup")  # the card's functions run by the workers, not on one account
 
 
 # the subheadings of the screens' functions
@@ -175,31 +213,32 @@ REPORTS = "Жалобы"
 BOT_FUNCTIONS = [
     # a project's card (bot/routers/projects/card.py) runs these on the project's files:
     # 📥 Сбор — a group's members as a base, then the check of the scrape's files
-    BotFunction("members", "", "👥 Участники групп", SAFE, COLLECT,
+    BotFunction("members", "", "👥 Участники", SAFE, COLLECT,
                 "весь список участников групп, включая молчащих; сразу база для рассылки"),
     BotFunction("verify", "", "🔍 Верификация", SAFE, COLLECT,
                 "сверяет файл скрапа с каналом и находит пропущенные посты"),
-    BotFunction("analysis", "", "📈 Анализ", SAFE, COLLECT,
+    BotFunction("analysis", "", "🔬 Анализ", SAFE, COLLECT,
                 "утилиты для файлов скрапа: ссылки на каналы, поиск по словам, просмотр"),
-    # 🎯 База и рассылка: the contacts first — a mailing then writes to each person from the worker that
-    # added them
-    BotFunction("addcontacts", "AddContactsFunc", "📇 В контакты", RISKY, BASE,
+    # 📣 Рассылки: the contacts first — a mailing then writes to each person from the worker that added them
+    BotFunction("addcontacts", "AddContactsFunc", "📇 В контакты", RISKY, MAILING,
                 "добавляет людей из базы в контакты воркеров; рассылка потом пишет им с того же воркера"),
-    BotFunction("pmmailing", "PmMailingFunc", "📨 Рассылка", RISKY, BASE,
+    BotFunction("pmmailing", "PmMailingFunc", "📨 Рассылка", RISKY, MAILING,
                 "личные сообщения людям из скрапнутой базы или списка; помнит, кому уже писали, и делит людей "
                 "между воркерами"),
+    BotFunction("followup", "FollowupFunc", "🔁 Дожим", RISKY, MAILING,
+                "одно повторное сообщение тем, кто не ответил на рассылку, — от того же воркера, в тот же чат"),
     # 💬 Активность: every worker writes to one target, then the actions in chats, then the reports
     BotFunction("pm", "PmBroadcastFunc", "✉️ ЛС человеку", RISKY, ACTIVITY,
                 "все воркеры пишут одному человеку (по username или номеру)", ONE_TARGET),
-    BotFunction("comments", "CommentsBroadcastFunc", "🗨 Комментарии — к посту", RISKY, ACTIVITY,
+    BotFunction("comments", "CommentsBroadcastFunc", "🗨 Под пост", RISKY, ACTIVITY,
                 "воркеры пишут комментарии под постом канала", ONE_TARGET),
-    BotFunction("watch", "CommentsWatchFunc", "🆕 Комментарии — к новым постам", RISKY, ACTIVITY,
+    BotFunction("watch", "CommentsWatchFunc", "🆕 Под новые посты", RISKY, ACTIVITY,
                 "воркеры следят за каналами и по очереди комментируют каждый новый пост — до ⏹", ONE_TARGET),
-    BotFunction("instant", "InstantBroadcastFunc", "⚡ Чат — сразу", RISKY, ACTIVITY,
+    BotFunction("instant", "InstantBroadcastFunc", "⚡ В чат сразу", RISKY, ACTIVITY,
                 "воркеры сразу отправляют сообщения в чат или группу", ONE_TARGET),
-    BotFunction("chat", "BroadcastChatFunc", "🔔 Чат — по слову", RISKY, ACTIVITY,
+    BotFunction("chat", "BroadcastChatFunc", "🔔 В чат по слову", RISKY, ACTIVITY,
                 "воркеры ждут кодовое слово в чате и после него начинают писать", ONE_TARGET),
-    BotFunction("join", "JoinerFunc", "🚪 Вступить в чат", RISKY, ACTIVITY,
+    BotFunction("join", "JoinerFunc", "🚪 Вступить", RISKY, ACTIVITY,
                 "воркеры вступают в канал/группу, умеют проходить капчу", IN_CHATS),
     BotFunction("reactions", "ReactionsFunc", "❤️ Реакции", RISKY, ACTIVITY,
                 "каждый воркер ставит реакцию на сообщение или пост — или убирает свою", IN_CHATS),
@@ -207,9 +246,9 @@ BOT_FUNCTIONS = [
                 "воркеры голосуют за выбранный вариант", IN_CHATS),
     BotFunction("invite", "InvitingFunc", "🤝 Инвайтинг", RISKY, ACTIVITY,
                 "приглашает участников одного чата в другой", IN_CHATS),
-    BotFunction("report", "ReportFunc", "🚩 Жалоба на пост", RISKY, ACTIVITY,
+    BotFunction("report", "ReportFunc", "🚩 На пост", RISKY, ACTIVITY,
                 "жалоба на посты; путь жалобы выбираете один раз, остальные воркеры повторяют", REPORTS),
-    BotFunction("reportuser", "ReportUserFunc", "🚫 Жалоба на пользователя", RISKY, ACTIVITY,
+    BotFunction("reportuser", "ReportUserFunc", "📛 На аккаунт", RISKY, ACTIVITY,
                 "жалоба на аккаунт от всех воркеров", REPORTS),
     # 🤖 Аккаунты → 📋 Список: the check of the accounts, after its poll
     BotFunction("status", "SpamBlockFunc", "🩺 SpamBot", SAFE, ACCOUNT_LIST,
@@ -218,7 +257,7 @@ BOT_FUNCTIONS = [
     # 🔥 Прогрев
     BotFunction("warmup", "WarmupFunc", "▶️ Прогреть", RISKY, WARMUP,
                 "день прогрева аккаунтам, ещё не прогретым и не прогревавшимся сегодня"),
-    # 🤖 Аккаунты → 👤 Профиль
+    # 🤖 Аккаунты → 🪪 Профиль
     BotFunction("name", "ChangeNameFunc", "✏️ Имя", SAFE, PROFILE,
                 "одно имя выбранным воркерам или случайное из списка"),
     BotFunction("username", "ChangeUsernameFunc", "🔤 Username", SAFE, PROFILE,
@@ -236,6 +275,8 @@ BOT_FUNCTIONS = [
                 "выкидывает из аккаунта все устройства, кроме бота"),
     BotFunction("lastseen", "HideLastSeenFunc", "🙈 Скрыть визит", SAFE, SECURITY,
                 "«был(а) недавно» вместо точного времени"),
+    BotFunction("hidephone", "HidePhoneFunc", "📵 Скрыть номер", SAFE, SECURITY,
+                "номер не виден никому, найти по нему могут только контакты; новым воркерам — сразу при добавлении"),
     BotFunction("clear", "ClearDialogsFunc", "🧹 Очистить диалоги", RISKY, SECURITY,
                 "удаляет переписки у обеих сторон и выходит из всех каналов. Необратимо"),
 ]
@@ -248,10 +289,11 @@ RISK_NOTE = "⚠️ — действия от имени воркеров: пр�
 
 def all_risky(title: str) -> bool:
     """Every button of the screen acts on behalf of the workers: ⚠️ once, on its title. Its actions (Button:
-    a list's upload, a base's clearing…) and its view's own buttons never do, so a screen with any is marked on
-    its risky functions."""
+    a list's upload, a base's clearing…), its view's own buttons and the screens opened from it never do, so a
+    screen with any is marked on its risky functions."""
     screen, functions = SCREENS[title], by_category(title)
-    return bool(functions) and not (screen.buttons or screen.own_buttons) and all(f.risk == RISKY for f in functions)
+    return bool(functions) and not (screen.buttons or screen.own_buttons or children(title)) \
+        and all(f.risk == RISKY for f in functions)
 
 
 def risk_marker(function: BotFunction) -> str:
@@ -273,12 +315,15 @@ class Entry:
 
 def entries(title: str, hidden=(), titles: dict | None = None) -> list[Entry]:
     """The screen's actions (`titles` in place of their own), then its functions; without the `hidden` (their action
-    or key)."""
+    or key). Those under one subheading together, where its first one is: a group may hold an action and a function
+    (📋 Список's checks), with other actions between them."""
     titles = titles or {}
-    return [*(Entry(button.action, titles.get(button.action, button.title), button.hint, button.group, "", False)
+    found = [*(Entry(button.action, titles.get(button.action, button.title), button.hint, button.group, "", False)
               for button in SCREENS[title].buttons if button.action not in hidden),
             *(Entry(function.key, function.title, function.hint, function.group, risk_marker(function), True)
               for function in by_category(title) if function.key not in hidden)]
+    order = list(dict.fromkeys(entry.group for entry in found))
+    return sorted(found, key=lambda entry: order.index(entry.group))
 
 
 def _place(key: str) -> tuple[str, str]:

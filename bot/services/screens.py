@@ -55,7 +55,7 @@ def head(title: str) -> str:
 
 def title_line(title: str, name: str = "") -> str:
     """A screen's title (HTML): a project's (its `name`) as the path from its card — 📁 GreenBase › 🤖 Аккаунты ›
-    👤 Профиль —; ⚠️ once on it when every button there is risky (registry.all_risky)."""
+    🪪 Профиль —; ⚠️ once on it when every button there is risky (registry.all_risky)."""
     risky = " ⚠️" if all_risky(title) else ""
     if not name:
         return head(title) + risky

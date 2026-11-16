@@ -59,9 +59,10 @@ def read_key(path: str) -> str:
             session.close()
 
 
-async def convert(path: str, meta: dict, proxy, sessions_dir: str) -> tuple[str | None, bool]:
+async def convert(path: str, meta: dict, proxy, sessions_dir: str,
+                  problems: list | None = None) -> tuple[str | None, bool]:
     """One .session to `<sessions_dir>/<phone>.jsession`: (its phone, True if it is new); (None, False) for a
-    session no longer authorized."""
+    session no longer authorized. `problems`: gets what the new worker's setup missed (tdata_import.save_worker)."""
     key = read_key(path)
     if user_id := meta.get("user_id") or meta.get("id"):  # known offline: checked before connecting
         if (phone := tdata_import.existing_worker(int(user_id), sessions_dir)) is not None:
@@ -82,7 +83,7 @@ async def convert(path: str, meta: dict, proxy, sessions_dir: str) -> tuple[str 
     )
     password = meta.get("twoFA") or meta.get("2fa") or meta.get("password")
     return await tdata_import.save_worker(client, proxy, password, meta.get("lang_pack") or generator.lang_pack,
-                                          sessions_dir, registered_at(meta))
+                                          sessions_dir, registered_at(meta), problems)
 
 
 TELEGRAM_START = datetime.datetime.combine(account_age.FIRST_DAY, datetime.time()).timestamp()
@@ -149,17 +150,19 @@ def _done(path: str):
             os.replace(source, os.path.join(done, os.path.basename(source)))
 
 
-async def import_all(root: str, storage) -> tuple[list[str], list[tuple[str, str]]]:
+async def import_all(root: str, storage, problems: dict | None = None) -> tuple[list[str], list[tuple[str, str]]]:
     """Every .session under `root` into the project of `storage` (its live pool too): (the new .jsession files,
-    [(file, why)] of the rest)."""
+    [(file, why)] of the rest). `problems`: {new .jsession: what its setup missed}, for the ones that missed any."""
     added, failed = [], []
     await proxy_geo.ensure(storage.home)  # the pool's countries known first: role_proxy picks by them
     for path, meta in collect(root):
         name = os.path.basename(path)
         # its number, if the seller gave it (the .json, or a file named by it): a proxy of its country first
         known = str(meta.get("phone") or "") or os.path.splitext(name)[0]
+        missed = []
         try:  # a pool proxy, counting the accounts added just before (role_proxy reads the live pool)
-            phone, new = await convert(path, meta, login.role_proxy("worker", storage, known), storage.directory)
+            phone, new = await convert(path, meta, login.role_proxy("worker", storage, known), storage.directory,
+                                       missed)
         except Exception as err:
             failed.append((name, str(err)))
             continue
@@ -178,4 +181,6 @@ async def import_all(root: str, storage) -> tuple[list[str], list[tuple[str, str
         new_path = os.path.join(storage.directory, f"{phone}.jsession")
         storage.add_jsession(new_path)
         added.append(new_path)
+        if missed and problems is not None:
+            problems[new_path] = missed
     return added, failed

@@ -1,4 +1,4 @@
-"""🆕 Комментарии — к новым постам: the workers watch channels and comment each new post one by one, a pause
+"""🆕 Комменты к новым постам: the workers watch channels and comment each new post one by one, a pause
 apart, until ⏹."""
 import asyncio
 import contextlib
@@ -14,7 +14,7 @@ from functions.broadcast import LISTENER_ENTITY_LIMIT
 from functions.broadcast_comments import comments_cap, variants, worker_key
 from modules import rich_message
 from modules.storages.sessions_storage import connect_client
-from scraper.scrape import _channel_ref
+from scraper.channels import _channel_ref
 
 POLL_SECONDS = 60  # how often the channels are read for new posts: no worker has to be in them for updates
 READ_LIMIT = 20    # a channel's newest posts read a round

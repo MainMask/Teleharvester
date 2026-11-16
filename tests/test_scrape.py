@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import sys
 import time
 import types
@@ -11,17 +12,34 @@ import pandas as pd
 import pytest
 from telethon import utils
 from telethon.errors import (
-    BroadcastForbiddenError, ChannelPrivateError, FloodWaitError, InviteHashExpiredError,
-    InviteHashInvalidError, RpcCallFailError, UsernameInvalidError, UsernameNotOccupiedError,
+    BroadcastForbiddenError,
+    ChannelPrivateError,
+    FloodWaitError,
+    InviteHashExpiredError,
+    InviteHashInvalidError,
+    RpcCallFailError,
+    UsernameInvalidError,
+    UsernameNotOccupiedError,
 )
+from telethon.sessions import StringSession
 from telethon.tl.types import (
-    Channel, ChatInvite, ForumTopic, InputPeerChannel, InputPeerUser, PeerChannel, PeerUser, ReactionEmoji,
+    Channel,
+    ChatInvite,
+    ForumTopic,
+    InputPeerChannel,
+    InputPeerUser,
+    PeerChannel,
+    PeerUser,
+    ReactionEmoji,
     User,
 )
 
+import scraper.channels as channels
 import scraper.scrape as scrape
+from scraper.channels import _channel_ref, channel_slug
 from scraper.config import Credentials
-from scraper.scrape import ScrapeParams
+from scraper.datafiles import read_table
+from scraper.scrape import ScrapeParams, _progress_bar, parse_date
 
 _CHANNEL_PEER_ID = utils.get_peer_id(PeerChannel(888))
 
@@ -177,34 +195,38 @@ class FakeClient:
         return self._main_gen(offset_id)
 
 
-class FloodThenOkClient(FakeClient):
-    """Reaction calls raise FloodWaitError once (a soft ban), then behave normally."""
-    flooded = False
+def _fails_once(error):
+    """A client whose first reaction call raises `error()`, then behaves normally."""
+    class Client(FakeClient):
+        failed = False
 
-    def __init__(self, *a, **k):
-        super().__init__(*a, **k)
-        type(self).flooded = False
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            type(self).failed = False
 
-    async def __call__(self, request):
-        if not type(self).flooded:
-            type(self).flooded = True
-            raise FloodWaitError(request=None)
-        return await super().__call__(request)
+        async def __call__(self, request):
+            if not type(self).failed:
+                type(self).failed = True
+                raise error()
+            return await super().__call__(request)
+    return Client
 
 
-class FloodAfterClient(FakeClient):
-    """Reactions work for the first call, then every call is a soft ban that never lifts."""
-    seen = 0
+def _fails_after_first(error):
+    """A client whose reactions work for the first call, then every call raises `error()` (it never clears)."""
+    class Client(FakeClient):
+        seen = 0
 
-    def __init__(self, *a, **k):
-        super().__init__(*a, **k)
-        type(self).seen = 0
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            type(self).seen = 0
 
-    async def __call__(self, request):
-        type(self).seen += 1
-        if type(self).seen > 1:
-            raise FloodWaitError(request=None)
-        return await super().__call__(request)
+        async def __call__(self, request):
+            type(self).seen += 1
+            if type(self).seen > 1:
+                raise error()
+            return await super().__call__(request)
+    return Client
 
 
 class FloodPerPostClient(FakeClient):
@@ -330,9 +352,9 @@ def test_summary_of_an_empty_posts_file_says_so(tmp_path):
 def test_group_channel_is_the_inverse_of_channel_ref():
     for raw, channel in [("@name", "@name"), ("-1001629147115", "-1001629147115"),
                          ("https://t.me/+AbC", "https://t.me/+AbC")]:
-        group = f"@{scrape._channel_ref(raw).slug}"
-        assert scrape.group_channel(group) == channel
-        assert scrape._channel_ref(scrape.group_channel(group)).slug == group[1:]
+        group = f"@{channels._channel_ref(raw).slug}"
+        assert channels.group_channel(group) == channel
+        assert channels._channel_ref(channels.group_channel(group)).slug == group[1:]
 
 
 def test_scrape_end_to_end(fake_client, tmp_path, capsys):
@@ -445,10 +467,8 @@ def test_scrape_reactors_skips_hidden_list(monkeypatch, tmp_path):
     assert set(r["Message ID"]) == {999}
 
 
-
-
 def test_flood_wait_is_waited_out_then_resumes(monkeypatch, tmp_path, capsys):
-    monkeypatch.setattr(scrape, "TelegramClient", FloodThenOkClient)
+    monkeypatch.setattr(scrape, "TelegramClient", _fails_once(lambda: FloodWaitError(request=None)))
     monkeypatch.setattr(scrape, "FLOOD_RETRY_BUFFER", 0)
 
     path = scrape.run(Credentials(1, "h", ""),
@@ -460,17 +480,23 @@ def test_flood_wait_is_waited_out_then_resumes(monkeypatch, tmp_path, capsys):
     assert "FLOOD_WAIT" in capsys.readouterr().out
 
 
-def test_persistent_flood_stops_with_resume_hint(monkeypatch, tmp_path, capsys):
-    monkeypatch.setattr(scrape, "TelegramClient", FloodAfterClient)
-    monkeypatch.setattr(scrape, "FLOOD_RETRY_BUFFER", 0)
-    monkeypatch.setattr(scrape, "FLOOD_MAX_ATTEMPTS", 2)
+@pytest.mark.parametrize("error, wait, attempts, said", [
+    pytest.param(lambda: FloodWaitError(request=None), "FLOOD_RETRY_BUFFER", "FLOOD_MAX_ATTEMPTS", "FLOOD_WAIT",
+                 id="flood"),
+    pytest.param(lambda: RpcCallFailError(request=None), "RESUME_BASE_WAIT", "RESUME_MAX_ATTEMPTS", "",
+                 id="server_error"),
+])
+def test_a_persistent_error_stops_with_resume_hint(monkeypatch, tmp_path, capsys, error, wait, attempts, said):
+    monkeypatch.setattr(scrape, "TelegramClient", _fails_after_first(error))
+    monkeypatch.setattr(scrape, wait, 0)
+    monkeypatch.setattr(scrape, attempts, 2)
 
     with pytest.raises(SystemExit):
         scrape.run(Credentials(1, "h", ""), _params(tmp_path, with_reactors=True))
 
     out = capsys.readouterr().out
-    assert "FLOOD_WAIT" in out and "with the same name" in out
-    assert (_ckpt(tmp_path) / "resume.json").exists()     # checkpoint left for a resume
+    assert said in out and "with the same name" in out
+    assert (_ckpt(tmp_path) / "resume.json").exists()
 
 
 def test_flood_attempts_reset_after_progress(monkeypatch, tmp_path):
@@ -561,51 +587,6 @@ class CancelClient(FakeClient):
         return gen()
 
 
-class ReactorDropClient(FakeClient):
-    """The connection drops once, inside the per-message reactions call."""
-    dropped = False
-
-    def __init__(self, *a, **k):
-        super().__init__(*a, **k)
-        type(self).dropped = False
-
-    async def __call__(self, request):
-        if not type(self).dropped:
-            type(self).dropped = True
-            raise ConnectionError("boom during reactions")
-        return await super().__call__(request)
-
-
-class ServerErrorDuringReactionsClient(FakeClient):
-    """A transient 500 (RPC_CALL_FAIL) lands once, inside the per-message reactions call."""
-    failed = False
-
-    def __init__(self, *a, **k):
-        super().__init__(*a, **k)
-        type(self).failed = False
-
-    async def __call__(self, request):
-        if not type(self).failed:
-            type(self).failed = True
-            raise RpcCallFailError(request=None)
-        return await super().__call__(request)
-
-
-class ServerErrorAfterClient(FakeClient):
-    """Reactions work for the first call, then every call is a 500 that never clears."""
-    seen = 0
-
-    def __init__(self, *a, **k):
-        super().__init__(*a, **k)
-        type(self).seen = 0
-
-    async def __call__(self, request):
-        type(self).seen += 1
-        if type(self).seen > 1:
-            raise RpcCallFailError(request=None)
-        return await super().__call__(request)
-
-
 def _partial(tmp_path):
     return tmp_path / "unit.test_partial"
 
@@ -690,20 +671,9 @@ def test_scrape_gives_up_and_hints_resume(monkeypatch, tmp_path, capsys):
     assert len(pd.read_parquet(_ckpt(tmp_path) / "posts_part_00000.parquet")) == 1
 
 
-def test_keyboard_interrupt_checkpoints_and_hints(monkeypatch, tmp_path, capsys):
-    monkeypatch.setattr(scrape, "TelegramClient", CtrlCClient)
-
-    with pytest.raises(SystemExit):
-        scrape.run(Credentials(1, "h", ""), _params(tmp_path))
-
-    out = capsys.readouterr().out
-    assert "with the same name" in out
-    meta = json.loads((_ckpt(tmp_path) / "resume.json").read_text())
-    assert meta["last_id"] == 30
-
-
-def test_async_cancel_checkpoints_and_hints(monkeypatch, tmp_path, capsys):
-    monkeypatch.setattr(scrape, "TelegramClient", CancelClient)
+@pytest.mark.parametrize("client", [CtrlCClient, CancelClient], ids=["keyboard_interrupt", "async_cancel"])
+def test_a_stop_checkpoints_and_hints(monkeypatch, tmp_path, capsys, client):
+    monkeypatch.setattr(scrape, "TelegramClient", client)
 
     with pytest.raises(SystemExit):
         scrape.run(Credentials(1, "h", ""), _params(tmp_path))
@@ -715,7 +685,6 @@ def test_async_cancel_checkpoints_and_hints(monkeypatch, tmp_path, capsys):
 
 
 def test_sigterm_checkpoints_and_hints(monkeypatch, tmp_path, capsys):
-    import os
     import signal
 
     class SigtermClient(FakeClient):
@@ -759,45 +728,19 @@ def test_scrape_restores_the_callers_sigterm_handler(fake_client, tmp_path):
         signal.signal(signal.SIGTERM, previous)
 
 
-
-
-
-
-
-
-def test_connection_error_during_reactions_triggers_retry(monkeypatch, tmp_path, capsys):
-    monkeypatch.setattr(scrape, "TelegramClient", ReactorDropClient)
+@pytest.mark.parametrize("error", [lambda: ConnectionError("boom during reactions"),
+                                   lambda: RpcCallFailError(request=None)],  # a transient 500 (RPC_CALL_FAIL)
+                         ids=["connection", "server-error"])
+def test_an_error_during_reactions_triggers_a_retry(error, monkeypatch, tmp_path, capsys):
+    client = _fails_once(error)
+    monkeypatch.setattr(scrape, "TelegramClient", client)
     monkeypatch.setattr(scrape, "RESUME_BASE_WAIT", 0)
 
     path = scrape.run(Credentials(1, "h", ""), _params(tmp_path, with_reactors=True))
 
-    assert list(pd.read_parquet(path)["Message ID"]) == ["30", "20"]  # nothing skipped
+    assert list(pd.read_parquet(path)["Message ID"]) == ["30", "20"]  # nothing skipped, the thread redone
     assert "retry 1/" in capsys.readouterr().out
-    assert len(ReactorDropClient.calls) == 2                          # channel restarted once
-
-
-def test_server_error_during_reactions_triggers_retry(monkeypatch, tmp_path, capsys):
-    monkeypatch.setattr(scrape, "TelegramClient", ServerErrorDuringReactionsClient)
-    monkeypatch.setattr(scrape, "RESUME_BASE_WAIT", 0)
-
-    path = scrape.run(Credentials(1, "h", ""), _params(tmp_path, with_reactors=True))
-
-    assert list(pd.read_parquet(path)["Message ID"]) == ["30", "20"]  # thread redone, not truncated
-    assert "retry 1/" in capsys.readouterr().out
-    assert len(ServerErrorDuringReactionsClient.calls) == 2           # channel restarted once
-
-
-def test_persistent_server_error_stops_with_resume_hint(monkeypatch, tmp_path, capsys):
-    monkeypatch.setattr(scrape, "TelegramClient", ServerErrorAfterClient)
-    monkeypatch.setattr(scrape, "RESUME_BASE_WAIT", 0)
-    monkeypatch.setattr(scrape, "RESUME_MAX_ATTEMPTS", 2)
-
-    with pytest.raises(SystemExit):
-        scrape.run(Credentials(1, "h", ""), _params(tmp_path, with_reactors=True))
-
-    out = capsys.readouterr().out
-    assert "with the same name" in out
-    assert (_ckpt(tmp_path) / "resume.json").exists()                 # checkpoint left for a resume
+    assert len(client.calls) == 2                                     # channel restarted once
 
 
 def test_resume_flag_reloads_checkpoint(monkeypatch, tmp_path, capsys):
@@ -826,7 +769,7 @@ def test_resume_reports_progress_before_the_first_post(monkeypatch, tmp_path):
 
 def test_resume_with_an_unreadable_channel_link_lists_it_as_failed(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(scrape, "TelegramClient", FakeClient)
-    real = scrape._channel_ref
+    real = channels._channel_ref
 
     def channel_ref(raw):
         if raw == "@broken":
@@ -866,14 +809,6 @@ def test_resume_flag_missing_json(fake_client, tmp_path, capsys):
     path = scrape.run(Credentials(1, "h", ""), _params(tmp_path, resume=True))
     assert "not found" in capsys.readouterr().out
     assert list(pd.read_parquet(path)["Message ID"]) == ["30", "20"]
-
-
-def test_scrape_success_clears_resume_json(fake_client, tmp_path):
-    path = scrape.run(Credentials(1, "h", ""), _params(tmp_path))
-    assert path.exists()
-    assert not (_ckpt(tmp_path) / "resume.json").exists()
-
-
 
 
 def test_checkpoint_writes_incremental_shards(fake_client, tmp_path, monkeypatch):
@@ -943,7 +878,6 @@ def test_run_dedups_reactor_rows(monkeypatch, tmp_path):
 
 
 def test_collect_reactors_drops_min_user_hash(monkeypatch):
-    monkeypatch.setattr(scrape, "REACTOR_CALL_DELAY", 0)
     res = types.SimpleNamespace(
         reactions=[types.SimpleNamespace(peer_id=PeerUser(uid), date=None,
                                          reaction=ReactionEmoji(emoticon="👍"))
@@ -956,7 +890,7 @@ def test_collect_reactors_drops_min_user_hash(monkeypatch):
     async def client(request):
         return res
 
-    ref = scrape._channel_ref("https://t.me/SomeChannel/")
+    ref = channels._channel_ref("https://t.me/SomeChannel/")
     msg = _msg(20, datetime(2024, 6, 5, tzinfo=timezone.utc), "body")
     rows = asyncio.run(scrape._collect_reactors(client, ref.arg, ref, 20, msg, "post"))
     hashes = {r["Reactor ID"]: r["Reactor Access Hash"] for r in rows}
@@ -968,7 +902,6 @@ def test_bots_and_deleted_accounts_have_no_usable_hash(monkeypatch):
     assert scrape._user_access_hash(User(id=2, access_hash=22, bot=True)) is None
     assert scrape._user_access_hash(User(id=3, access_hash=33, deleted=True)) is None
 
-    monkeypatch.setattr(scrape, "REACTOR_CALL_DELAY", 0)
     res = types.SimpleNamespace(
         reactions=[types.SimpleNamespace(peer_id=PeerUser(uid), date=None,
                                          reaction=ReactionEmoji(emoticon="👍"))
@@ -981,14 +914,13 @@ def test_bots_and_deleted_accounts_have_no_usable_hash(monkeypatch):
     async def client(request):
         return res
 
-    ref = scrape._channel_ref("https://t.me/SomeGroup/")
+    ref = channels._channel_ref("https://t.me/SomeGroup/")
     msg = _msg(20, datetime(2024, 6, 5, tzinfo=timezone.utc), "body")
     rows = asyncio.run(scrape._collect_reactors(client, ref.arg, ref, 20, msg, "post"))
     assert {r["Reactor ID"]: r["Reactor Access Hash"] for r in rows} == {777: _BOB_HASH, 888: None}
 
 
 def test_collect_reactors_user_and_channel_with_same_id(monkeypatch):
-    monkeypatch.setattr(scrape, "REACTOR_CALL_DELAY", 0)
     res = types.SimpleNamespace(
         reactions=[types.SimpleNamespace(peer_id=peer, date=None,
                                          reaction=ReactionEmoji(emoticon="👍"))
@@ -1001,7 +933,7 @@ def test_collect_reactors_user_and_channel_with_same_id(monkeypatch):
     async def client(request):
         return res
 
-    ref = scrape._channel_ref("https://t.me/SomeChannel/")
+    ref = channels._channel_ref("https://t.me/SomeChannel/")
     msg = _msg(20, datetime(2024, 6, 5, tzinfo=timezone.utc), "body")
     rows = asyncio.run(scrape._collect_reactors(client, ref.arg, ref, 20, msg, "post"))
     user, chan = rows
@@ -1052,11 +984,7 @@ def test_eta_uses_current_channel_time(fake_client, tmp_path, monkeypatch, capsy
         clock[0] += 20  # every clock read moves time forward
         return clock[0]
 
-    async def _nosleep(*a, **k):
-        return None
-
     monkeypatch.setattr(scrape.time, "monotonic", _monotonic)
-    monkeypatch.setattr(scrape.asyncio, "sleep", _nosleep)  # skip the 60s/channel pause
     scrape.run(Credentials(1, "h", ""), _params(tmp_path, channels=["@a", "@b"],
                                             with_participants=False))
     etas = [line.split("ETA ")[1] for line in capsys.readouterr().out.splitlines()
@@ -1067,10 +995,6 @@ def test_eta_uses_current_channel_time(fake_client, tmp_path, monkeypatch, capsy
 
 
 def test_until_snapshot_is_incremental(fake_client, tmp_path, monkeypatch):
-    async def _nosleep(*a, **k):
-        return None
-
-    monkeypatch.setattr(scrape.asyncio, "sleep", _nosleep)  # skip the 60s/channel pause
 
     seen_starts = []
     real = scrape._write_snapshot
@@ -1103,7 +1027,7 @@ def test_combine_ignores_resume_checkpoint(tmp_path):
 
 
 def test_collect_post_returns_row_and_reactor_rows(tmp_path):
-    ref = scrape._channel_ref("https://t.me/SomeChannel/")
+    ref = channels._channel_ref("https://t.me/SomeChannel/")
     msg = _msg(20, datetime(2024, 6, 5, tzinfo=timezone.utc), "body", replies=1)
     row, reactors = asyncio.run(
         scrape._collect_post(FakeClient(), ref, msg, _params(tmp_path, with_reactors=True))
@@ -1116,7 +1040,7 @@ def test_collect_post_returns_row_and_reactor_rows(tmp_path):
 
 def test_empty_thread_old_post_skips_getreplies(tmp_path):
     # broadcast post, comments enabled, counter 0, settled: no GetReplies call
-    ref = scrape._channel_ref("https://t.me/SomeChannel/")
+    ref = channels._channel_ref("https://t.me/SomeChannel/")
     msg = _msg(20, datetime(2024, 6, 5, tzinfo=timezone.utc), "body", empty_thread=True)
     client = FakeClient()
     row, _ = asyncio.run(scrape._collect_post(client, ref, msg, _params(tmp_path)))
@@ -1126,7 +1050,7 @@ def test_empty_thread_old_post_skips_getreplies(tmp_path):
 
 def test_empty_thread_fresh_post_still_fetched(tmp_path):
     # same, but the post is minutes old — the 0 counter may just be lagging, so fetch
-    ref = scrape._channel_ref("https://t.me/SomeChannel/")
+    ref = channels._channel_ref("https://t.me/SomeChannel/")
     msg = _msg(20, datetime.now(timezone.utc), "body", empty_thread=True)
     client = FakeClient()
     row, _ = asyncio.run(scrape._collect_post(client, ref, msg, _params(tmp_path)))
@@ -1158,7 +1082,7 @@ class _DialogsClient:
 ])
 def test_warm_channel_loads_dialogs_only_on_id_miss(channel, cached, miss, dialog_calls):
     client = _DialogsClient(cached, miss)
-    loaded = asyncio.run(scrape._warm_channel(client, scrape._channel_ref(channel), False))
+    loaded = asyncio.run(channels._warm_channel(client, channels._channel_ref(channel), False))
     assert client.dialog_calls == dialog_calls and loaded == bool(dialog_calls)
 
 
@@ -1171,7 +1095,7 @@ def test_warm_channel_loads_dialogs_once_per_run():
     client.get_dialogs = dialogs_without_caching
     loaded = False
     for channel in ("-1001", "-1002", "-1003"):
-        loaded = asyncio.run(scrape._warm_channel(client, scrape._channel_ref(channel), loaded))
+        loaded = asyncio.run(channels._warm_channel(client, channels._channel_ref(channel), loaded))
     assert client.dialog_calls == 1
 
 
@@ -1200,7 +1124,7 @@ def test_comment_text_keeps_apostrophes(tmp_path):
                            sender=User(id=777, username="bob"))
             return replies()
 
-    ref = scrape._channel_ref("@c")
+    ref = channels._channel_ref("@c")
     msg = _msg(20, datetime(2024, 6, 5, tzinfo=timezone.utc), "body", replies=1)
     row, _ = asyncio.run(scrape._collect_post(ApostropheClient(), ref, msg, _params(tmp_path)))
     assert json.loads(row["Comments List"])[0]["Comment Content"] == "don't \"quote\""
@@ -1229,6 +1153,7 @@ def test_ctrl_c_during_channel_pause_keeps_advanced_cursor(fake_client, tmp_path
         if delay > 1:  # the between-channel pause
             raise KeyboardInterrupt
 
+    monkeypatch.setattr(scrape, "CHANNEL_PAUSE", 60)
     monkeypatch.setattr(scrape.asyncio, "sleep", _sleep)
     with pytest.raises(SystemExit):
         scrape.run(Credentials(1, "h", ""), _params(tmp_path, channels=["@a", "@b"]))
@@ -1246,11 +1171,7 @@ def test_failed_channel_is_listed_at_the_end(monkeypatch, tmp_path, capsys):
                 return gen()
             return super().iter_messages(channel, reply_to=reply_to, **k)
 
-    async def _nosleep(*a, **k):
-        return None
-
     monkeypatch.setattr(scrape, "TelegramClient", BadChannelClient)
-    monkeypatch.setattr(scrape.asyncio, "sleep", _nosleep)
     path = scrape.run(Credentials(1, "h", ""), _params(tmp_path, channels=["@bad", "@a"],
                                                    with_participants=False))
 
@@ -1289,10 +1210,7 @@ class BadThenDeadClient(FakeClient):
 
 
 def test_failed_channel_is_still_listed_after_resume(monkeypatch, tmp_path, capsys):
-    async def _nosleep(*a, **k):
-        return None
-
-    monkeypatch.setattr(scrape.asyncio, "sleep", _nosleep)
+    monkeypatch.setattr(scrape, "RESUME_BASE_WAIT", 0)  # @b's reconnects, not waited out
     monkeypatch.setattr(scrape, "TelegramClient", BadThenDeadClient)
     channels = ["@bad", "@a", "@b"]
     monkeypatch.setattr(BadThenDeadClient, "dead", {"@b"})
@@ -1319,6 +1237,7 @@ def test_ctrl_c_after_failed_channel_does_not_roll_back_to_it(monkeypatch, tmp_p
             if len(pauses) == 2:
                 raise KeyboardInterrupt
 
+    monkeypatch.setattr(scrape, "CHANNEL_PAUSE", 60)
     monkeypatch.setattr(scrape.asyncio, "sleep", _sleep)
     monkeypatch.setattr(scrape, "TelegramClient", BadThenDeadClient)
     monkeypatch.setattr(BadThenDeadClient, "dead", set())
@@ -1337,8 +1256,6 @@ def test_fresh_run_clears_stale_snapshots(fake_client, tmp_path):
     scrape.run(Credentials(1, "h", ""), _params(tmp_path, with_participants=False))
     assert not old.exists()
     assert list(_partial(tmp_path).glob("SomeChannel_until_*"))  # this run's snapshot stays
-
-
 
 
 def test_comments_list_keeps_non_ascii_text(monkeypatch, tmp_path):
@@ -1415,7 +1332,6 @@ def test_persistent_500_escapes_telethon_as_retryable(monkeypatch):
     # a real client: after request_retries Telethon must re-raise the 500 itself,
     # not its generic ValueError, or RETRYABLE_RPC handling never fires
     from telethon import TelegramClient
-    from telethon.sessions import StringSession
     from telethon.tl.functions.help import GetConfigRequest
 
     async def go():
@@ -1468,11 +1384,7 @@ def test_failed_channel_gets_its_own_snapshot(monkeypatch, tmp_path):
                 raise RuntimeError("boom")
             return gen()
 
-    async def _nosleep(*a, **k):
-        return None
-
     monkeypatch.setattr(scrape, "TelegramClient", MidFailClient)
-    monkeypatch.setattr(scrape.asyncio, "sleep", _nosleep)
     path = scrape.run(Credentials(1, "h", ""), _params(tmp_path, channels=["@a", "@b"],
                                                    with_participants=False))
     a = pd.read_parquet(next(_partial(tmp_path).glob("a_until_*.parquet")))
@@ -1491,7 +1403,6 @@ def _service_msg(mid, date):
 
 
 def test_service_message_not_saved(monkeypatch, tmp_path):
-    from scraper.datafiles import read_table
 
     class WithService(FakeClient):
         def _main_gen(self, offset_id):
@@ -1527,8 +1438,6 @@ def test_checkpoint_cursor_moves_past_service_message(monkeypatch, tmp_path):
         scrape.run(Credentials(1, "h", ""), _params(tmp_path))
     meta = json.loads((_ckpt(tmp_path) / "resume.json").read_text())
     assert meta["last_id"] == 25
-
-
 
 
 def test_account_proxy_and_device_reach_the_client(fake_client, tmp_path):
@@ -1573,14 +1482,14 @@ def test_group_authors_make_the_participants_base(fake_client, tmp_path, monkeyp
 
 
 def test_basic_group_ref_has_no_links():
-    ref = scrape._channel_ref("-123456")
+    ref = channels._channel_ref("-123456")
     assert ref.slug == "chat123456" and ref.url_base == ""
-    assert scrape._url(ref, 5) == "" and scrape._url(ref, 5, 7) == ""
-    assert scrape.group_channel("@chat123456") == "-123456"
+    assert channels._url(ref, 5) == "" and channels._url(ref, 5, 7) == ""
+    assert channels.group_channel("@chat123456") == "-123456"
     # channels keep their t.me/c/ links and round trip
-    ref = scrape._channel_ref("-1001629147115")
-    assert scrape._url(ref, 5, 7) == "https://t.me/c/1629147115/5?comment=7"
-    assert scrape.group_channel("@" + ref.slug) == "-1001629147115"
+    ref = channels._channel_ref("-1001629147115")
+    assert channels._url(ref, 5, 7) == "https://t.me/c/1629147115/5?comment=7"
+    assert channels.group_channel("@" + ref.slug) == "-1001629147115"
 
 
 def test_basic_group_scrape_writes_empty_urls(fake_client, tmp_path):
@@ -1648,17 +1557,17 @@ def _forum_run(monkeypatch, tmp_path, channel, **kw):
 
 
 def test_topic_is_parsed_from_links():
-    assert scrape._channel_ref("https://t.me/forum/42").topic == 42
-    assert scrape._channel_ref("t.me/forum/42/100").topic == 42  # a message inside the topic
-    assert scrape._channel_ref("t.me/c/1629147115/42").topic == 42
+    assert channels._channel_ref("https://t.me/forum/42").topic == 42
+    assert channels._channel_ref("t.me/forum/42/100").topic == 42  # a message inside the topic
+    assert channels._channel_ref("t.me/c/1629147115/42").topic == 42
     for raw in ("@forum", "t.me/forum", "t.me/c/1629147115", "-1001629147115", "https://t.me/+AbCd"):
-        assert scrape._channel_ref(raw).topic is None, raw
+        assert channels._channel_ref(raw).topic is None, raw
 
 
 def test_topic_group_round_trips():
-    assert scrape.group_channel("@forum-topic42") == "https://t.me/forum/42"
-    assert scrape.group_channel("@c1629147115-topic42") == "https://t.me/c/1629147115/42"
-    ref = scrape._channel_ref(scrape.group_channel("@c1629147115-topic42"))
+    assert channels.group_channel("@forum-topic42") == "https://t.me/forum/42"
+    assert channels.group_channel("@c1629147115-topic42") == "https://t.me/c/1629147115/42"
+    ref = channels._channel_ref(channels.group_channel("@c1629147115-topic42"))
     assert (ref.slug, ref.topic) == ("c1629147115", 42)
 
 
@@ -1801,7 +1710,6 @@ def test_the_entity_cache_keeps_entities_but_never_the_login(tmp_path):
     import sqlite3
 
     from telethon.crypto import AuthKey
-    from telethon.sessions import StringSession
 
     ss = StringSession()
     ss.set_dc(2, "149.154.167.51", 443)
@@ -1947,7 +1855,7 @@ async def _lookup(chats):
     """lookup_on on the account's client, as the bot's borrow() gives it: connected, then released."""
     client = await scrape.connect(Credentials(1, "h", ""))
     try:
-        return await scrape.lookup_on(client, chats)
+        return await channels.lookup_on(client, chats)
     finally:
         await client.disconnect()
 
@@ -1997,11 +1905,11 @@ def test_lookup_names_each_chat_as_the_scrape_sees_it(monkeypatch):
         ("«Закрытый клуб»", "аккаунт не состоит в чате — вступите"),
         (None, "инвайт-ссылка истекла")]
     assert LookupClient.disconnected
-    assert "\n\n".join(scrape.chat_block(i, info) for i, info in enumerate(infos[:1] + infos[3:5], 1)) == (
+    assert "\n\n".join(channels.chat_block(i, info) for i, info in enumerate(infos[:1] + infos[3:5], 1)) == (
         "1. «Берлога»\n👤 @chan\n\n"
         "2. @nope\n⚠️ нет такого username\n\n"
         "3. «Закрытый клуб»\n🔗 t.me/+join\n⚠️ аккаунт не состоит в чате — вступите")
-    assert [scrape.chat_label(i) for i in infos[3:5]] == ["@nope", "«Закрытый клуб» (t.me/+join)"]
+    assert [channels.chat_label(i) for i in infos[3:5]] == ["@nope", "«Закрытый клуб» (t.me/+join)"]
 
 
 def test_lookup_on_a_logged_out_account_says_so_before_any_chat():
@@ -2013,7 +1921,7 @@ def test_lookup_on_a_logged_out_account_says_so_before_any_chat():
             pytest.fail("a chat asked on a logged-out session")
 
     with pytest.raises(SystemExit, match="не авторизована"):
-        asyncio.run(scrape.lookup_on(LoggedOut(), ["@chan"]))
+        asyncio.run(channels.lookup_on(LoggedOut(), ["@chan"]))
 
 
 def test_chat_problem_says_why_in_the_operator_s_words():
@@ -2032,8 +1940,7 @@ def test_chat_problem_says_why_in_the_operator_s_words():
          "аккаунт не видит этот чат (нет среди его диалогов)"),
         (RuntimeError("boom"), "RuntimeError: boom"),  # anything else: as it is
     ]
-    assert [scrape.chat_problem(exc) for exc, _ in cases] == [want for _, want in cases]
-
+    assert [channels.chat_problem(exc) for exc, _ in cases] == [want for _, want in cases]
 
 
 class DialogsLookupClient(LookupClient):
@@ -2079,7 +1986,7 @@ def test_a_slow_dialog_walk_still_names_the_other_chats(monkeypatch):
         hang = True
 
     monkeypatch.setattr(scrape, "TelegramClient", Hanging)
-    monkeypatch.setattr(scrape, "DIALOGS_LOOKUP_BUDGET", 0.05)
+    monkeypatch.setattr(channels, "DIALOGS_LOOKUP_BUDGET", 0.05)
     infos = asyncio.run(_lookup(["-1001", "@chan"]))
     assert [(i.title, i.problem) for i in infos] == [
         (None, "аккаунт не видит этот чат (нет среди его диалогов)"), ("«Берлога»", None)]
@@ -2247,6 +2154,7 @@ def _posts_with_a_comment(tmp_path, author=9, access_hash=5):
 def test_participants_count_every_reactor_batch_with_exact_hashes(tmp_path, monkeypatch):
     import pyarrow as pa
     import pyarrow.parquet as pq
+
     from scraper import analysis
 
     big = 2 ** 62 + 1  # a float64 would round it
@@ -2296,12 +2204,94 @@ def test_lookup_gives_a_channel_s_id_and_username(monkeypatch):
     channel, private = asyncio.run(_lookup(["@citadel", "@chan"]))
     assert (channel.title, channel.chat_id, channel.username) == ("«Цитадель»", -1001629147115, "citadel")
     assert (private.title, private.chat_id) == ("«Берлога»", None)  # no id told: still named
-    assert scrape.chat_block(1, channel) == "1. «Цитадель»\n👤 @citadel · 🆔 -1001629147115"
+    assert channels.chat_block(1, channel) == "1. «Цитадель»\n👤 @citadel · 🆔 <code>-1001629147115</code>"
 
 
 def test_the_bot_s_chat_list_copies_ids_and_escapes_names():
-    info = scrape.ChatInfo("-1001629147115", "«A <b> & B»", None, -1001629147115, None)
-    assert scrape.chat_block(1, info, html=True) == "1. «A &lt;b&gt; &amp; B»\n🆔 <code>-1001629147115</code>"
-    assert scrape.chat_block(1, info) == "1. «A <b> & B»\n🆔 -1001629147115"  # the terminal's: plain
-    unknown = scrape.ChatInfo("-1002", None, None)
-    assert scrape.chat_block(2, unknown, "❔ <x>", html=True) == "2. <code>-1002</code>\n❔ &lt;x&gt;"
+    info = channels.ChatInfo("-1001629147115", "«A <b> & B»", None, -1001629147115, None)
+    assert channels.chat_block(1, info) == "1. «A &lt;b&gt; &amp; B»\n🆔 <code>-1001629147115</code>"
+    unknown = channels.ChatInfo("-1002", None, None)
+    assert channels.chat_block(2, unknown, "❔ <x>") == "2. <code>-1002</code>\n❔ &lt;x&gt;"
+
+
+def test_parse_channels():
+    from scraper.channels import parse_channels
+    assert parse_channels("a, b  c") == ["a", "b", "c"]
+
+
+def test_progress_bar():
+    assert _progress_bar(0) == "░" * 20
+    assert _progress_bar(1) == "█" * 20
+    assert _progress_bar(0.5).count("█") == 10
+    assert _progress_bar(-1) == "░" * 20        # clamps below 0
+    assert _progress_bar(2) == "█" * 20         # clamps above 1
+    assert len(_progress_bar(0.37)) == 20
+
+
+@pytest.mark.parametrize("value, end_of_day, expected", [
+    ("10.07.2015", False, datetime(2015, 7, 10, tzinfo=timezone.utc)),            # dotted
+    ("2015-07-10", False, datetime(2015, 7, 10, tzinfo=timezone.utc)),            # ISO
+    ("10.07.2015", True, datetime(2015, 7, 10, 23, 59, 59, tzinfo=timezone.utc)),
+    ("2025-01-15", True, datetime(2025, 1, 15, 23, 59, 59, tzinfo=timezone.utc)),
+    ("20240131", True, datetime(2024, 1, 31, 23, 59, 59, tzinfo=timezone.utc)),   # basic ISO date only
+    # an explicit time is taken as given, end of day or not; an offset becomes UTC
+    ("2024-01-31T05", True, datetime(2024, 1, 31, 5, tzinfo=timezone.utc)),       # explicit hour, no colon
+    ("20240131T0500", True, datetime(2024, 1, 31, 5, tzinfo=timezone.utc)),       # basic ISO time
+    ("2024-01-01T03:00:00+03:00", False, datetime(2024, 1, 1, tzinfo=timezone.utc)),
+])
+def test_parse_date(value, end_of_day, expected):
+    parsed = parse_date(value, end_of_day=end_of_day)
+    assert parsed == expected and parsed.tzinfo is not None
+
+
+def test_parse_date_rejects_garbage():
+    with pytest.raises(SystemExit):
+        parse_date("not-a-date")
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("@durov", "durov"),
+        ("durov", "durov"),
+        ("https://t.me/durov", "durov"),
+        ("http://t.me/durov/", "durov"),
+        ("t.me/durov/123?comment=1", "durov"),
+        ("https://t.me/+AbCdEf", "+AbCdEf"),
+        ("  https://telegram.me/durov  ", "durov"),
+        ("https://www.t.me/durov", "durov"),
+        ("https://t.me/s/durov", "durov"),               # web preview
+        ("https://t.me/joinchat/AbC", "+AbC"),           # legacy invite = t.me/+AbC
+    ],
+)
+def test_channel_slug(raw, expected):
+    assert channel_slug(raw) == expected
+
+
+@pytest.mark.parametrize(
+    "raw,arg,slug,url_base",
+    [
+        ("@durov", "@durov", "durov", "https://t.me/durov"),
+        ("https://t.me/durov/9", "@durov", "durov", "https://t.me/durov"),  # Telethon can't parse a post link
+        ("https://t.me/durov?x=1", "@durov", "durov", "https://t.me/durov"),
+        ("www.t.me/durov", "@durov", "durov", "https://t.me/durov"),
+        ("HTTPS://WWW.T.me/Durov", "@Durov", "Durov", "https://t.me/Durov"),  # only the prefix ignores case
+        ("Telegram.Me/durov", "@durov", "durov", "https://t.me/durov"),
+        ("T.ME/c/1629147115/5", -1001629147115, "c1629147115", "https://t.me/c/1629147115"),
+        ("https://T.me/+AbC", "https://t.me/+AbC", "+AbC", "https://t.me/+AbC"),
+        ("-1001629147115", -1001629147115, "c1629147115", "https://t.me/c/1629147115"),
+        ("1629147115", -1001629147115, "c1629147115", "https://t.me/c/1629147115"),
+        ("https://t.me/c/1629147115/5", -1001629147115, "c1629147115", "https://t.me/c/1629147115"),
+        ("t.me/c/1629147115", -1001629147115, "c1629147115", "https://t.me/c/1629147115"),
+        ("telegram.me/c/1629147115/5", -1001629147115, "c1629147115", "https://t.me/c/1629147115"),
+        ("https://t.me/s/durov", "@durov", "durov", "https://t.me/durov"),
+        ("https://t.me/joinchat/AbC", "https://t.me/+AbC", "+AbC", "https://t.me/+AbC"),
+        ("+AbCd", "https://t.me/+AbCd", "+AbCd", "https://t.me/+AbCd"),
+        ("@+AbCd", "https://t.me/+AbCd", "+AbCd", "https://t.me/+AbCd"),  # menu guess from Group
+    ],
+)
+def test_channel_ref(raw, arg, slug, url_base):
+    ref = _channel_ref(raw)
+    assert (ref.arg, ref.slug, ref.url_base) == (arg, slug, url_base)
+
+

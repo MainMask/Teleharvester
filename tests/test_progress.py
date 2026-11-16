@@ -1,7 +1,6 @@
 """The 📊 Progress button: Progress rendering, the function hooks that step it, the handler."""
 
 import asyncio
-import conftest
 import contextlib
 import types
 from unittest.mock import patch
@@ -11,8 +10,10 @@ from bot.services import progress as progress_mod
 from bot.services.jobs import JobManager
 from bot.services.progress import Progress
 from functions.base.telethon import TelethonFunction
-
 from modules.registry import BOT_FUNCTIONS_BY_KEY
+
+import conftest
+from fakes import Callback
 
 _STATUS = BOT_FUNCTIONS_BY_KEY["status"]  # a job's function: its ⬅️ leads to its screen
 
@@ -117,14 +118,6 @@ class TestHooks:
         assert asyncio.run(fn.run_with_rotation([1], action)) == 1
 
 
-class _Callback:
-    def __init__(self):
-        self.answers = []
-
-    async def answer(self, text=None, **kwargs):
-        self.answers.append((text, kwargs.get("show_alert", False)))
-
-
 def _slot(value):
     from bot.callbacks import ChoiceCB
     return ChoiceCB(scope="job_progress", value=value)
@@ -136,7 +129,7 @@ class TestHandler:
         manager._label = "Рассылка в ЛС (3)…"
         manager.progress = Progress()
         manager.progress.start(3)
-        callback = _Callback()
+        callback = Callback()
 
         asyncio.run(show_progress(callback, _slot(str(manager.key)), conftest.Workspaces(manager=manager)))
 
@@ -144,7 +137,7 @@ class TestHandler:
         assert alert and "0 / 3" in text and text.startswith("Рассылка в ЛС")
 
     def test_no_active_job(self):
-        callback = _Callback()
+        callback = Callback()
         manager = JobManager()
         asyncio.run(show_progress(callback, _slot(str(manager.key)), conftest.Workspaces(manager=manager)))
         asyncio.run(show_progress(callback, _slot("999999"), conftest.Workspaces()))  # a slot gone (a restart)
@@ -155,7 +148,7 @@ class TestHandler:
         scrapes._label = "Скрап"
         scrapes.progress = Progress()
         scrapes.progress.set(0.5, None, "Постов: 7")
-        callback = _Callback()
+        callback = Callback()
 
         asyncio.run(show_progress(callback, _slot(str(scrapes.key)),
                                   conftest.Workspaces(scrapes=scrapes, manager=manager)))
@@ -183,7 +176,7 @@ class TestHandler:
             seen.append((f.progress, manager.progress))
 
         async def scenario():
-            await manager.run(_Bot(), 1, _Pool(), instance, _STATUS, job, "H", "done")
+            await manager.run(_Bot(), 1, _Pool(), instance, _STATUS, job, "H")
             await asyncio.sleep(0.05)
 
         manager = JobManager()

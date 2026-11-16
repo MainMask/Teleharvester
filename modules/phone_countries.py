@@ -29,6 +29,17 @@ def flag(code: str) -> str:
     return "".join(chr(0x1F1E6 + ord(letter) - ord("A")) for letter in code.upper())
 
 
+def name(code: str) -> str:
+    """A country's name in Russian by its ISO code ("RU" → "Россия"); the code itself if phonenumbers has none."""
+    example = phonenumbers.example_number(code.upper())
+    return (geocoder.country_name_for_number(example, "ru") if example else "") or code.upper()
+
+
+def label(code: str | None) -> str:
+    """"🇷🇺 Россия"; "❔" for no country known."""
+    return f"{flag(code)} {name(code)}" if code else "❔"
+
+
 def summary(phones) -> str:
     """The accounts' countries, the most first: "+7 Россия — 3 · +1 Соединенные Штаты — 2"; a row per
     country, not per code (+1: the USA and Canada, +7: Russia and Kazakhstan); "" with no number known."""

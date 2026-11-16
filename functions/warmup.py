@@ -11,7 +11,7 @@ from functions import changename, changeusername, hide_last_seen, inviting
 from functions.base import TelethonFunction
 from functions.base.base import AccountLimited, pick_seconds
 from modules import content, profile_done, projects, tdata_import, warmup
-from scraper.scrape import channel_slug
+from scraper.channels import channel_slug
 from modules.types.account import full_name
 
 PASSWORD_ALPHABET = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -79,12 +79,12 @@ class WarmupFunc(TelethonFunction):
         async def say(text):
             await report(f"[{label}] {text}")
 
-        # went: the steps that went through, or had nothing to do (Skipped)
-        done, errors, went = list(entry.get("done", [])), [], 0
+        # went: the steps that went through, or had nothing to do (Skipped); failed: the setup ones that raised
+        done, errors, went, failed = list(entry.get("done", [])), [], 0, []
         async with self.storage.ainitialize_session(session):
             me = await self.poll_me(session, say)
             if me is not None:
-                steps = warmup.setup_today(run.settings, done, entry.get("day", 0)) + [
+                steps = warmup.setup_today(run.settings, done, entry.get("day", 0), entry.get("failed", [])) + [
                     key for key, _, _ in warmup.ACTIVITY if run.settings["steps"][key] != warmup.OFF]
                 full = None
                 if any(run.settings["steps"][step] == warmup.KEEP for step in steps):
@@ -109,6 +109,8 @@ class WarmupFunc(TelethonFunction):
                     except Exception as err:
                         errors.append(f"{warmup.STEPS[step]}: {err}")
                         await say(f"{warmup.STEPS[step]}: ⚠️ {err}")
+                        if step in warmup.SETUP:
+                            failed.append(step)
                         continue
                     went += 1
                     if step in warmup.SETUP:
@@ -124,7 +126,8 @@ class WarmupFunc(TelethonFunction):
         setup_left = [step for step in warmup.SETUP if run.settings["steps"][step] != warmup.OFF and step not in done]
         status = (warmup.WARMED if counted and day >= run.settings["days"] and not setup_left
                   else warmup.FAILED if errors else warmup.WARMING)
-        warmup.update(account, status=status, day=day, last=warmup.today(), done=done, error="; ".join(errors),
+        warmup.update(account, status=status, day=day, last=warmup.today(), done=done, failed=failed,
+                      error="; ".join(errors),
                       **({"warmed_at": warmup.today()} if status == warmup.WARMED else {}))
         (self.progress_failed if errors else self.progress_ok)()
         await say(f"день {day} из {run.settings['days']}: {warmup.CATEGORIES[status]}" if counted else

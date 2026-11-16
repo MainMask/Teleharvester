@@ -1,13 +1,13 @@
 """Offline tests for picking a scraped recipient base by button (pmmailing / addcontacts)."""
 
 import asyncio
-import conftest
 import html
 import os
-import types
 from pathlib import Path
+from types import SimpleNamespace as ns
 
 import pandas as pd
+import pytest
 
 from bot.callbacks import ChoiceCB, NavCB
 from bot.keyboards.common import cancel_kb
@@ -15,51 +15,22 @@ from bot.routers import audience, mailing
 from bot.routers import scraping as scraping_router
 from bot.services import scraping
 from bot.states import Analysis, Verify
-from modules import analysis_tools, scraped_files
+from functions.base.base import BaseFunction
+from modules import analysis_tools, restricted_workers, scraped_files
 
-
-def ns(**kw):
-    return types.SimpleNamespace(**kw)
-
-
-class _State:
-    def __init__(self, data=None):
-        self.data, self.state = dict(data or {}), None
-
-    async def set_state(self, state):
-        self.state = state
-
-    async def update_data(self, **kw):
-        self.data.update(kw)
-
-    async def get_data(self):
-        return dict(self.data)
-
-    async def clear(self):
-        self.data, self.state = {}, None
-
-
-class _Msg:
-    def __init__(self):
-        self.answers = []
-        self.bot, self.chat = object(), ns(id=1)
-
-    async def answer(self, text, **kwargs):
-        self.answers.append((text, kwargs.get("reply_markup")))
-
-    async def edit_text(self, text, **kwargs):
-        self.answers.append((text, kwargs.get("reply_markup")))
-
-    async def edit_reply_markup(self, reply_markup=None):
-        pass
-
-
-class _Callback:
-    def __init__(self):
-        self.message = _Msg()
-
-    async def answer(self, *args, **kwargs):
-        pass
+import conftest
+from fakes import (
+    SPAMBOT_CLEAN,
+    SPAMBOT_FOREVER,
+    Callback,
+    Message,
+    SpamBotSession,
+    State,
+    Storage,
+    buttons,
+    collect,
+    spambot_storage,
+)
 
 
 def _base(dir_, name, rows, mtime):
@@ -99,38 +70,34 @@ def test_no_bases_dir(tmp_path, monkeypatch):
     assert scraped_files.scrape_names() == [] and scraped_files.project_files("OmniBase") == []
 
 
-def _buttons(markup):
-    return [b for row in markup.inline_keyboard for b in row]
-
-
 def test_mailing_offers_bases_and_takes_the_picked_one(tmp_path, monkeypatch):
     old, new = _bases_dir(tmp_path, monkeypatch)
-    state, callback = _State(), _Callback()
+    state, callback = State(), Callback()
 
     asyncio.run(mailing.ask_recipients(callback.message, state, "OmniBase", 1234, [(new, "OmniBase"), (old, "Old")]))
-    _, markup = callback.message.answers[0]
-    texts = [b.text for b in _buttons(markup)]
+    _, markup = callback.message.shown[0]
+    texts = [b.text for b in buttons(markup)]
     assert texts[0] == "📚 Вся база · 1234" and texts[1].startswith("📄 OmniBase")
     assert state.data["bases"] == [new, old]
 
-    pick = _Callback()
+    pick = Callback()
     asyncio.run(mailing.mail_base(pick, ChoiceCB(scope="mail_base", value="1"), state))
     assert state.data["path"] == old
-    assert pick.message.answers[0][0] == "Пропустить тех, кому уже писали раньше?"
+    assert pick.message.shown[0][0] == "Пропустить тех, кому уже писали раньше?"
 
 
 def test_mailing_without_bases_offers_the_default_list_and_cancel(tmp_path, monkeypatch):
     monkeypatch.setattr(scraped_files, "BASES_DIR", str(tmp_path))
-    callback = _Callback()
-    asyncio.run(mailing.ask_recipients(callback.message, _State(), "OmniBase", 0, []))  # a project with no base yet
-    text, markup = callback.message.answers[0]
-    assert [b.text for b in _buttons(markup)] == ["📄 assets/targets.txt", "✖️ Отмена"] and text.startswith(
+    callback = Callback()
+    asyncio.run(mailing.ask_recipients(callback.message, State(), "OmniBase", 0, []))  # a project with no base yet
+    text, markup = callback.message.shown[0]
+    assert [b.text for b in buttons(markup)] == ["📄 assets/targets.txt", "✖️ Отмена"] and text.startswith(
         "<b>📨 Рассылка</b> — выберите базу ниже")  # its default list, a button too
 
 
 def test_contacts_button_launches_with_the_picked_base(tmp_path, monkeypatch):
     _, new = _bases_dir(tmp_path, monkeypatch)
-    state = _State({"bases": [new]})
+    state = State({"bases": [new]})
     runs = []
 
     class _Manager:
@@ -147,7 +114,7 @@ def test_contacts_button_launches_with_the_picked_base(tmp_path, monkeypatch):
 
     functions = {"AddContactsFunc": object}
     asyncio.run(audience.run_base(
-        _Callback(), ChoiceCB(scope="contacts_base", value="0"), state,
+        Callback(), ChoiceCB(scope="contacts_base", value="0"), state,
         ns(), functions, _Manager(),
     ))
     assert runs == [new]
@@ -223,7 +190,7 @@ def _mailing(sessions, rows, monkeypatch, tmp_path, storage=None, on_hold=()):
 
     fn.delay = delay
 
-    async def deliver(session, peer):
+    async def deliver(session, peer, content):
         session.sent.append(peer)
 
     fn._deliver = deliver
@@ -429,7 +396,7 @@ def test_a_limited_worker_s_contacts_wait_for_it(monkeypatch, tmp_path):
 
 
 def test_a_permanently_restricted_worker_s_contacts_wait_for_the_admin(monkeypatch, tmp_path):
-    from modules import contacts_ledger, restricted_workers
+    from modules import contacts_ledger
 
     a, b = _Session(1, "a"), _Session(2, "b")
     monkeypatch.chdir(tmp_path)
@@ -444,7 +411,7 @@ def test_a_permanently_restricted_worker_s_contacts_wait_for_the_admin(monkeypat
 
 
 def test_a_permanently_restricted_worker_s_contacts_go_to_others_once_released(monkeypatch, tmp_path):
-    from modules import contacts_ledger, restricted_workers
+    from modules import contacts_ledger
 
     a, b = _Session(1, "a"), _Session(2, "b")
     monkeypatch.chdir(tmp_path)
@@ -459,7 +426,7 @@ def test_a_permanently_restricted_worker_s_contacts_go_to_others_once_released(m
 
 
 def test_a_permanently_restricted_worker_s_contacts_are_not_added_again_until_released(monkeypatch, tmp_path):
-    from modules import contacts_ledger, restricted_workers
+    from modules import contacts_ledger
 
     a, b = _Session(1, "a"), _Session(2, "b")
     monkeypatch.chdir(tmp_path)
@@ -491,62 +458,15 @@ def test_stats_are_keyed_by_id_but_reports_show_username(monkeypatch, tmp_path):
 
 # --- preflight: mailing / adding to contacts ask @SpamBot about their workers first ----------
 
-CLEAN = "Good news, no limits are currently applied."
-FOREVER = "Unfortunately...\nyou are limited forever."
+CLEAN, FOREVER = SPAMBOT_CLEAN, SPAMBOT_FOREVER
 UNTIL = "Unfortunately...\nyou are limited until 1 Nov 2026."
 
 
-class _CheckedSession(_Session):
-    """A worker @SpamBot can be asked about; me=None is a banned / logged-out account."""
-
-    def __init__(self, uid, tmp_path, reply=CLEAN, dead=False):
-        super().__init__(uid, str(tmp_path / "sessions" / f"w{uid}.jsession"))
-        self.reply, self.dead = reply, dead
-        self.session = ns(_entities=set())
-
-    async def connect(self):
-        pass
-
-    async def disconnect(self):
-        pass
-
-    async def get_me(self):
-        return None if self.dead else ns(id=self.uid, username=f"w{self.uid}", first_name="w", last_name=None)
-
-    def conversation(self, *_):
-        reply = self.reply
-
-        class _Conv:
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, *exc):
-                return False
-
-            async def send_message(self, text):
-                pass
-
-            async def get_response(self):
-                return ns(message=reply)
-
-        return _Conv()
+class _CheckedSession(SpamBotSession):
+    people = USER_IDS  # the people a base row names, as _Session's
 
 
-def _checked_storage(monkeypatch, tmp_path, sessions):
-    import conftest
-    from functions.base.base import BaseFunction
-    from modules.storages.sessions_storage import SessionsStorage
-
-    monkeypatch.setattr(BaseFunction, "check_workers", conftest.REAL_CHECK_WORKERS)
-    (tmp_path / "sessions").mkdir(exist_ok=True)
-    storage = SessionsStorage(str(tmp_path / "sessions"), 1, "x", home=conftest.home())
-    for s in sessions:
-        open(s.path, "w").write("x")
-        storage.full_sessions[s.path] = s
-        storage.jsessions_paths[s.path] = ns(account=ns(
-            account=ns(user_id=s.uid, username=None, first_name="w", last_name=None),
-            save=lambda path: None))
-    return storage
+_checked_storage = spambot_storage
 
 
 def test_preflight_excludes_a_permanently_restricted_worker(monkeypatch, tmp_path):
@@ -567,7 +487,7 @@ def test_preflight_excludes_a_permanently_restricted_worker(monkeypatch, tmp_pat
 
 
 def test_preflight_holds_a_worker_restricted_until_a_date(monkeypatch, tmp_path):
-    from modules import contacts_ledger, restricted_workers
+    from modules import contacts_ledger
 
     a, b = _CheckedSession(1, tmp_path), _CheckedSession(2, tmp_path, reply=UNTIL)
     contacts_ledger.save(conftest.home(), {"10": 2})
@@ -594,7 +514,7 @@ def test_preflight_moves_a_dead_worker_out(monkeypatch, tmp_path):
 
 
 def test_preflight_brings_a_clean_worker_back(monkeypatch, tmp_path):
-    from modules import contacts_ledger, restricted_workers
+    from modules import contacts_ledger
 
     a, b = _CheckedSession(1, tmp_path), _CheckedSession(2, tmp_path)
     contacts_ledger.save(conftest.home(), {"10": 2})
@@ -666,21 +586,21 @@ def test_verify_offers_posts_files(tmp_path, monkeypatch):
     monkeypatch.setattr(scraped_files, "BASES_DIR", str(tmp_path))
     path = _posts(tmp_path, "Omni_posts_01.05.2022-27.09.2026.parquet", 1_000)
     _posts(tmp_path, "Other_posts_01.05.2022-27.09.2026.parquet", 2_000)  # another project's
-    state, msg = _State(), _Msg()
+    state, msg = State(), Message()
 
     asyncio.run(scraping_router.verify.verify_project(msg, state, ns(name="Omni"), _deps()))
     # its one account, in the screen's place
-    assert msg.answers[0] == ("<b>🔍 Верификация</b> — аккаунт: 🤖 w1 (+1)", None)
-    _, markup = msg.answers[-1]
-    assert [b.text for b in _buttons(markup)] == ["📄 posts · 01.05.2022-27.09.2026 · 1", "✖️ Отмена"]
+    assert msg.shown[0] == ("<b>🔍 Верификация</b> — аккаунт: 🤖 w1 (+1)", None)
+    _, markup = msg.shown[-1]
+    assert [b.text for b in buttons(markup)] == ["📄 posts · 01.05.2022-27.09.2026 · 1", "✖️ Отмена"]
     assert state.data["files"] == [path]
 
 
 def test_verify_without_posts_files_explains(tmp_path, monkeypatch):
     monkeypatch.setattr(scraped_files, "BASES_DIR", str(tmp_path))
-    msg = _Msg()
-    asyncio.run(scraping_router.verify.verify_project(msg, _State(), ns(name="Omni"), _deps()))
-    text, markup = msg.answers[-1]
+    msg = Message()
+    asyncio.run(scraping_router.verify.verify_project(msg, State(), ns(name="Omni"), _deps()))
+    text, markup = msg.shown[-1]
     assert markup == cancel_kb(Verify.input) and "нет файлов с постами" in text
 
 
@@ -702,16 +622,16 @@ def test_verify_channel_button_runs_with_the_scrape_window(tmp_path, monkeypatch
     path = _posts(tmp_path, "Omni_posts_x.parquet", 1_000, window=("2022-05-01", "2026-09-27"),
                   groups=("@omni", "@c123"))
     calls = _verify_calls(monkeypatch)
-    state = _State({"files": [path], "account": "sessions/w.jsession"})
+    state = State({"files": [path], "account": "sessions/w.jsession"})
 
-    pick = _Callback()
+    pick = Callback()
     asyncio.run(scraping_router.verify.verify_base(pick, ChoiceCB(scope="verify_base", value="0"), state,
                                                 _one_account(), None))
-    _, markup = pick.message.answers[0]
-    assert [b.text for b in _buttons(markup)] == [
+    _, markup = pick.message.shown[0]
+    assert [b.text for b in buttons(markup)] == [
         "▶️ @omni · 01.05.2022–27.09.2026", "▶️ -100123 · 01.05.2022–27.09.2026", "✖️ Отмена"]
 
-    run = _Callback()
+    run = Callback()
     asyncio.run(scraping_router.verify.verify_channel_pick(
         run, ChoiceCB(scope="verify_channel", value="1"), state, _one_account(), None, JobManager()))
     [params] = calls
@@ -724,28 +644,28 @@ def test_verify_channel_button_runs_with_the_scrape_window(tmp_path, monkeypatch
 def test_verify_without_a_window_asks_the_dates(tmp_path, monkeypatch):
     path = _posts(tmp_path, "Old_posts.parquet", 1_000)  # scraped before the window was stored
     calls = _verify_calls(monkeypatch)
-    state = _State()
+    state = State()
 
-    msg = _Msg()
+    msg = Message()
     asyncio.run(scraping_router.verify._ask_channel(msg, state, _one_account(), None, path))
-    assert [b.text for b in _buttons(msg.answers[0][1])] == ["📢 @omni", "✖️ Отмена"]
+    assert [b.text for b in buttons(msg.shown[0][1])] == ["📢 @omni", "✖️ Отмена"]
 
-    pick = _Callback()
+    pick = Callback()
     asyncio.run(scraping_router.verify.verify_channel_pick(
         pick, ChoiceCB(scope="verify_channel", value="0"), state, _one_account(), None, None))
-    assert pick.message.answers[0][0].startswith("Пришлите дату «с»") and state.data["channel"] == "@omni"
+    assert pick.message.shown[0][0].startswith("Пришлите дату «с»") and state.data["channel"] == "@omni"
     assert calls == []
 
 
 def test_verify_channel_buttons_come_a_page_at_a_time(tmp_path):
     """A project of a hundred channels and more: Telegram takes at most 100 buttons under a message."""
     path = _posts(tmp_path, "Omni_posts.parquet", 1_000, groups=tuple(f"@ch{i:02}" for i in range(25)))
-    state, msg = _State(), _Msg()
+    state, msg = State(), Message()
     asyncio.run(scraping_router.verify._ask_channel(msg, state, _one_account(), None, path))
-    texts = [b.text for b in _buttons(msg.answers[-1][1])]
+    texts = [b.text for b in buttons(msg.shown[-1][1])]
     assert texts == [*(f"📢 @ch{i:02}" for i in range(20)), "◀️", "📄 стр. 1/2", "▶️", "✖️ Отмена"]
 
-    page, edited = _Callback(), []
+    page, edited = Callback(), []
 
     async def edit_reply_markup(reply_markup=None):
         edited.append(reply_markup)
@@ -753,19 +673,20 @@ def test_verify_channel_buttons_come_a_page_at_a_time(tmp_path):
     page.message.edit_reply_markup = edit_reply_markup
     asyncio.run(scraping_router.verify.verify_channel_pick(
         page, ChoiceCB(scope="verify_channel", value="pg.1"), state, _one_account(), None, None))
-    assert [b.text for b in _buttons(edited[0])] == [
+    assert [b.text for b in buttons(edited[0])] == [
         *(f"📢 @ch{i:02}" for i in range(20, 25)), "◀️", "📄 стр. 2/2", "▶️", "✖️ Отмена"]
 
-    pick = _Callback()  # a button of the second page: its channel, by its index in the whole list
+    pick = Callback()  # a button of the second page: its channel, by its index in the whole list
     asyncio.run(scraping_router.verify.verify_channel_pick(
         pick, ChoiceCB(scope="verify_channel", value="22"), state, _one_account(), None, None))
-    assert state.data["channel"] == "@ch22" and pick.message.answers[0][0].startswith("Пришлите дату «с»")
+    assert state.data["channel"] == "@ch22" and pick.message.shown[0][0].startswith("Пришлите дату «с»")
 
 
 def test_verify_channel_buttons_carry_the_channels_titles(tmp_path, monkeypatch):
+    from scraper.channels import ChatInfo
+
     import conftest
-    from scraper.scrape import ChatInfo
-    from test_sync import _borrow_offline
+    from fakes import borrow_offline
 
     pool, asked_on = _one_account(), []
 
@@ -775,31 +696,31 @@ def test_verify_channel_buttons_carry_the_channels_titles(tmp_path, monkeypatch)
 
     monkeypatch.setattr(scraping_router.common, "lookup", conftest.REAL_BOT_LOOKUP)
     monkeypatch.setattr(scraping_router.common, "lookup_on", lookup_on)
-    monkeypatch.setattr(scraping_router.common, "borrow", _borrow_offline)
+    monkeypatch.setattr(scraping_router.common, "borrow", borrow_offline)
     path = _posts(tmp_path, "Omni_posts_x.parquet", 1_000, window=("2022-05-01", "2026-09-27"),
                   groups=("@omni", "@c123"))
-    msg = _Msg()
-    state = _State({"account": "sessions/w.jsession", "only_project": "Omni"})
+    msg = Message()
+    state = State({"account": "sessions/w.jsession", "only_project": "Omni"})
     asyncio.run(scraping_router.verify._ask_channel(msg, state, pool, None, path))
     assert asked_on == pool.workers  # the worker's own client, the one its jobs use: no second connection
-    text, markup = msg.answers[-1]
-    assert [b.text for b in _buttons(markup)] == [  # not found: as in the file, marked
+    text, markup = msg.shown[-1]
+    assert [b.text for b in buttons(markup)] == [  # not found: as in the file, marked
         "▶️ «Omni» · 01.05.2022–27.09.2026", "⚠️ -100123 · 01.05.2022–27.09.2026", "✖️ Отмена"]
     # why, for that one only, numbered as its button: in a message of its own before the buttons
-    assert msg.answers[-2][0] == "2. <code>-100123</code>\n⚠️ нет доступа"
+    assert msg.shown[-2][0] == "2. <code>-100123</code>\n⚠️ нет доступа"
     assert text.endswith("⚠️ — канал сейчас не читается, почему — выше.")
 
 
 def test_verify_typed_path_that_can_t_be_read_asks_the_channel(tmp_path):
-    msg, state = _Msg(), _State()
+    msg, state = Message(), State()
     asyncio.run(scraping_router.verify._ask_channel(msg, state, _one_account(), None,
                                                     str(tmp_path / "missing.parquet")))
-    assert msg.answers == [("Пришлите канал (@name, ссылка t.me или числовой id):", cancel_kb(Verify.channel))]
+    assert msg.shown == [("Пришлите канал (@name, ссылка t.me или числовой id):", cancel_kb(Verify.channel))]
 
-    typo = _Msg()
+    typo = Message()
     typo.text = "канал омни"  # never asked on an account: typed again
     asyncio.run(scraping_router.verify.verify_channel(typo, state, _one_account(), None))
-    assert typo.answers[0][0].startswith("Не похоже на канал: «канал омни»") and "channel" not in state.data
+    assert typo.shown[0][0].startswith("Не похоже на канал: «канал омни»") and "channel" not in state.data
 
 
 # --- analysis: Russian buttons, a file by button, results named and placed automatically ----
@@ -819,19 +740,19 @@ def _analysis_run(monkeypatch):
 
 def _project_analysis(name="Omni"):
     """A project's analysis menu was opened: its state, and the token its buttons carry."""
-    return _State({"only_project": name, "analysis_token": "t0"}), "t0"
+    return State({"only_project": name, "analysis_token": "t0"}), "t0"
 
 
 def test_analysis_menu_is_russian():
-    msg, state = _Msg(), _State()
+    msg, state = Message(), State()
     asyncio.run(scraping_router.analysis.analysis_project(msg, state, ns(name="Omni", id=1)))
-    text, markup = msg.answers[0]
-    labels = [b.text for b in _buttons(markup)]
+    text, markup = msg.shown[0]
+    labels = [b.text for b in buttons(markup)]
     # every tool on one screen, then the one way back: to 📥 Сбор, in place
     assert labels == ["🔗 Ссылки на другие каналы", "🔎 Поиск постов по словам", "👀 Посмотреть файл",
                       "🧩 Объединить файлы постов", "💬 Комментарии одной таблицей", "📊 Активность по месяцам",
                       "🎲 Случайная выборка постов", "👥 Пересобрать базу участников", "⬅️ Назад"]
-    assert NavCB.unpack(_buttons(markup)[-1].callback_data) == NavCB(screen="📥 Сбор", project=1)
+    assert NavCB.unpack(buttons(markup)[-1].callback_data) == NavCB(screen="📥 Сбор", project=1)
     assert "Аккаунты не нужны" in text
     for label, hint, *_ in analysis_tools.TOOLS.values():  # each tool with what it does, as a screen's
         assert f"<b>{label}</b> — {html.escape(hint)}" in text
@@ -871,16 +792,16 @@ def test_analysis_links_by_button(tmp_path, monkeypatch):
     manager, sent = _analysis_run(monkeypatch)
     state, token = _project_analysis()
 
-    tool = _Callback()
+    tool = Callback()
     asyncio.run(scraping_router.analysis.analysis_tool(tool, ChoiceCB(scope="an_tool", value=f"links.{token}"), state))
-    text, markup = tool.message.answers[0]
-    assert "Ссылки на другие каналы" in text and [b.text for b in _buttons(markup)] == [
+    text, markup = tool.message.shown[0]
+    assert "Ссылки на другие каналы" in text and [b.text for b in buttons(markup)] == [
         "📄 posts · 01.05.2022-27.09.2026 · 1", "✖️ Отмена"]
 
-    pick = _Callback()
+    pick = Callback()
     asyncio.run(scraping_router.analysis.analysis_file_pick(pick, ChoiceCB(scope="an_file", value="0"), state, manager))
     assert seen == [(path, str(tmp_path / "Omni_links_01.05.2022-27.09.2026"))]
-    replies = [t for t, _ in pick.message.answers]
+    replies = [t for t, _ in pick.message.shown]
     assert any("5 — https://t.me/a" in r for r in replies)
     assert sent == [str(tmp_path / "Omni_links_01.05.2022-27.09.2026.xlsx")]
     assert manager.active is False
@@ -914,13 +835,13 @@ def test_analysis_filter_asks_for_words(tmp_path, monkeypatch):
 
     monkeypatch.setattr(analysis, "filter_keywords", filter_keywords)
     manager, sent = _analysis_run(monkeypatch)
-    state = _State({"tool": "filter", "files": [path]})
+    state = State({"tool": "filter", "files": [path]})
 
-    pick = _Callback()
+    pick = Callback()
     asyncio.run(scraping_router.analysis.analysis_file_pick(pick, ChoiceCB(scope="an_file", value="0"), state, manager))
-    assert pick.message.answers[0][0].startswith("<b>🔎 Поиск постов по словам</b> — пришлите слова через запятую")
+    assert pick.message.shown[0][0].startswith("<b>🔎 Поиск постов по словам</b> — пришлите слова через запятую")
 
-    msg = _Msg()
+    msg = Message()
     msg.text = "крипта, , биткоин"
     asyncio.run(scraping_router.analysis.analysis_keywords(msg, state, manager))
     assert seen == [(str(tmp_path / "Omni_keywords"), ["крипта", "биткоин"])]
@@ -929,17 +850,17 @@ def test_analysis_filter_asks_for_words(tmp_path, monkeypatch):
 
 def test_analysis_read_offers_every_file_of_the_project(tmp_path, monkeypatch):
     _bases_dir(tmp_path, monkeypatch)
-    (state, token), tool = _project_analysis("OmniBase"), _Callback()
+    (state, token), tool = _project_analysis("OmniBase"), Callback()
     asyncio.run(scraping_router.analysis.analysis_tool(tool, ChoiceCB(scope="an_tool", value=f"read.{token}"), state))
-    labels = [b.text for b in _buttons(tool.message.answers[0][1])]
+    labels = [b.text for b in buttons(tool.message.shown[0][1])]
     # its posts and its base, not Old's
     assert labels == ["📄 posts · 01.05.2022-27.09.2026 · 5", "📄 participants · 01.05.2022-27.09.2026 · 1 234",
                       "✖️ Отмена"]
 
     manager, _ = _analysis_run(monkeypatch)
-    pick = _Callback()
+    pick = Callback()
     asyncio.run(scraping_router.analysis.analysis_file_pick(pick, ChoiceCB(scope="an_file", value="0"), state, manager))
-    assert any("<pre>" in t for t, _ in pick.message.answers)
+    assert any("<pre>" in t for t, _ in pick.message.shown)
 
 
 def test_analysis_combine_all_posts_files(tmp_path, monkeypatch):
@@ -954,33 +875,33 @@ def test_analysis_combine_all_posts_files(tmp_path, monkeypatch):
     seen = []
     monkeypatch.setattr(analysis, "combine", lambda inputs, output, cols: seen.append((inputs, output)))
     manager, _ = _analysis_run(monkeypatch)
-    (state, token), tool = _project_analysis("P"), _Callback()
+    (state, token), tool = _project_analysis("P"), Callback()
 
     asyncio.run(scraping_router.analysis.analysis_tool(tool, ChoiceCB(scope="an_tool", value=f"combine.{token}"),
                                                        state))
-    assert [x.text for x in _buttons(tool.message.answers[0][1])] == ["🗂 Все файлы постов (2)", "✖️ Отмена"]
+    assert [x.text for x in buttons(tool.message.shown[0][1])] == ["🗂 Все файлы постов (2)", "✖️ Отмена"]
 
     asyncio.run(scraping_router.analysis.analysis_file_pick(
-        _Callback(), ChoiceCB(scope="an_file", value="all"), state, manager))
+        Callback(), ChoiceCB(scope="an_file", value="all"), state, manager))
     assert seen == [([b, a], str(tmp_path / "P_posts_combined"))]  # the project's own file, on its card
 
     # 🧩's «🗂 Все файлы постов» tapped under another tool's prompt: stale, not a list of files for it
     from bot.routers._common import STALE_BUTTON
 
-    asyncio.run(scraping_router.analysis.analysis_tool(_Callback(), ChoiceCB(scope="an_tool", value=f"summary.{token}"),
+    asyncio.run(scraping_router.analysis.analysis_tool(Callback(), ChoiceCB(scope="an_tool", value=f"summary.{token}"),
                                                        state))
-    alerts, stale = [], _Callback()
+    alerts, stale = [], Callback()
     stale.answer = lambda text=None, **kwargs: alerts.append((text, kwargs.get("show_alert"))) or asyncio.sleep(0)
     asyncio.run(scraping_router.analysis.analysis_file_pick(stale, ChoiceCB(scope="an_file", value="all"), state,
                                                             manager))
-    assert alerts == [(STALE_BUTTON, True)] and stale.message.answers == [] and len(seen) == 1
+    assert alerts == [(STALE_BUTTON, True)] and stale.message.shown == [] and len(seen) == 1
 
 
 def test_analysis_without_posts_files_explains(tmp_path, monkeypatch):
     monkeypatch.setattr(scraped_files, "BASES_DIR", str(tmp_path))
-    (state, token), tool = _project_analysis(), _Callback()
+    (state, token), tool = _project_analysis(), Callback()
     asyncio.run(scraping_router.analysis.analysis_tool(tool, ChoiceCB(scope="an_tool", value=f"links.{token}"), state))
-    text, markup = tool.message.answers[0]
+    text, markup = tool.message.shown[0]
     assert markup == cancel_kb(Analysis.file) and "нет файлов с постами" in text
 
 
@@ -989,11 +910,11 @@ def test_an_analysis_button_without_its_project_s_token_is_stale():
     from bot.routers._common import STALE_BUTTON
 
     alerts = []
-    tool = _Callback()
+    tool = Callback()
     tool.answer = lambda text=None, **kwargs: alerts.append((text, kwargs.get("show_alert"))) or asyncio.sleep(0)
     asyncio.run(scraping_router.analysis.analysis_tool(tool, ChoiceCB(scope="an_tool", value="links"),
                                                        _project_analysis()[0]))
-    assert alerts == [(STALE_BUTTON, True)] and tool.message.answers == []  # a pop-up, no message piled up
+    assert alerts == [(STALE_BUTTON, True)] and tool.message.shown == []  # a pop-up, no message piled up
 
 
 # --- mid-run: a worker out for good hands its people over; a passing limit keeps them ---------
@@ -1001,7 +922,7 @@ def test_an_analysis_button_without_its_project_s_token_is_stale():
 def _mailing_with_limit(sessions, rows, limited, monkeypatch, tmp_path, gone, progress=None):
     """Mail with `limited` stopping (PeerFlood) after its first message."""
     from functions import pmmailing
-    from functions.base.base import AccountLimited, BaseFunction
+    from functions.base.base import AccountLimited
 
     monkeypatch.chdir(tmp_path)
     asked = []
@@ -1019,7 +940,7 @@ def _mailing_with_limit(sessions, rows, limited, monkeypatch, tmp_path, gone, pr
     async def delay():
         pass
 
-    async def deliver(session, peer):
+    async def deliver(session, peer, content):
         if session is limited and session.sent:
             raise AccountLimited("PEER_FLOOD")  # what safe_call turns a PeerFloodError into
         session.sent.append(peer)
@@ -1072,9 +993,9 @@ def test_a_daily_cap_is_not_asked_about(monkeypatch, tmp_path):
 
 
 def test_worker_gone_asks_spambot(monkeypatch, tmp_path):
-    import conftest
-    from functions.base.base import BaseFunction
     from modules import restricted_workers
+
+    import conftest
 
     monkeypatch.setattr(BaseFunction, "worker_gone", conftest.REAL_WORKER_GONE)
     forever, dead, clean = (_CheckedSession(1, tmp_path, reply=FOREVER), _CheckedSession(2, tmp_path, dead=True),
@@ -1097,26 +1018,19 @@ def test_worker_gone_asks_spambot(monkeypatch, tmp_path):
 
 # --- 📊 progress: what won't be done this run leaves the total, so the bar can reach 100% ------
 
-def test_mailing_progress_drops_people_waiting_for_their_worker(monkeypatch, tmp_path):
+@pytest.mark.parametrize("gone, counted", [
+    pytest.param(False, 1, id="drops_people_waiting_for_their_worker"),
+    pytest.param(True, 3, id="keeps_people_handed_to_others"),
+])
+def test_mailing_progress_of_a_limited_worker_s_people(monkeypatch, tmp_path, gone, counted):
     from bot.services.progress import Progress
     from modules import contacts_ledger
 
     a, b = _Session(1, "a"), _Session(2, "b")
     contacts_ledger.save(conftest.home(), {"10": 2, "11": 2, "12": 2})
     progress = Progress()
-    _mailing_with_limit([a, b], _B_ROWS, b, monkeypatch, tmp_path, gone=False, progress=progress)
-    assert (progress.total, progress.done) == (1, 1)  # 2 wait for b: not this run
-
-
-def test_mailing_progress_keeps_people_handed_to_others(monkeypatch, tmp_path):
-    from bot.services.progress import Progress
-    from modules import contacts_ledger
-
-    a, b = _Session(1, "a"), _Session(2, "b")
-    contacts_ledger.save(conftest.home(), {"10": 2, "11": 2, "12": 2})
-    progress = Progress()
-    _mailing_with_limit([a, b], _B_ROWS, b, monkeypatch, tmp_path, gone=True, progress=progress)
-    assert (progress.total, progress.done) == (3, 3)  # b's rest went to a: still sent
+    _mailing_with_limit([a, b], _B_ROWS, b, monkeypatch, tmp_path, gone=gone, progress=progress)
+    assert (progress.total, progress.done) == (counted, counted)
 
 
 class _LimitedSession(_Session):
@@ -1178,7 +1092,6 @@ def test_mailing_leaves_a_worker_on_hold_its_people(monkeypatch, tmp_path):
 
 
 def test_a_released_restricted_worker_on_hold_is_out_for_good(monkeypatch, tmp_path):
-    from modules import restricted_workers
 
     w, v, storage = _w_scraping()
     restricted_workers.save(["sessions/w.jsession"])
@@ -1191,7 +1104,6 @@ def test_a_released_restricted_worker_on_hold_is_out_for_good(monkeypatch, tmp_p
 
 
 def test_an_unreleased_restricted_worker_on_hold_keeps_its_people(monkeypatch, tmp_path):
-    from modules import restricted_workers
 
     w, v, storage = _w_scraping()
     restricted_workers.save(["sessions/w.jsession"])
@@ -1255,11 +1167,11 @@ def test_contacts_path_upload_does_not_launch_the_default_base():
         async def run(self, *args, **kwargs):
             raise AssertionError("must not launch")
 
-    message = _Msg()
+    message = Message()
     message.text, message.document = None, ns(file_name="base.parquet")
-    state = _State({"bases": []})
+    state = State({"bases": []})
     asyncio.run(audience.run(message, state, ns(), {"AddContactsFunc": object}, _Manager()))
-    assert message.answers and state.data == {"bases": []}  # re-prompted, flow kept
+    assert message.shown and state.data == {"bases": []}  # re-prompted, flow kept
 
 
 # --- CLI: a worker left out of "how many accounts to use?" keeps its contacts ----------
@@ -1271,3 +1183,102 @@ def test_a_project_s_files_are_not_crowded_out_by_another_name_starting_with_it(
         _base(tmp_path, f"Omni_x{i}_posts_01.01.2026-31.01.2026.parquet", 1, 2_000 + i)
 
     assert scraped_files.project_files("Omni", kinds=("posts",)) == [(own, "posts · 01.01.2026-31.01.2026 · 2")]
+
+
+class TestAddContactsUsernameFallback:
+    def _add(self, row, owner_now=1):
+        from telethon.tl.types import InputUser
+
+        from functions.add_contacts import AddContactsFunc
+
+        added_ids = []
+
+        class _S:
+            async def __call__(self, request):
+                if isinstance(request.id, InputUser):  # foreign access_hash
+                    raise ValueError("USER_ID_INVALID")
+                added_ids.append(request.id)
+
+            async def get_input_entity(self, username):
+                return ns(username=username, user_id=owner_now)  # whom the username names now
+
+            async def get_me(self):
+                return ns(id=7)
+
+        fn = AddContactsFunc(Storage(), ns(delay=[0]))
+        msgs, fn._report = collect()
+        fn.added, fn.ledger, fn._unsaved, fn._me_cache = 0, {}, 0, {}
+        fn._limits = ns(reached=lambda k: False, bump=lambda k: None, cap=0)
+        asyncio.run(fn.add_one(_S(), row))
+        return fn.added, added_ids, msgs
+
+    def test_falls_back_to_username(self):
+        added, ids, _ = self._add({"user_id": 1, "access_hash": 2, "username": "bob"})
+        assert added == 1 and ids[0].username == "bob"
+
+    def test_a_username_taken_by_someone_else_is_not_added(self):
+        added, ids, msgs = self._add({"user_id": 1, "access_hash": 2, "username": "bob"}, owner_now=99)
+        assert added == 0 and ids == [] and any("@bob теперь у другого аккаунта" in m for m in msgs)
+
+    def test_no_username_is_skipped(self):
+        added, _, msgs = self._add({"user_id": 1, "access_hash": 2})
+        assert added == 0 and any("пропуск 🆔 1" in m for m in msgs)
+
+
+class TestAddContactsName:
+    def _first_name(self, row):
+        from functions.add_contacts import AddContactsFunc
+
+        sent = []
+
+        class _S:
+            async def __call__(self, request):
+                sent.append(request)
+
+            async def get_me(self):
+                return ns(id=7)
+
+        fn = AddContactsFunc(Storage(), ns(delay=[0]))
+        msgs, fn._report = collect()
+        fn.added, fn.ledger, fn._unsaved, fn._me_cache = 0, {}, 0, {}
+        fn._limits = ns(reached=lambda k: False, bump=lambda k: None, cap=0)
+        asyncio.run(fn.add_one(_S(), {"user_id": 1, "access_hash": 2, **row}))
+        return sent[0].first_name
+
+    def test_scrape_base_full_name(self):
+        assert self._first_name({"name": "Иван Петров"}) == "Иван Петров"
+
+    def test_first_name_column_wins(self):
+        assert self._first_name({"first_name": "Ivan", "name": "Иван Петров"}) == "Ivan"
+
+    def test_username_when_no_name(self):
+        assert self._first_name({"name": "", "username": "bob"}) == "bob"
+
+    def test_placeholder_when_nothing(self):
+        assert self._first_name({}) == "contact"
+
+
+class TestAddContactsDailyCap:
+    def test_second_add_is_capped(self, tmp_path):
+        from functions.add_contacts import AddContactsFunc
+        from functions.base.base import AccountLimited
+        from modules.account_limits import DailyCounter
+
+        class _S:
+            async def get_me(self):
+                return ns(id=7)
+
+            async def __call__(self, request):
+                pass  # AddContactRequest succeeds
+
+        fn = AddContactsFunc(Storage(), ns(delay=[0]))
+        _msgs, fn._report = collect()
+        fn.added, fn.ledger, fn._unsaved, fn._me_cache = 0, {}, 0, {}
+        fn._limits = DailyCounter(str(tmp_path / "contacts_limits.json"), 1)
+
+        session, row = _S(), {"user_id": 1, "access_hash": 2}
+        asyncio.run(fn.add_one(session, row))  # first: added + bump
+        assert fn.added == 1
+
+        with pytest.raises(AccountLimited):
+            asyncio.run(fn.add_one(session, {"user_id": 2, "access_hash": 3}))  # cap 1 reached

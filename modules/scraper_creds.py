@@ -1,11 +1,10 @@
+import datetime
 import html as html_text
 import os
 from typing import NamedTuple
 
-from modules import account_age, phone_countries, proxy_geo, restricted_workers
-from modules.console import console
+from modules import account_age, phone_countries, proxy_geo, proxy_status, restricted_workers
 from modules.storages.sessions_storage import SessionsStorage
-from rich.prompt import Prompt
 
 from scraper.config import Credentials
 
@@ -59,26 +58,52 @@ def _label(storage, path: str) -> str:
     return f"{account.first_name} ({handle})" if account.first_name else handle
 
 
-def card_lines(storage, account: ScrapeAccount, html: bool = False) -> list[str]:
+def _proxy_lines(home, path: str, proxy, number: str | None) -> list[str]:
+    """A card's proxy (HTML), as last found — never asked for a card —: its country, state and term; a ⚠️ when the
+    number's country (`number`) is not the proxy's, the move promised only when there will be one
+    (proxy_geo.moves_by_country)."""
+    if proxy is None:
+        return ["🌐 без прокси"]
+    exit_ = proxy_geo.cached(home, proxy)
+    state = proxy_status.status(home, proxy)
+    parts = [f"🌐 {phone_countries.label(exit_) + ' · ' if exit_ else ''}{html_text.escape(proxy.label())}",
+             proxy_status.ICONS[state.get("state")] + (f" {state['ping']} мс" if state.get("ping") is not None else "")]
+    if term := proxy_status.term(proxy_status.until(home, proxy)[0], datetime.date.today()):
+        parts.append(term)
+    lines = [" · ".join(parts)]
+    if number and exit_ and number != exit_:
+        mismatch = f"⚠️ Номер {phone_countries.flag(number)}, прокси {phone_countries.flag(exit_)}"
+        lines.append(f"{mismatch}: аккаунт пересядет на прокси {phone_countries.flag(number)}, когда такой будет "
+                     "свободен." if proxy_geo.moves_by_country(home, path, proxy) else
+                     f"{mismatch}: прокси не из основного списка проекта — по странам аккаунт не пересаживается.")
+    return lines
+
+
+def card_lines(storage, account: ScrapeAccount) -> list[str]:
     """An account's card, from what is stored — never connected for it: its kind, number, proxy, a worker's
-    last @SpamBot check, its file. `html`: for the bot — escaped, the number, id and file in <code> (a tap
-    copies them), else plain text."""
-    esc = html_text.escape if html else str
-    code = (lambda value: f"<code>{html_text.escape(str(value))}</code>") if html else str
+    last @SpamBot check, its file. HTML for the bot: escaped, the number, id and file in <code> (a tap
+    copies them)."""
+    esc = html_text.escape
+
+    def code(value):
+        return f"<code>{html_text.escape(str(value))}</code>"
+
     kind = "👤 Личный (только для скрапа)" if account.personal else "🤖 Воркер"
     lines = [f"{kind}: {esc(account.label)}"]
     js = storage.jsessions_paths.get(account.path) if storage is not None else None
     if js is not None:
         number = str(js.account.account.phone_number).lstrip("+")
-        lines.append(f"📱 {code('+' + number)} · 🆔 {code(js.account.account.user_id)}")
+        country = phone_countries.country_of(number)
+        lines.append(f"📱 {code('+' + number)}" + (f" {phone_countries.label(country)}" if country else "")
+                     + f" · 🆔 {code(js.account.account.user_id)}")
         stored = js.account.account
-        sold = js.account.registered_at  # the seller's date, if known
-        if age := account_age.label(sold, stored.user_id):
-            lines.append(f"🎂 Возраст: {esc(age)} ({'дата продавца' if sold else 'оценка по ID'})")
-        proxy = js.account.proxy
-        country = proxy_geo.cached(storage.home, proxy) if proxy else None  # as last found: never asked for a card
-        lines.append(f"🌐 {esc(proxy.label())}" + (f" {phone_countries.flag(country)}" if country else "")
-                     if proxy else "🌐 без прокси")
+        # Telegram's month (🎂 Возраст), else the seller's date, if known
+        sold, month = js.account.registered_at, js.account.registration_month
+        if age := account_age.label(sold, stored.user_id, month=month):
+            source = f"Telegram: {month}" if account_age.month_date(month) else "дата продавца" if sold else \
+                "оценка по ID"
+            lines.append(f"🎂 Возраст: {esc(age)} ({esc(source)})")
+        lines += _proxy_lines(storage.home, account.path, js.account.proxy, country)
     if not account.personal:
         lines.append(esc(restricted_workers.classify(account.path, set(restricted_workers.load()),
                                                      restricted_workers.load_status())[1]))
@@ -100,38 +125,3 @@ def scrape_accounts(workers, personal=None) -> list[ScrapeAccount]:
 
 def find_account(accounts: list[ScrapeAccount], path: str) -> ScrapeAccount | None:
     return next((account for account in accounts if account.path == path), None)
-
-
-def pick_session(storage, personal=None) -> ScrapeAccount | None:
-    """Pick the account to scrape with (personal ones included); None if none / bad input."""
-    accounts = scrape_accounts(storage, personal)
-
-    if not accounts:
-        console.print("[bold red]Нет аккаунтов: ни воркеров проекта, ни личных. Сначала добавьте аккаунт.[/]")
-        return None
-
-    if len(accounts) == 1:  # as the bot's: the only one is taken at once, and said
-        only = accounts[0]
-        console.print(f"аккаунт: {only.label}{' — личный' if only.personal else ''}", markup=False,
-                      highlight=False, style="bold white")
-        return only
-
-    for index, account in enumerate(accounts):
-        mark = " — личный" if account.personal else ""
-        # no markup: a name could hold "[...]"
-        console.print(f"[{index + 1}] {account.label}{mark}  {account.path}", markup=False,
-                      highlight=False, style="bold white")
-
-    raw = Prompt.ask("[bold magenta]аккаунт[/]", default="1")
-
-    if not raw.isdigit():
-        console.print("[bold red]Неверный номер аккаунта.[/]")
-        return None
-
-    choice = int(raw) - 1
-
-    if choice < 0 or choice >= len(accounts):
-        console.print("[bold red]Неверный номер аккаунта.[/]")
-        return None
-
-    return accounts[choice]

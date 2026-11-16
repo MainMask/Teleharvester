@@ -56,7 +56,12 @@ async def check_once(download=fetch) -> bool:
 async def _loop():
     await asyncio.sleep(FIRST)
     while True:
-        await asyncio.sleep(WEEK if await check_once() else RETRY)
+        try:
+            done = await check_once()
+        except Exception:  # anything unforeseen must not end the weekly check until a restart
+            log.exception("таблица возрастов: проверка не удалась")
+            done = False
+        await asyncio.sleep(WEEK if done else RETRY)
 
 
 async def start():

@@ -14,7 +14,7 @@ from telethon.tl.functions.users import GetUsersRequest
 from telethon.tl.types import InputUserSelf
 
 from functions.base import TelethonFunction
-from modules import contacts_ledger, projects, restricted_workers, tdata_import
+from modules import batches, contacts_ledger, profile_done, projects, restricted_workers, tdata_import
 from modules.storages.sessions_storage import release_client
 
 # the report's groups, in order: working first, then the ones restricted, dead, unchecked
@@ -78,7 +78,7 @@ def rehome(storage, dry_run: bool = False, busy=()) -> dict:
 
 
 def rehome_report(moves: dict) -> str:
-    lines = [f"🔁 На прокси для ограниченных: {len(moves['out'])}, в основной пул: {len(moves['back'])}."]
+    lines = [f"🌐 На прокси для ограниченных: {len(moves['out'])}, в основной пул: {len(moves['back'])}."]
     if moves["stuck"]:
         lines.append(f"⚠️ В основном пуле нет мест: {len(moves['stuck'])} остаются на прежних прокси. "
                      "Добавьте прокси (🌐 Прокси) — вернуть их можно после следующей проверки статуса.")
@@ -142,9 +142,7 @@ class SpamBlockFunc(TelethonFunction):
             if me is None:  # get_me() swallows the auth error of a banned / logged-out account
                 self.progress_failed()
                 cause = context.causes[id(session)] = cause or await death_cause(session)
-                why = {restricted_workers.BANNED: "аккаунт забанен",
-                       restricted_workers.LOGGED_OUT: "вылет: сессия завершена, нужен новый вход"}.get(
-                    cause, "бан или вылет — причину узнать не удалось")
+                why = restricted_workers.CAUSE_TEXTS.get(cause, "бан или вылет — причину узнать не удалось")
                 await report(f"💀 {name} — сессия мертва ({why}), перенесена в inactive/ папки проекта")
                 return "dead", session
 
@@ -254,6 +252,7 @@ class SpamBlockFunc(TelethonFunction):
             elif date == "permanent":
                 excluded.add(path)
                 status.pop(path, None)
+                batches.mark_restricted(profile_done.worker_key(self.storage, path))  # its batch's numbers
             else:
                 excluded.discard(path)
                 if date == "dead":
@@ -290,6 +289,7 @@ class SpamBlockFunc(TelethonFunction):
             path = self.storage.get_session_path(session)
             if path is not None:
                 await release_client(session)  # a connected one: a forgotten client runs on
+                batches.mark_dead(profile_done.worker_key(self.storage, path))  # its day, for its batch's numbers
                 # its cause, or none: an unknown one clears a cause kept for that file before (the account died
                 # there once, was added again, and died again)
                 causes[self.storage.move_to_inactive(path)] = self._causes.get(id(session))

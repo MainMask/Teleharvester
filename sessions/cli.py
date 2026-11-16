@@ -1,5 +1,5 @@
-"""Adding an account by phone and an account's login codes, in the terminal — by the bot's
-rules (modules/login.py): a worker or a personal account, no duplicates, a worker's
+"""The session scripts (add_session.py, login.py): adding an account and an account's login codes, in the
+terminal — by the bot's rules (modules/login.py): a worker or a personal account, no duplicates, a worker's
 proxy from the pool, a personal account without a proxy and without its 2FA password."""
 import asyncio
 import getpass
@@ -9,7 +9,6 @@ from datetime import datetime, timezone
 from telethon import errors
 from telethon.tl.types.auth import SentCodeTypeApp
 
-from functions.base import TelethonFunction
 from modules import instance_lock, login as sign_in, projects, session_import
 from modules.tdata_import import IMPORT_DIR, import_all
 from modules.config import load_env
@@ -17,7 +16,8 @@ from modules.console import console
 from modules.settings import Settings
 from modules import scraper_creds
 from modules.registry import title
-from modules.scraper_creds import find_account, personal_storage, pick_session, scrape_accounts
+from modules.scraper_creds import ScrapeAccount, find_account, personal_storage, scrape_accounts
+from rich.prompt import Prompt
 
 
 def say(text: str):
@@ -53,26 +53,85 @@ def pick_project(path: str | None = None) -> "projects.Project | None":
     return None
 
 
-def run_standalone(func_class, *args):
+def pick_session(storage, personal=None) -> ScrapeAccount | None:
+    """Pick the account to scrape with (personal ones included); None if none / bad input."""
+    accounts = scrape_accounts(storage, personal)
+
+    if not accounts:
+        console.print("[bold red]Нет аккаунтов: ни воркеров проекта, ни личных. Сначала добавьте аккаунт.[/]")
+        return None
+
+    if len(accounts) == 1:  # as the bot's: the only one is taken at once, and said
+        only = accounts[0]
+        console.print(f"аккаунт: {only.label}{' — личный' if only.personal else ''}", markup=False,
+                      highlight=False, style="bold white")
+        return only
+
+    for index, account in enumerate(accounts):
+        mark = " — личный" if account.personal else ""
+        # no markup: a name could hold "[...]"
+        console.print(f"[{index + 1}] {account.label}{mark}  {account.path}", markup=False,
+                      highlight=False, style="bold white")
+
+    raw = Prompt.ask("[bold magenta]аккаунт[/]", default="1")
+
+    if not raw.isdigit():
+        console.print("[bold red]Неверный номер аккаунта.[/]")
+        return None
+
+    choice = int(raw) - 1
+
+    if choice < 0 or choice >= len(accounts):
+        console.print("[bold red]Неверный номер аккаунта.[/]")
+        return None
+
+    return accounts[choice]
+
+
+def parse_picks(raw: str, total: int) -> list[int]:
+    """Account indexes from a typed answer (sessions/add_session.py): "all" every one, else numbers and ranges
+    from 1 ("1,3,5-8"); [] for "" (back) or an answer that is none of these."""
+    raw = raw.strip().lower()
+    if not raw:
+        return []
+    if raw == "all":
+        return list(range(total))
+    picked = set()
+    for part in raw.replace(" ", "").split(","):
+        first, _, last = part.partition("-")
+        if not first.isdigit() or (last and not last.isdigit()):
+            return []
+        first, last = int(first), int(last or first)
+        if not 1 <= first <= last <= total:
+            return []
+        picked.update(range(first - 1, last))
+    return sorted(picked)
+
+
+def run_standalone(script, *args):
     """sessions/add_session.py and login.py: run from the root, on the project asked for (login.py's file: its own).
     Not while the bot runs: the same sessions from two processes."""
     instance_lock.hold()
     load_env()
     Settings.ensure_config()
     settings = Settings()
-    projects.migrate()
     project = pick_project(*args)  # login.py's file: the project it is in
     if project is None:
         return
     storage = projects.storage(project, settings.api_id, settings.api_hash)
     try:
-        asyncio.run(func_class(storage, settings).execute(*args))
+        asyncio.run(script(storage, settings).execute(*args))
     except KeyboardInterrupt:  # the run's own finally has closed its client
         say("\nОтменено.")
 
 
-class AddByPhoneFunc(TelethonFunction):
-    """Add an account"""
+class _Script:
+    def __init__(self, storage, settings):
+        self.storage = storage  # the picked project's workers
+        self.settings = settings
+
+
+class AddAccount(_Script):
 
     async def execute(self):
         """As the bot's ➕ Добавить: by phone, a worker of the project or a personal account; the
@@ -102,7 +161,7 @@ class AddByPhoneFunc(TelethonFunction):
             say(refused)
             return
         try:
-            proxy = sign_in.role_proxy(role, self.storage)
+            proxy = sign_in.role_proxy(role, self.storage, phone)  # one of its number's country first
         except ValueError as err:
             say(f"⚠️ {err}.")
             return
@@ -198,10 +257,12 @@ class AddByPhoneFunc(TelethonFunction):
             await sign_in.log_out(login.client)  # without its saved key the new authorization is of no use
             say(f"⚠️ Аккаунт не сохранён: {err}")
             return
-        say(sign_in.added_text(login, me, role, len(self.storage)))
+        # a worker as the bot's: its number and visit hidden, no channel in its profile — what it missed said
+        problems = await sign_in.set_up_worker(login, me) if role != sign_in.PERSONAL else []
+        say(sign_in.added_text(login, me, role, len(self.storage)) + "".join(f"\n⚠️ {p}" for p in problems))
 
     async def take_free(self):
-        """Free accounts (no project's) become the project's workers, as the bot's 📦 Из свободных."""
+        """Free accounts (no project's) become the project's workers, as the bot's 🆓 Из свободных."""
         free = [path for path in projects.account_files(projects.FREE_DIR) if path.endswith(".jsession")]
         if not free:
             say(f"Свободных аккаунтов нет — все уже в проектах (свободные — файлы .jsession в {projects.FREE_DIR}/).")
@@ -210,7 +271,7 @@ class AddByPhoneFunc(TelethonFunction):
             say(f"[{index}] {projects.account_label(path)}")
         raw = console.input("[bold white]номера (1,3,5-8), all — все (Enter — назад)> [/]")
         added = 0
-        for path in [free[index] for index in self.parse_picks(raw, len(free))]:
+        for path in [free[index] for index in parse_picks(raw, len(free))]:
             try:
                 path = projects.move_account(path, self.storage.directory)
             except (ValueError, OSError) as err:
@@ -222,7 +283,7 @@ class AddByPhoneFunc(TelethonFunction):
             say(f"✅ Добавлено в проект: {added}. Воркеров: {len(self.storage)}.")
 
     async def import_files(self):
-        """As the bot's 📥 Из файлов: the tdata_import/ folders and the .session (+ .json) files in
+        """As the bot's 📎 Из файлов: the tdata_import/ folders and the .session (+ .json) files in
         session_import/ become the project's workers and join its pool, as an account added by phone does."""
         known = set(self.storage.full_sessions)
         try:
@@ -246,8 +307,7 @@ class AddByPhoneFunc(TelethonFunction):
         say(f"Добавлено воркеров: {len(added)}. Воркеров в проекте: {len(self.storage)}.")
 
 
-class LoginCodesFunc(TelethonFunction):
-    """Login codes"""
+class LoginCodes(_Script):
 
     async def execute(self, path: str | None = None):
         """path: the account's session file (sessions/login.py); asked for without it."""

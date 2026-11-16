@@ -1,30 +1,21 @@
-"""🆕 Комментарии — к новым постам: the workers watch channels and comment each new post one by one
+"""🆕 Под новые посты: the workers watch channels and comment each new post one by one
 (functions/broadcast_watch.py), and its steps in the bot (bot/routers/chat_broadcasts.py)."""
 import asyncio
 import contextlib
 import os
-import types
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace as ns
 
-import pytest
 from telethon.tl.types import MessageActionPinMessage, MessageService, PeerChannel
 
-from bot.callbacks import FunctionCB
-from bot.routers import chat_broadcasts as broadcasts
-from bot.states import ChatPost
 from functions import broadcast_comments, broadcast_watch
 from functions.base.base import AccountLimited
 from functions.broadcast_comments import CommentsBroadcastFunc
 from functions.broadcast_watch import CommentsWatchFunc
-from modules import projects, rich_message, watch_state
+from modules import rich_message, watch_state
 from modules.rich_message import MediaItem, RichContent
 
 import conftest
-from test_broadcast_options import _Callback, _Manager, _Msg, _Settings, _State, _content
-
-
-def ns(**kw):
-    return types.SimpleNamespace(**kw)
 
 
 def _post(post_id, grouped_id=None, comments=True, age=timedelta(0)):
@@ -329,157 +320,8 @@ def test_stop_cancels_the_comments_still_waiting_and_lets_the_workers_go(monkeyp
 
 # --- the bot's steps ---
 
-def _workspaces(channels):
-    workspaces = conftest.Workspaces()
-    workspaces.open(1, projects.add("Green", channels))
-    return workspaces
-
-
-def test_the_project_s_channels_are_one_tap_away():
-    callback, state = _Callback(), _State()
-    asyncio.run(broadcasts.start(callback, FunctionCB(key="watch"), state, ns(count=lambda: 2),
-                                 _workspaces(["@a", "@b"])))
-    text, markup = callback.message.answers[-1]
-    assert text.startswith("<b>🆕 Комментарии — к новым постам</b> — за какими каналами следить?")
-    assert state.state == ChatPost.channels
-    assert markup.inline_keyboard[0][0].text == "📢 Каналы проекта (2)"
-
-    asyncio.run(broadcasts.watch_own(_Callback(), state, ns(count=lambda: 2)))
-    assert state.data["channels"] == ["@a", "@b"] and state.state == ChatPost.per_post
-
-
-def test_a_project_without_channels_asks_for_them_typed():
-    callback, state = _Callback(), _State()
-    asyncio.run(broadcasts.start(callback, FunctionCB(key="watch"), state, ns(count=lambda: 2), _workspaces([])))
-    text, markup = callback.message.answers[-1]
-    assert [button.text for row in markup.inline_keyboard for button in row] == ["✖️ Отмена"]
-
-    asyncio.run(broadcasts.watch_channels(_Msg("@x, t.me/y"), state, ns(count=lambda: 2)))
-    assert state.data["channels"] == ["@x", "t.me/y"] and state.state == ChatPost.per_post
-
-
-@pytest.mark.parametrize("raw", ["0", "два", ""])
-def test_a_wrong_comments_count_is_asked_again(raw):
-    state, msg = _State({"flow": "watch"}), _Msg(raw)
-    asyncio.run(broadcasts.per_post_input(msg, state))
-    assert "per_post" not in state.data and "Нужно число от 1" in msg.answers[-1][0]
-
-
-def test_the_pause_is_typed_in_minutes_and_kept_in_seconds():
-    state = _State({"flow": "watch"})
-    asyncio.run(broadcasts.per_post_all(_Callback(), state))
-    assert state.data["per_post"] == 0 and state.state == ChatPost.gap
-
-    msg = _Msg("пять")
-    asyncio.run(broadcasts.gap_input(msg, state))
-    assert "gap" not in state.data and "Нужно число минут" in msg.answers[-1][0]
-
-    asyncio.run(broadcasts.gap_input(_Msg("3-10"), state))
-    assert state.data["gap"] == [180, 600] and state.state == ChatPost.message
-
-
-def _pool(workers=1):
-    return ns(storage=ns(home=conftest.home()), count=lambda: workers, workers=[object()] * workers)
-
-
-def test_the_message_starts_the_watch_kept_on_disk_and_saves_no_settings(monkeypatch):
-    content = _content(monkeypatch)
-    content.text, content.entities, content.media = "привет", [], []
-    settings, manager = _Settings(), _Manager()
-    state = _State({"flow": "watch", "channels": ["@a"], "per_post": 2, "gap": [60, 300]})
-    asyncio.run(broadcasts.message_input(_Msg(), state, None, _pool(), {}, manager, settings))
-    [args] = manager.runs
-    factory, header = args[5], args[6]
-    assert header.startswith("Слежу за каналами (1): комментарии под новыми постами по 2, пауза 1–5 мин.")
-    assert settings.saved == [] and state.data == {}
-    kept = watch_state.load(conftest.home())
-    assert kept["channels"] == ["@a"] and kept["per_post"] == 2 and kept["gap"] == [60, 300] and kept["chat_id"] == 1
-
-    calls = []
-    factory(ns(run=lambda *a, **k: calls.append((a, k))), "report")
-    [(positional, named)] = calls
-    assert positional == (["@a"], 2, [60, 300], [content], "report") and named["last"] is None
-    named["on_seen"]({"@a": 7})  # the newest post seen goes to disk: a restart continues after it
-    assert watch_state.load(conftest.home())["last"] == {"@a": 7}
-
-
-def test_a_txt_on_the_message_step_is_the_comments_variants(monkeypatch):
-    manager = _Manager()
-    _content(monkeypatch)  # its resolve: no function looked up
-
-    async def read(message, max_size):
-        return message.document.text
-    monkeypatch.setattr(broadcasts, "read_text_document", read)
-
-    state = _State({"flow": "comments", "link": "https://t.me/c/1/2", "messages_count": 1})
-    empty = _Msg(document=ns(file_name="v.TXT", text=" \n\n"))
-    asyncio.run(broadcasts.message_input(empty, state, None, _pool(), {}, manager, _Settings()))
-    assert manager.runs == [] and "нет ни одного варианта" in empty.answers[-1][0] and state.data  # the step stays
-
-    asyncio.run(broadcasts.message_input(_Msg(document=ns(file_name="v.txt", text="первый\n\n второй \n")), state,
-                                         None, _pool(), {}, manager, _Settings()))
-    [args] = manager.runs
-    calls = []
-    args[5](ns(run=lambda *a: calls.append(a)), "report")
-    [(link, contents, _)] = calls
-    assert [content.text for content in contents] == ["первый", "второй"]
-
-
-def test_the_message_step_offers_the_variants_to_the_comments_only():
-    for flow, offered in (("comments", True), ("watch", True), ("instant", False)):
-        msg, state = _Msg(), _State({"flow": flow})
-        asyncio.run(broadcasts._ask_message(msg.answer, state))
-        assert ("Или пришлите .txt со списком вариантов" in msg.answers[-1][0]) == offered, flow
-
 
 # --- after a restart ---
-
-def test_resume_continues_a_kept_watch_after_the_posts_it_saw(monkeypatch):
-    watch_state.save(conftest.home(), 5, ["@a"], 1, [60], [RichContent(text="hi")])
-    watch_state.update_last(conftest.home(), {"@a": 7})
-    manager, sent = _Manager(), []
-
-    async def send_message(chat_id, text, **kwargs):
-        sent.append((chat_id, text))
-    workspace = ns(pool=_pool(), functions={}, manager=manager)
-    monkeypatch.setattr(broadcasts, "resolve", lambda functions, key: (object(), object()))
-    asyncio.run(broadcasts.resume_watches(ns(send_message=send_message), ns(all=lambda: [workspace])))
-    assert sent == [(5, "🔄 Бот перезапущен — продолжаю «🆕 Комментарии — к новым постам».")]
-    [args] = manager.runs
-    calls = []
-    args[5](ns(run=lambda *a, **k: calls.append((a, k))), "report")
-    [(positional, named)] = calls
-    assert positional[:3] == (["@a"], 1, [60]) and positional[3][0].text == "hi" and named["last"] == {"@a": 7}
-
-
-def test_resume_without_workers_says_so_and_forgets_the_watch():
-    watch_state.save(conftest.home(), 5, ["@a"], 1, [60], [RichContent(text="hi")])
-    manager, sent = _Manager(), []
-
-    async def send_message(chat_id, text, **kwargs):
-        sent.append(text)
-    asyncio.run(broadcasts.resume_watches(ns(send_message=send_message),
-                                          ns(all=lambda: [ns(pool=_pool(0), functions={}, manager=manager)])))
-    assert manager.runs == [] and "нет воркеров" in sent[0] and watch_state.load(conftest.home()) is None
-
-
-def test_the_end_of_a_watch_forgets_it_but_a_bot_stopping_keeps_it(monkeypatch):
-    monkeypatch.setattr(broadcasts, "resolve", lambda functions, key: (object(), object()))
-    cleanups = []
-
-    class _Keeping(_Manager):
-        async def run(self, *args, **kwargs):
-            cleanups.append(kwargs["cleanup"])
-            return True
-
-    watch = {"channels": ["@a"], "per_post": 1, "gap": [60], "contents": [RichContent(text="hi")]}
-    asyncio.run(broadcasts._start_watch(None, 5, _pool(), {}, _Keeping(), dict(watch)))
-    monkeypatch.setattr(watch_state, "shutting_down", True)
-    cleanups[-1]()  # the bot stops: cancelled, kept
-    assert watch_state.load(conftest.home()) is not None
-    monkeypatch.setattr(watch_state, "shutting_down", False)
-    cleanups[-1]()  # ⏹, its end, or a start refused
-    assert watch_state.load(conftest.home()) is None
 
 
 def test_the_kept_message_comes_back_as_it_was_its_media_in_the_project_s_folder(tmp_path):
@@ -540,7 +382,7 @@ def test_the_variants_under_a_post_are_all_different(monkeypatch):
 def test_a_worker_at_its_daily_cap_is_skipped_and_the_cap_is_the_comments_one(monkeypatch, tmp_path):
     feed, sent = {"@ch": []}, []
     function = _watch(monkeypatch, [_Session("a", feed), _Session("b", feed)], sent, cap=1, tmp_path=tmp_path)
-    # a has written its comment today in 🗨 Комментарии — к посту: the same counter
+    # a has written its comment today in 🗨 Под пост: the same counter
     broadcast_comments.comments_cap(ns(comments_per_account_daily=1)).bump("/w/a.jsession")
     reports = _scenario(function, ["@ch"], 2, [
         (lambda reports: any(r.startswith("Слежу") for r in reports), lambda: feed["@ch"].append(_post(1))),

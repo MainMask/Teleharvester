@@ -18,8 +18,8 @@ from modules.settings import Settings, count_text, parse_seconds, seconds_text
 router = Router()
 
 # ⚙️ Настройки: the values the bot writes back to config.toml; the auto-reply is each
-# project's own (🎯 База и рассылка → 📬 Автоответ, bot/routers/autoreply.py). The chat campaign's trigger and
-# messages per worker are asked (and saved) by 🔔 Чат — по слову itself (bot/routers/chat_broadcasts.py).
+# project's own (📮 Входящие → 📬 Автоответ, bot/routers/autoreply.py). The chat campaign's trigger and
+# messages per worker are asked (and saved) by 🔔 В чат по слову itself (bot/routers/chat_broadcasts.py).
 
 
 @dataclass(frozen=True)
@@ -37,17 +37,22 @@ class _Setting:
 # the per-account daily caps, [limits] in config.toml
 DAILY_CAPS = {MenuAction.CAP_PM: "per_account_daily", MenuAction.CAP_INVITE: "invite_per_account_daily",
               MenuAction.CAP_CONTACTS: "contacts_per_account_daily",
-              MenuAction.CAP_COMMENTS: "comments_per_account_daily"}
+              MenuAction.CAP_COMMENTS: "comments_per_account_daily",
+              MenuAction.CAP_FOLLOWUP: "followup_per_account_daily"}
 
 
 UNLIMITED = "♾ Без лимита"
-# a run reads its cap as it starts; 🆕 Комментарии — к новым постам, which runs until ⏹, at each round
+# a run reads its cap as it starts; 🆕 Комменты к новым постам, which runs until ⏹, at each round
 CAP_APPLIES = "Действует для задач, запущенных после этого."
 WATCH_APPLIES = f" «{title('watch')}» — уже со следующей проверки."
 
 
 def _count(raw: str) -> int | None:
     return int(raw) if raw.strip().isdecimal() else None
+
+
+def _days_text(days: int) -> str:
+    return "⭕ выкл" if days == 0 else f"{days} дн."
 
 
 VALUES = {
@@ -68,6 +73,12 @@ VALUES = {
         lambda settings, value, key=key: settings.set_daily_cap(key, value), unlimited=True,
         applies=CAP_APPLIES + (WATCH_APPLIES if key == "comments_per_account_daily" else ""))
        for action, key in DAILY_CAPS.items()},
+    MenuAction.CROSS_DAYS: _Setting(
+        _days_text, lambda settings: settings.cross_project_days,
+        "Пришлите число дней: столько рассылка и дожим проекта не пишут человеку, которому писал другой проект. "
+        "<code>0</code> — выключить:",
+        _count, "Нужно целое число дней, 0 — выключить. Пришлите ещё раз:",
+        lambda settings, value: settings.set_daily_cap("cross_project_days", value), applies=CAP_APPLIES),
 }
 _BUTTONS = {button.action: button for button in SCREENS[SETTINGS].buttons}
 

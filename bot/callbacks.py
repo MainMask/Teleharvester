@@ -15,9 +15,12 @@ class MenuAction(str, Enum):
     EXPORT_BASE = "exportbase"  # 📚 its whole base, each person once, as a file
     DELETE = "delete"          # the project, its files kept
     # the project's accounts'
-    PROXY = "proxy"            # open proxy setup on the workers screen
+    PROXY = "proxy"            # 🌐 Прокси' upload of the project's proxy list
+    PROXY_CHECK = "proxycheck"  # 🌐 Прокси' check of every proxy (and proxy6.net's terms)
+    PROXY_TERM = "proxyterm"   # 🌐 Прокси' days the proxies are paid till, typed in
     MOVE = "move"              # move the project's workers to another project or the free ones
     POLL = "profiles"          # every worker asked for its profile (📋 Список's)
+    BATCHES = "batches"        # 🏷 Партии: the workers by the batch they were bought in, what each gave
     # ➕ Добавить's: an account added
     BY_PHONE = "byphone"       # a worker, by phone number + code
     PERSONAL = "personal"      # a personal account (all the projects', scrapes only), by phone number + code
@@ -29,7 +32,9 @@ class MenuAction(str, Enum):
     CAP_PM = "cap_pm"              # the per-account daily caps (config.toml [limits]): PM mailing,
     CAP_INVITE = "cap_invite"      # inviting,
     CAP_CONTACTS = "cap_contacts"  # adding to contacts,
-    CAP_COMMENTS = "cap_comments"  # post comments
+    CAP_COMMENTS = "cap_comments"  # post comments,
+    CAP_FOLLOWUP = "cap_followup"  # follow-ups (within the PM mailing's)
+    CROSS_DAYS = "cross_days"      # days another project's people are left out of a mailing (config.toml [limits])
 
 
 # A project's screen's button carries its project (`project`, its id): it acts on that project, whichever the
@@ -77,6 +82,14 @@ class AccountBaseCB(CallbackData, prefix="ab"):
     fmt: str = ""  # a ZIP's format (base.FORMATS); "": asked first
 
 
+class StopListCB(CallbackData, prefix="sl"):
+    """🚫 Стоп-лист' own buttons (bot/routers/stopped.py): the person taken off the stop list (`user`), or ◀️ · 📄 · ▶️
+    (`user` 0); the screen then shows `page`."""
+    user: int = 0
+    page: int = 0
+    project: int = 0
+
+
 class ReleaseCB(CallbackData, prefix="release"):
     user_id: int  # the permanently restricted worker whose contacts go to the other workers
 
@@ -88,10 +101,68 @@ class ReplyCB(CallbackData, prefix="rp"):
     user: int    # whom to answer
 
 
+class PayCB(CallbackData, prefix="pay"):
+    """💰 Оплатил under a forwarded mailing reply (bot/services/autoreply.py): the person's payment marked
+    (bot/routers/replies.py), for the outreach report (modules/outreach.py)."""
+    project: int
+    worker: str  # its session file's name in the project's sessions/
+    user: int    # who paid
+
+
+class StopCB(CallbackData, prefix="stop"):
+    """🚫 Не писать / ↩️ Убрать из стоп-листа under a forwarded mailing reply (bot/services/autoreply.py): the person
+    put on the stop list or taken off it (modules/stop_list.py, bot/routers/replies.py)."""
+    project: int
+    user: int
+    on: bool  # True: put on it
+
+
+class RefuseCB(CallbackData, prefix="rf"):
+    """🙅 Отказ / ↩️ Не отказ under a forwarded mailing reply (bot/services/autoreply.py): the person's answer to the
+    worker marked a refusal or not (modules/outreach.log_refusal, bot/routers/replies.py)."""
+    project: int
+    worker: str  # its session file's name in the project's sessions/
+    user: int
+    on: bool  # True: a refusal
+
+
+class LeadCB(CallbackData, prefix="ld"):
+    """🔖 a lead's card and its buttons (bot/routers/leads.py): its stage, ⏰, why it was lost."""
+    project: int
+    worker: str  # its session file's name in the project's sessions/
+    user: int
+    action: str  # "card", "stage", "lost" (its reasons offered), "why" (one picked, or "custom": typed), "remind"
+    value: str = ""  # the stage, the reason's index, the days
+    origin: str = ""  # where the card was opened: "ib" 📮, "fn" 🗂 (in their place, ⬅️ back there); "": a notice's
+
+
+class InboxCB(CallbackData, prefix="ib"):
+    """📮 Входящие' ✅ (a person taken off the queue) and 🙋 Беру under a forwarded mailing reply (the admin takes
+    them): modules/inbox.py, bot/routers/inbox.py."""
+    project: int
+    worker: str  # its session file's name in the project's sessions/
+    user: int
+    action: str  # "close" or "claim"
+
+
+class AutopilotCB(CallbackData, prefix="ap"):
+    """✈️ Автопилот's own button (bot/routers/autopilot.py): its mailing's or follow-up's daily run switched off."""
+    project: int
+    kind: str  # modules/autopilot.KINDS
+
+
 class HypothesisCB(CallbackData, prefix="hy"):
-    """🧪 Гипотезы' own buttons (bot/routers/hypotheses.py): a hypothesis's card and what it does, the report."""
+    """🧪 Гипотезы' own buttons (bot/routers/hypotheses.py): a hypothesis's card and what it does."""
     action: str  # "card", "close" (value: "" to ask the verdict, else modules/outreach.VERDICTS' key), "edit",
-    # "delete" (value: "yes" once asked), "report"
+    # "delete" (value: "yes" once asked)
     id: int = 0
+    value: str = ""
+    project: int = 0
+
+
+class ResultsCB(CallbackData, prefix="rs"):
+    """📈 Итоги' own buttons (bot/routers/results.py)."""
+    action: str  # "pay", "joins", "toolsy", "tp" (value: a Toolsy project's id to choose or no longer), "cost",
+    # "report"
     value: str = ""
     project: int = 0

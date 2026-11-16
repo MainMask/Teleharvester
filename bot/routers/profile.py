@@ -132,7 +132,7 @@ async def _picked(state: FSMContext) -> list[str] | None:
 # the job's progress header, by function key (photo and 2FA run with their own)
 _HEADERS = {"bio": "Смена bio…", "name": "Смена имени…", "username": "Смена username…",
             "clearchannel": "Очистка канала в профиле…", "lastseen": "Скрытие последнего визита…",
-            "terminate": "Сброс чужих сессий…"}
+            "hidephone": "Скрытие номера…", "terminate": "Сброс чужих сессий…"}
 
 
 async def _run(key: str, message: Message, pool: WorkerPool, functions: dict, manager: JobManager, only,
@@ -148,7 +148,7 @@ async def _run(key: str, message: Message, pool: WorkerPool, functions: dict, ma
 
 
 def _screen(state_data: dict) -> str:
-    """The screen the picked function was started from (👤 Профиль, 🔐 Безопасность): its ⬅️."""
+    """The screen the picked function was started from (🪪 Профиль, 🔐 Безопасность): its ⬅️."""
     return BOT_FUNCTIONS_BY_KEY[state_data["pick_key"]].category
 
 
@@ -310,10 +310,6 @@ async def photo_upload(message: Message, state: FSMContext, pool: WorkerPool, fu
     )
 
 
-# --- clear personal channel (no input) ---
-
-# --- hide last seen (no input) ---
-
 # --- 2fa ---
 
 async def _twofa_prompt(message: Message, state: FSMContext, deps: dict):
@@ -365,15 +361,14 @@ async def twofa_confirm(message: Message, state: FSMContext, pool: WorkerPool, f
     )
 
 
-# --- terminate other sessions (no input) ---
-
-NO_INPUT = ("clearchannel", "lastseen", "terminate")  # run right after the picker: nothing more to ask
+NO_INPUT = ("clearchannel", "lastseen", "hidephone", "terminate")  # run right after the picker: nothing more to ask
 # the step after the worker picker, by function key
 _NEXT = {
     **{key: _text_prompt(key) for key in TEXT_FIELDS},
     "photo": _photo_prompt,
     "clearchannel": _no_input("clearchannel"),
     "lastseen": _no_input("lastseen"),
+    "hidephone": _no_input("hidephone"),
     "2fa": _twofa_prompt,
     "terminate": _no_input("terminate"),
 }

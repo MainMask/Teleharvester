@@ -3,10 +3,13 @@
 
 import asyncio
 import json
+import os
+from types import SimpleNamespace as ns
 
 import pytest
 
 from modules import tdata_import
+from modules.types.proxy import choose_pool_proxy
 
 
 def test_load_proxies_missing_file(tmp_path):
@@ -252,7 +255,7 @@ def test_find_tdata_dir_none(tmp_path):
 
 def test_choose_pool_proxy_empty_pool_returns_none():
     from modules.types.proxy import Proxy
-    assert tdata_import.choose_pool_proxy([Proxy("socks5", "1.1.1.1", 1)], []) is None
+    assert choose_pool_proxy([Proxy("socks5", "1.1.1.1", 1)], []) is None
 
 
 def test_choose_pool_proxy_first_free():
@@ -261,7 +264,7 @@ def test_choose_pool_proxy_first_free():
     p1 = Proxy("socks5", "10.0.0.1", 1080)
     # p0 already used by 3 accounts -> next free is p1
     used = [p0, p0, p0]
-    chosen = tdata_import.choose_pool_proxy(used, [p0, p1])
+    chosen = choose_pool_proxy(used, [p0, p1])
     assert (chosen.ip) == "10.0.0.1"
 
 
@@ -270,7 +273,7 @@ def test_choose_pool_proxy_all_full_raises():
     p0 = Proxy("socks5", "10.0.0.0", 1080)
     import pytest
     with pytest.raises(ValueError):
-        tdata_import.choose_pool_proxy([p0, p0, p0], [p0])
+        choose_pool_proxy([p0, p0, p0], [p0])
 
 
 def test_choose_pool_proxy_same_gateway_different_logins():
@@ -278,7 +281,7 @@ def test_choose_pool_proxy_same_gateway_different_logins():
     # rotating/residential providers: one host:port, a distinct proxy per login
     p0 = Proxy("socks5", "gw.example.com", 7000, "user1", "pw")
     p1 = Proxy("socks5", "gw.example.com", 7000, "user2", "pw")
-    chosen = tdata_import.choose_pool_proxy([p0, p0, p0], [p0, p1])
+    chosen = choose_pool_proxy([p0, p0, p0], [p0, p1])
     assert chosen.user == "user2"
 
 
@@ -288,7 +291,7 @@ def test_choose_pool_proxy_blank_credentials_match_none():
     # parses it with None: the same proxy (as_telethon is identical), so it is full
     manual = Proxy("socks5", "1.2.3.4", 1080, "", "")
     with pytest.raises(ValueError):
-        tdata_import.choose_pool_proxy([manual] * 3, [Proxy("socks5", "1.2.3.4", 1080)])
+        choose_pool_proxy([manual] * 3, [Proxy("socks5", "1.2.3.4", 1080)])
 
 
 def test_convert_keeps_existing_jsession(tmp_path, monkeypatch):
@@ -343,16 +346,55 @@ def test_write_2fa_password_no_folder_is_noop(tmp_path):
     assert list(tmp_path.iterdir()) == []
 
 
-def test_convert_clears_personal_channel(tmp_path, monkeypatch):
-    from telethon.tl.functions.account import UpdatePersonalChannelRequest
-
+def test_convert_clears_personal_channel_and_hides_the_phone(tmp_path, monkeypatch):
     monkeypatch.setattr(tdata_import, "TDesktop", _FakeTDesktop)
     (tmp_path / "tdata").mkdir()
 
     phone = asyncio.run(tdata_import.convert(str(tmp_path / "tdata"), None, None, str(tmp_path / "sessions")))
 
     assert phone == "79990001122"
-    assert any(isinstance(r, UpdatePersonalChannelRequest) for r in _FakeTDesktop.last_client.requests)
+    assert _FakeTDesktop.last_client.requests == [request for _, request in tdata_import.NEW_WORKER_SETUP]
+
+
+def test_a_failed_setup_step_does_not_stop_the_others_and_is_told():
+    calls = []
+
+    async def call(request):
+        calls.append(request)
+        if len(calls) == 1:
+            raise RuntimeError("CHANNEL_INVALID")
+
+    problems = asyncio.run(tdata_import.set_up_new_worker(call, "79990001122"))
+
+    assert calls == [request for _, request in tdata_import.NEW_WORKER_SETUP]
+    assert problems == ["не удалось убрать канал из профиля: CHANNEL_INVALID"]
+
+
+def test_convert_hands_what_the_setup_missed_to_its_caller(tmp_path, monkeypatch):
+    monkeypatch.setattr(tdata_import, "TDesktop", _FakeTDesktop)
+    monkeypatch.setattr(tdata_import, "NEW_WORKER_SETUP", [("скрыть номер", None)])
+
+    async def fail(self, request):
+        raise RuntimeError("FLOOD")
+    monkeypatch.setattr(_FakeClient, "__call__", fail)
+    problems = []
+
+    phone = asyncio.run(tdata_import.convert(str(tmp_path / "tdata"), None, None, str(tmp_path / "s"), problems))
+
+    assert phone == "79990001122" and (tmp_path / "s" / "79990001122.jsession").exists()  # imported all the same
+    assert problems == ["не удалось скрыть номер: FLOOD"]
+
+
+def test_new_workers_number_is_hidden_and_found_by_contacts_only():
+    from telethon.tl.types import (InputPrivacyKeyAddedByPhone, InputPrivacyKeyPhoneNumber,
+                                   InputPrivacyValueAllowContacts, InputPrivacyValueDisallowAll)
+    hide, find = tdata_import.HIDE_PHONE
+    assert isinstance(hide.key, InputPrivacyKeyPhoneNumber)
+    assert [type(rule) for rule in hide.rules] == [InputPrivacyValueDisallowAll]
+    assert isinstance(find.key, InputPrivacyKeyAddedByPhone)
+    assert [type(rule) for rule in find.rules] == [InputPrivacyValueAllowContacts]
+    # the last seen hidden at once too, not on the warmup's first day only
+    assert tdata_import.HIDE_LAST_SEEN in [request for _, request in tdata_import.NEW_WORKER_SETUP]
 
 
 def test_a_personal_account_is_never_imported_as_a_worker(tmp_path, monkeypatch):
@@ -418,3 +460,50 @@ def test_a_dead_proxy_does_not_hold_the_import(tmp_path, monkeypatch):
     with pytest.raises(TimeoutError, match="Telegram не ответил"):
         asyncio.run(tdata_import.save_worker(client, None, None, "", str(tmp_path / "s")))
     assert disconnected and not (tmp_path / "s").exists()
+
+
+def test_cli_tdata_import_adds_the_new_workers_without_a_restart(tmp_path, monkeypatch):
+    from sessions import cli
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "sessions").mkdir()
+    (tmp_path / "sessions" / "old.jsession").write_text("{}")
+    said = []
+    monkeypatch.setattr(cli, "say", said.append)
+
+    async def import_all(workers_dir, sessions_dir, proxies_path):
+        assert (sessions_dir, proxies_path) == ("sessions", os.path.join("home", "proxies.txt"))
+        (tmp_path / "sessions" / "new.jsession").write_text("{}")
+        return 1
+
+    monkeypatch.setattr(cli, "import_all", import_all)
+    added = []
+
+    class _Storage:
+        sessions = []
+        full_sessions = {os.path.join("sessions", "old.jsession"): "old"}
+        directory, home = "sessions", "home"  # the project's
+
+        def add_jsession(self, path):
+            added.append(path)
+            self.full_sessions[path] = "client"
+            return object()
+
+        def __len__(self):
+            return len(self.full_sessions)
+
+    async def no_sessions(root, storage):
+        return [], []
+
+    monkeypatch.setattr(cli.session_import, "import_all", no_sessions)
+    asyncio.run(cli.AddAccount(_Storage(), ns()).import_files())
+    new = os.path.join("sessions", "new.jsession")
+    assert added == [new]
+    assert said == ["✅ new.jsession", "Добавлено воркеров: 1. Воркеров в проекте: 2."]
+
+    async def nothing(*args):
+        return 0
+
+    monkeypatch.setattr(cli, "import_all", nothing)
+    asyncio.run(cli.AddAccount(_Storage(), ns()).import_files())
+    assert said[-1].startswith("Нечего импортировать")

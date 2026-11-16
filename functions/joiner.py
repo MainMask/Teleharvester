@@ -9,7 +9,7 @@ from telethon.tl.functions.channels import GetFullChannelRequest
 
 from functions.base import TelethonFunction
 from functions.base.base import AccountLimited
-from scraper.scrape import channel_slug
+from scraper.channels import channel_slug
 
 CAPTCHA_WAIT = 30  # seconds a worker waits for a captcha after joining
 

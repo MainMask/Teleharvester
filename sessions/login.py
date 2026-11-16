@@ -1,5 +1,5 @@
 """An account's login codes from the last minutes: as the bot's account card shows them
-(functions/sign_in.py). With a session file — a worker's or a personal one — its codes at once."""
+(sessions/cli.py). With a session file — a worker's or a personal one — its codes at once."""
 import os
 import sys
 
@@ -13,7 +13,7 @@ path = os.path.relpath(os.path.abspath(sys.argv[1]), ROOT) if len(sys.argv) == 2
 sys.path.append(ROOT)
 os.chdir(ROOT)  # projects/, personal_sessions/ are relative to the root
 
-from functions.sign_in import LoginCodesFunc, run_standalone
+from sessions.cli import LoginCodes, run_standalone
 
 if __name__ == "__main__":
-    run_standalone(LoginCodesFunc, *([path] if path else []))
+    run_standalone(LoginCodes, *([path] if path else []))

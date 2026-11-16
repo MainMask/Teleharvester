@@ -1,15 +1,10 @@
 """A permanently restricted worker's contacts go to the other workers only on the admin's button."""
 
 import asyncio
+from types import SimpleNamespace as ns
+
 import conftest
-import types
-
-from test_bases import FOREVER, _CheckedSession, _checked_storage
-
-
-def ns(**kw):
-    return types.SimpleNamespace(**kw)
-
+from fakes import SPAMBOT_FOREVER, Bot, Callback, SpamBotSession, spambot_storage
 
 UNTIL = "Unfortunately...\nyou are limited until 12 Nov 2026."
 
@@ -33,7 +28,7 @@ def _run(storage, sessions, replies=False):
     return fn, msgs, blocks
 
 
-class _Slow(_CheckedSession):
+class _Slow(SpamBotSession):
     """Answers last: the report must still follow the worker order."""
 
     def conversation(self, *_):
@@ -53,10 +48,10 @@ class _Slow(_CheckedSession):
 def test_waiting_lists_restricted_workers_with_contacts_until_released(monkeypatch, tmp_path):
     from modules import contacts_ledger, restricted_workers
 
-    a, b, c = (_CheckedSession(1, tmp_path, reply=FOREVER), _CheckedSession(2, tmp_path, reply=FOREVER),
-               _CheckedSession(3, tmp_path))
+    a, b, c = (SpamBotSession(1, tmp_path, reply=SPAMBOT_FOREVER), SpamBotSession(2, tmp_path, reply=SPAMBOT_FOREVER),
+               SpamBotSession(3, tmp_path))
     contacts_ledger.save(conftest.home(), {"10": 1, "11": 1, "12": 3})  # b has no contacts: nothing to decide
-    storage = _checked_storage(monkeypatch, tmp_path, [a, b, c])
+    storage = spambot_storage(monkeypatch, tmp_path, [a, b, c])
 
     fn, msgs = _scan(storage, [a, b, c])
     assert fn.waiting() == [(a.path, 1, "@w1", 2)]
@@ -71,8 +66,8 @@ def test_waiting_lists_restricted_workers_with_contacts_until_released(monkeypat
 def test_the_decision_is_reset_when_the_worker_is_clean_again(monkeypatch, tmp_path):
     from modules import restricted_workers
 
-    a = _CheckedSession(1, tmp_path)
-    storage = _checked_storage(monkeypatch, tmp_path, [a])
+    a = SpamBotSession(1, tmp_path)
+    storage = spambot_storage(monkeypatch, tmp_path, [a])
     restricted_workers.save([a.path])
     restricted_workers.save_released([a.path, str(tmp_path / "sessions" / "gone.jsession")])
 
@@ -83,40 +78,12 @@ def test_the_decision_is_reset_when_the_worker_is_clean_again(monkeypatch, tmp_p
 
 # --- the bot: the message with the button, and the button --------------------------------------
 
-class _Bot:
-    def __init__(self):
-        self.sent = []
-
-    async def send_message(self, chat_id, text, **kwargs):
-        self.sent.append((text, kwargs.get("reply_markup")))
-
-
-class _Msg:
-    def __init__(self):
-        import datetime
-
-        self.edits = []
-        self.date, self.edit_date = datetime.datetime.now(datetime.timezone.utc), None
-
-    async def edit_text(self, text, **kwargs):
-        self.edits.append((text, kwargs.get("reply_markup")))
-
-
-class _Callback:
-    def __init__(self):
-        self.message = _Msg()
-        self.alert = None
-
-    async def answer(self, text=None, show_alert=False, **kwargs):
-        if show_alert:
-            self.alert = text
-
 
 def test_the_check_offers_the_button(tmp_path):
     from bot.callbacks import ReleaseCB
     from bot.routers import spamblock
 
-    bot = _Bot()
+    bot = Bot()
     func = ns(waiting=lambda: [("sessions/a.jsession", 7, "@a", 12)])
     asyncio.run(spamblock.offer_release(bot, 1, func))
 
@@ -138,7 +105,7 @@ def test_the_button_releases_the_contacts(tmp_path):
     from modules import restricted_workers
 
     restricted_workers.save(["sessions/a.jsession"])
-    callback = _Callback()
+    callback = Callback()
     asyncio.run(spamblock.release(callback, ReleaseCB(user_id=7), conftest.Workspaces(_pool("sessions/a.jsession", 7))))
 
     assert restricted_workers.load_released() == ["sessions/a.jsession"]
@@ -152,7 +119,7 @@ def test_the_button_does_nothing_for_a_worker_no_longer_restricted(tmp_path):
     from bot.routers import spamblock
     from modules import restricted_workers
 
-    callback = _Callback()  # the last check found it clean again
+    callback = Callback()  # the last check found it clean again
     asyncio.run(spamblock.release(callback, ReleaseCB(user_id=7), conftest.Workspaces(_pool("sessions/a.jsession", 7))))
 
     assert restricted_workers.load_released() == []
@@ -162,20 +129,20 @@ def test_the_button_does_nothing_for_a_worker_no_longer_restricted(tmp_path):
 # --- review fixes ----------------------------------------------------------------------------
 
 def test_only_permanent_replies_are_quoted_in_worker_order(monkeypatch, tmp_path):
-    a, b, c = (_Slow(1, tmp_path, reply=FOREVER), _CheckedSession(2, tmp_path, reply=UNTIL),
-               _CheckedSession(3, tmp_path, reply=FOREVER))
-    storage = _checked_storage(monkeypatch, tmp_path, [a, b, c])
+    a, b, c = (_Slow(1, tmp_path, reply=SPAMBOT_FOREVER), SpamBotSession(2, tmp_path, reply=UNTIL),
+               SpamBotSession(3, tmp_path, reply=SPAMBOT_FOREVER))
+    storage = spambot_storage(monkeypatch, tmp_path, [a, b, c])
 
     _, msgs = _scan(storage, [a, b, c], replies=True)
 
-    assert [m for m in msgs if m.startswith("💬")] == [f"💬 Ответ @SpamBot (@w1, @w3):\n{FOREVER}"]
+    assert [m for m in msgs if m.startswith("💬")] == [f"💬 Ответ @SpamBot (@w1, @w3):\n{SPAMBOT_FOREVER}"]
 
 
 def test_the_ledger_is_read_once_per_check(monkeypatch, tmp_path):
     from modules import contacts_ledger
 
-    workers = [_CheckedSession(n, tmp_path, reply=FOREVER) for n in (1, 2, 3)]
-    storage = _checked_storage(monkeypatch, tmp_path, workers)
+    workers = [SpamBotSession(n, tmp_path, reply=SPAMBOT_FOREVER) for n in (1, 2, 3)]
+    storage = spambot_storage(monkeypatch, tmp_path, workers)
     reads = []
     load = contacts_ledger.load
     monkeypatch.setattr(contacts_ledger, "load", lambda home: reads.append(1) or load(home))
@@ -186,7 +153,7 @@ def test_the_ledger_is_read_once_per_check(monkeypatch, tmp_path):
 
 
 def test_a_stopped_check_still_reports_the_checked_workers(monkeypatch, tmp_path):
-    class _Stopped(_CheckedSession):
+    class _Stopped(SpamBotSession):
         def conversation(self, *_):
             class _Cancel:
                 async def __aenter__(self):
@@ -198,8 +165,8 @@ def test_a_stopped_check_still_reports_the_checked_workers(monkeypatch, tmp_path
 
             return _Cancel()
 
-    a, b = _CheckedSession(1, tmp_path, reply=FOREVER), _Stopped(2, tmp_path)
-    storage = _checked_storage(monkeypatch, tmp_path, [a, b])
+    a, b = SpamBotSession(1, tmp_path, reply=SPAMBOT_FOREVER), _Stopped(2, tmp_path)
+    storage = spambot_storage(monkeypatch, tmp_path, [a, b])
     msgs = []
 
     async def report(text):
@@ -225,7 +192,7 @@ def test_a_stale_button_releases_nothing(tmp_path):
     from modules import restricted_workers
 
     restricted_workers.save(["sessions/a.jsession"])
-    callback = _Callback()
+    callback = Callback()
     callback.message.date = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=25)
     asyncio.run(spamblock.release(callback, ReleaseCB(user_id=7), conftest.Workspaces(_pool("sessions/a.jsession", 7))))
 
@@ -241,7 +208,7 @@ def test_a_button_on_an_inaccessible_message_releases_nothing(tmp_path):
     from modules import restricted_workers
 
     restricted_workers.save(["sessions/a.jsession"])
-    callback = _Callback()
+    callback = Callback()
     callback.message = InaccessibleMessage(chat={"id": 1, "type": "private"}, message_id=1, date=0)
     asyncio.run(spamblock.release(callback, ReleaseCB(user_id=7), conftest.Workspaces(_pool("sessions/a.jsession", 7))))
 

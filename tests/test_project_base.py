@@ -11,6 +11,8 @@ from bot.callbacks import ChoiceCB
 from bot.routers import audience, mailing
 from modules import project_base, scraped_files
 
+from fakes import Callback, Message, State
+
 
 def _base(folder, name, rows, mtime):
     """A participants base: rows of (id, hash, owner, username)."""
@@ -46,6 +48,23 @@ def test_each_person_once_the_row_a_worker_of_the_project_can_use(tmp_path, monk
     # the list's @anna and @CARL are rows already (any case): only the others are left, after the rows
     assert [person for person in found if isinstance(person, str)] == ["@eve", "+79990000000"]
     assert project_base.people("Green") == 6
+
+
+def test_the_most_recently_active_come_first_with_their_latest_date(tmp_path, monkeypatch):
+    monkeypatch.setattr(scraped_files, "BASES_DIR", str(tmp_path))
+    old = tmp_path / "Pink_participants_a.parquet"
+    pd.DataFrame({"ID": pd.array([1, 2, 3], dtype="Int64"), "Access Hash": pd.array([11, 21, 31], dtype="Int64"),
+                  "Last Active": ["2026-01-01 00:00:00", None, "2026-03-01 00:00:00"]}).to_parquet(old)
+    os.utime(old, (1_000, 1_000))
+    new = tmp_path / "Pink_participants_members.parquet"
+    pd.DataFrame({"ID": pd.array([1, 4], dtype="Int64"), "Access Hash": pd.array([12, 41], dtype="Int64"),
+                  "Last Active": ["2026-05-01 00:00:00", None]}).to_parquet(new)
+    os.utime(new, (2_000, 2_000))
+    (tmp_path / "Pink_participants_list.txt").write_text("@eve\n")
+    found = project_base.merged("Pink")
+    # 1: its latest over both rows; 3; then the ones of no date in their files' order; the list's lines last
+    assert [p["user_id"] if isinstance(p, dict) else p for p in found] == [1, 3, 4, 2, "@eve"]
+    assert found[0]["last_active"] == "2026-05-01 00:00:00"
 
 
 def test_a_known_owner_comes_before_another_account_s(tmp_path, monkeypatch):
@@ -86,48 +105,6 @@ def test_the_export_is_the_whole_base_as_a_csv(tmp_path, monkeypatch):
 
 # --- the bot ---
 
-class _State:
-    def __init__(self, data=None):
-        self.data, self.state = dict(data or {}), None
-
-    async def get_data(self):
-        return dict(self.data)
-
-    async def update_data(self, **kw):
-        self.data.update(kw)
-
-    async def set_state(self, state):
-        self.state = state
-
-    async def get_state(self):
-        return self.state
-
-    async def clear(self):
-        self.data, self.state = {}, None
-
-
-class _Msg:
-    def __init__(self):
-        self.answers, self.chat, self.bot = [], ns(id=1), None
-
-    async def answer(self, text, **kwargs):
-        self.answers.append(text)
-
-    async def edit_text(self, text, **kwargs):
-        self.answers.append(text)
-
-    async def edit_reply_markup(self, **kwargs):
-        pass
-
-
-class _Callback:
-    def __init__(self):
-        self.message, self.alerts = _Msg(), []
-
-    async def answer(self, text=None, **kwargs):
-        if text:
-            self.alerts.append(text)
-
 
 def _pool():
     return ns(storage=ns(jsessions_paths={}, home=None))
@@ -135,13 +112,13 @@ def _pool():
 
 def test_the_mailing_s_whole_base_is_read_when_it_runs(tmp_path, monkeypatch):
     _green(tmp_path, monkeypatch)
-    state = _State()
-    asyncio.run(mailing.ask_recipients(_Msg(), state, "Green", 6, [("f", "x")]))
-    asyncio.run(mailing.mail_base(_Callback(), ChoiceCB(scope="mail_base", value=project_base.WHOLE), state))
+    state = State()
+    asyncio.run(mailing.ask_recipients(Message(), state, "Green", 6, [("f", "x")]))
+    asyncio.run(mailing.mail_base(Callback(), ChoiceCB(scope="mail_base", value=project_base.WHOLE), state))
     assert state.data["path"] == project_base.WHOLE and state.data["project"] == "Green"
 
-    stale = _Callback()  # 📚 of a flow gone: no project to glue
-    asyncio.run(mailing.mail_base(stale, ChoiceCB(scope="mail_base", value=project_base.WHOLE), _State()))
+    stale = Callback()  # 📚 of a flow gone: no project to glue
+    asyncio.run(mailing.mail_base(stale, ChoiceCB(scope="mail_base", value=project_base.WHOLE), State()))
     assert stale.alerts == ["Кнопка устарела — откройте раздел заново."]
 
 
@@ -152,9 +129,9 @@ def test_the_contacts_whole_base_is_its_people_with_an_id(tmp_path, monkeypatch)
     async def launch(message, source, *rest):
         launched.append(source)
     monkeypatch.setattr(audience, "_launch", launch)
-    state = _State()
-    asyncio.run(audience.ask_base(_Msg(), state, "Green", 4, [("f", "x")]))
-    asyncio.run(audience.run_base(_Callback(), ChoiceCB(scope="contacts_base", value=project_base.WHOLE), state,
+    state = State()
+    asyncio.run(audience.ask_base(Message(), state, "Green", 4, [("f", "x")]))
+    asyncio.run(audience.run_base(Callback(), ChoiceCB(scope="contacts_base", value=project_base.WHOLE), state,
                                   _pool(), {}, ns(active=False)))
     [rows] = launched
     assert sorted(row["user_id"] for row in rows) == [1, 2, 3, 4]  # the list's lines have no id
@@ -164,11 +141,11 @@ def test_the_contacts_whole_base_unread_is_said_as_the_mailing_s(tmp_path, monke
     def unreadable(*args):
         raise PermissionError("Green_participants_list.txt")
     monkeypatch.setattr(project_base, "merged", unreadable)
-    state, callback = _State(), _Callback()
-    asyncio.run(audience.ask_base(_Msg(), state, "Green", 4, [("f", "x")]))
+    state, callback = State(), Callback()
+    asyncio.run(audience.ask_base(Message(), state, "Green", 4, [("f", "x")]))
     asyncio.run(audience.run_base(callback, ChoiceCB(scope="contacts_base", value=project_base.WHOLE), state,
                                   _pool(), {}, ns(active=False, project_id=1)))
-    assert callback.message.answers[-1] == "⚠️ База не прочитана: Green_participants_list.txt"
+    assert callback.message.texts[-1] == "⚠️ База не прочитана: Green_participants_list.txt"
 
 
 def test_a_mailing_of_the_whole_base_runs_on_the_glued_people(tmp_path, monkeypatch):
@@ -178,19 +155,21 @@ def test_a_mailing_of_the_whole_base_runs_on_the_glued_people(tmp_path, monkeypa
     captured = {}
 
     class _Inst(PmMailingFunc):
+        settings = ns(cross_project_days=0)
+
         def __init__(self):
             pass
 
         def load_stats(self):
             self.stats = {"3": {"count": 1}}  # carl was written to before
 
-        async def run(self, recipients, content, reporter, run_id=None):
+        async def run(self, recipients, content, reporter, run_id=None, content_b=None):
             captured["recipients"] = recipients
 
     class _Manager:
         active, label, project_id = False, "", 1
 
-        async def run(self, bot, chat_id, pool, instance, bot_function, job, header, done=None, **kw):
+        async def run(self, bot, chat_id, pool, instance, bot_function, job, header, **kw):
             await job(instance, lambda text: asyncio.sleep(0))
             return True
 
@@ -198,8 +177,8 @@ def test_a_mailing_of_the_whole_base_runs_on_the_glued_people(tmp_path, monkeypa
         return ns(cleanup=lambda: None)
     monkeypatch.setattr(mailing, "resolve", lambda functions, key: (_Inst(), ns(risk="risky")))
     monkeypatch.setattr(mailing, "build_content", content)
-    state = _State({"path": project_base.WHOLE, "project": "Green", "skip": True, "limit": None})
-    asyncio.run(mailing.mail_run(_Msg(), state, None, _pool(), {}, _Manager(), ns(delay=[0])))
+    state = State({"path": project_base.WHOLE, "project": "Green", "skip": True, "limit": None})
+    asyncio.run(mailing.mail_run(Message(), state, None, _pool(), {}, _Manager(), ns(delay=[0])))
     people = captured["recipients"]
     assert sorted(person["user_id"] for person in people if isinstance(person, dict)) == [1, 2, 4]  # carl: mailed
     assert [person for person in people if isinstance(person, str)] == ["@eve", "+79990000000"]
@@ -211,7 +190,7 @@ def test_the_base_s_download_is_one_csv_under_its_screen(tmp_path, monkeypatch):
     _green(tmp_path, monkeypatch)
     sent = []
 
-    class _Doc(_Msg):
+    class _Doc(Message):
         async def answer_document(self, document, caption=None, **kwargs):
             sent.append((open(document.path, encoding="utf-8-sig").read().splitlines()[0], caption))
 

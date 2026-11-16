@@ -5,13 +5,15 @@ recipient-prep refactor must preserve.
 """
 
 import asyncio
-import conftest
 import json
 import os
 import types
 from contextlib import asynccontextmanager
 from datetime import date
+from types import SimpleNamespace as ns
 from unittest.mock import patch
+
+import pytest
 
 from telethon import errors
 from telethon.tl import types as tl_types
@@ -19,6 +21,9 @@ from telethon.tl import types as tl_types
 import functions.pmmailing as pm
 from functions.pmmailing import PmMailingFunc
 from modules.rich_message import RichContent
+
+import conftest
+from fakes import Storage, collect, no_sleep
 
 
 def _fn():
@@ -365,11 +370,16 @@ class TestGoneRecipients:
                                                                  "username": "alice"}], [worker])
         assert stats == {}
 
-    def test_gone_ones_are_not_counted_as_already_sent(self):
-        """filter_unsent leaves them to run() (counted there as unreachable); a gone @name taken since is new."""
+    @pytest.mark.parametrize("stats, user_id", [
+        # filter_unsent leaves them to run() (counted there as unreachable); a gone @name taken since is new
+        pytest.param({"@bob": {"count": 0, "gone": "2026-01-01 00:00:00"}}, 555, id="gone_by_name"),
+        # gone by id (deleted): it can't rename, so whoever holds its old @name now is someone else
+        pytest.param({"5": {"count": 1, "username": "bob", "gone": "2026-01-01 00:00:00"}}, 77, id="deleted_account"),
+    ])
+    def test_gone_ones_are_not_counted_as_already_sent(self, stats, user_id):
         fn = _fn()
-        fn.stats = {"@bob": {"count": 0, "gone": "2026-01-01 00:00:00"}}
-        new_bob = {"user_id": 555, "access_hash": 1, "username": "bob"}
+        fn.stats = stats
+        new_bob = {"user_id": user_id, "access_hash": 1, "username": "bob"}
         assert fn.filter_unsent(["@bob", new_bob]) == ["@bob", new_bob]
 
     def test_one_written_to_before_it_went_is_still_sent(self):
@@ -378,31 +388,16 @@ class TestGoneRecipients:
         fn.stats = {"@bob": {"count": 1, "gone": "2026-01-01 00:00:00"}}
         assert fn.filter_unsent([{"user_id": 123, "access_hash": 1, "username": "bob"}]) == []
 
-    def test_a_phone_is_never_kept_as_gone(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("phone", ["+79990000000", "+7 999 123-45-67"], ids=["plain", "formatted"])
+    def test_a_phone_is_never_kept_as_gone(self, tmp_path, monkeypatch, phone):
         """Telegram gives a number to someone new: a deleted account's phone isn't skipped for good."""
         class _Phone(_Worker):
             async def __call__(self, request):  # contacts.importContacts: found
                 return types.SimpleNamespace(users=[tl_types.InputPeerUser(7, 70)], retry_contacts=[])
 
         worker = _Phone(1, "A", refuse=errors.InputUserDeactivatedError(request=None))
-        _reports, stats = _run_workers(tmp_path, monkeypatch, ["+79990000000"], [worker])
+        _reports, stats = _run_workers(tmp_path, monkeypatch, [phone], [worker])
         assert stats == {}
-
-    def test_a_deleted_account_s_old_username_is_someone_new_s(self):
-        """Gone by id (deleted): it can't rename, so whoever holds its old @name now is someone else."""
-        fn = _fn()
-        fn.stats = {"5": {"count": 1, "username": "bob", "gone": "2026-01-01 00:00:00"}}
-        new_bob = {"user_id": 77, "access_hash": 1, "username": "bob"}
-        assert fn.filter_unsent(["@bob", new_bob]) == ["@bob", new_bob]
-
-    def test_a_formatted_phone_is_a_phone_too(self, tmp_path, monkeypatch):
-        class _Phone(_Worker):
-            async def __call__(self, request):  # contacts.importContacts: found
-                return types.SimpleNamespace(users=[tl_types.InputPeerUser(7, 70)], retry_contacts=[])
-
-        worker = _Phone(1, "A", refuse=errors.InputUserDeactivatedError(request=None))
-        _reports, stats = _run_workers(tmp_path, monkeypatch, ["+7 999 123-45-67"], [worker])
-        assert stats == {}  # as resolve_peer took it: a number, never kept as gone
 
     def test_drop_gone_leaves_out_the_kept_ones_a_list_s_in_any_case(self):
         fn = _fn()
@@ -558,6 +553,11 @@ class TestOutreachLog:
         assert logged == [(3, "w1.jsession", 5, "ann"), (3, "w1.jsession", 77, "Bob"),
                           (3, "w1.jsession", 88, None)]
 
+    def test_a_base_row_s_group_is_logged_as_its_source(self, tmp_path):
+        fn = self._fn(tmp_path)
+        asyncio.run(fn._log_send(self._session(), {"user_id": 5, "access_hash": 1, "group": "@cats"}, None))
+        assert self._logged(tmp_path)[0]["source"] == "@cats"
+
     def test_a_run_outside_the_analytics_logs_nothing(self, tmp_path):
         fn = self._fn(tmp_path, run_id=None)
         asyncio.run(fn._log_send(self._session(), "@bob", "@bob"))
@@ -567,3 +567,73 @@ class TestOutreachLog:
         fn = self._fn(tmp_path)
         asyncio.run(fn._log_send(self._session(None), "@bob", "@bob"))
         assert self._logged(tmp_path) == [] and "не записана" in fn.reports[0]
+
+
+class TestAbRun:
+    """An A/B run (content_b): half the people get A, half B, at random, each worker sends both; every send is
+    logged with its variant and its message's id (for its read)."""
+
+    class _Worker:
+        def __init__(self, uid):
+            self.uid, self.path, self.sent = uid, f"w{uid}.jsession", []
+
+        async def get_me(self):
+            return types.SimpleNamespace(id=self.uid, first_name=f"w{self.uid}", premium=False)
+
+        async def send_message(self, peer, text, **kwargs):
+            self.sent.append((peer, text))
+            return types.SimpleNamespace(id=100 + len(self.sent))
+
+        async def get_peer_id(self, peer):
+            return int(peer.lstrip("@u"))
+
+    def test_half_get_each_variant_and_every_worker_sends_both(self, tmp_path, monkeypatch):
+        import random
+
+        from modules import outreach
+
+        random.seed(3)
+        monkeypatch.setattr(pm, "LIMITS_PATH", str(tmp_path / "account_limits.json"))
+        workers = [self._Worker(1), self._Worker(2)]
+
+        @asynccontextmanager
+        async def ctx(session):
+            yield
+
+        async def report(text):
+            pass
+
+        storage = types.SimpleNamespace(sessions=list(workers), ainitialize_session=ctx, home=str(tmp_path),
+                                        jsessions_paths={}, get_session_path=lambda s: s.path)
+        fn = PmMailingFunc(storage, types.SimpleNamespace(delay=[0], per_account_daily=6, account_pause=[0]))
+        people = [f"@u{i}" for i in range(12)]  # a cap of 6: each worker writes to 6 of them
+        asyncio.run(fn.run(people, RichContent(text="A text"), report, run_id=1, content_b=RichContent(text="B text")))
+
+        logged = [json.loads(line) for line in (tmp_path / outreach.SENDS_NAME).read_text().splitlines()]
+        assert sorted(e["variant"] for e in logged) == ["A"] * 6 + ["B"] * 6
+        texts = {peer: text for w in workers for peer, text in w.sent}
+        assert all(texts[f"@u{e['user']}"] == f"{e['variant']} text" for e in logged)  # each got its own
+        assert all({text for _, text in w.sent} == {"A text", "B text"} for w in workers)
+        assert all(e["msg"] > 100 for e in logged)
+
+    def test_a_run_with_one_text_logs_no_variant(self, tmp_path):
+        fn = TestOutreachLog()._fn(tmp_path)
+        fn._assign(["@bob"], RichContent(text="hi"), None)
+        asyncio.run(fn._log_send(TestOutreachLog._session(77), "@bob", "@bob",
+                                 [types.SimpleNamespace(id=7), types.SimpleNamespace(id=9)]))
+        entry, = TestOutreachLog._logged(tmp_path)
+        assert "variant" not in entry and entry["msg"] == 9  # an album: its last message
+
+
+class TestPmMailingPause:
+    def test_reversed_range(self, monkeypatch):
+        from functions.pmmailing import PmMailingFunc
+
+        monkeypatch.setattr("functions.pmmailing.asyncio.sleep", no_sleep)
+        fn = PmMailingFunc(Storage(), ns(delay=[0], account_pause=[60, 30]))
+        msgs, fn._report = collect()
+        fn._active_accounts = {"first"}
+
+        asyncio.run(fn.pause_between_accounts("second", "B"))  # randint(60, 30) used to raise
+
+        assert any("пауза" in m for m in msgs)

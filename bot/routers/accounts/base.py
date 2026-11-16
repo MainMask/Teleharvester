@@ -17,30 +17,31 @@ from aiogram.types import BufferedInputFile, CallbackQuery, InlineKeyboardButton
 from bot.callbacks import AccountBaseCB, MenuAction, MenuCB
 from bot.keyboards.common import button
 from bot.keyboards.menu import back_kb, nav_button, screen_kb
-from bot.routers._common import MAX_MESSAGE, confirm_expired, fit_lines
+from bot.routers._common import MAX_MESSAGE, back_answer, confirm_expired, fit_lines
 from bot.routers.accounts import card, workers
 from bot.services import screens
 from bot.services.screens import head
 from bot.services.delegation import WorkerPool
 from bot.services.jobs import JobManager
 from bot.services.workspaces import Workspace, delete_workers
-from modules import account_age, projects, restricted_workers, session_import, warmup
-from modules.registry import ACCOUNT_LIST, ACCOUNTS, ADD
+from modules import (account_age, batches, paused_workers, phone_countries, projects, proxy_geo, restricted_workers,
+                     session_import, warmup)
+from modules.registry import ACCOUNT_LIST, ACCOUNTS, ADD, title
 from modules.scraper_creds import scrape_accounts
 
 router = Router()
 
 SHOWN_ACCOUNTS = 50  # a category's accounts listed in its message
 PERSONAL = "personal"  # the personal accounts' button: theirs are cards only, they are no project's files
-PERSONAL_TITLE = card.PERSONAL_TITLE
 EMPTY_CATEGORY = "В этой категории нет аккаунтов."
 WHOLE_BASE = "📦 Все аккаунты"
 ZIP = "📦 Скачать ZIP"  # a category's
 # 📋 Список's own buttons, each with what it does (screens.screen_text's `own`); the categories: the two not named
 # by the warmup
-OWN_BUTTONS = {"cat": ("Категории", "карточки аккаунтов (код входа), 📦 ZIP, 🗑 удаление; ⛔ — по проверке SpamBot, "
-                                    "💀 — мёртвые сессии: бан или вылет (нужен новый вход)"),
-               PERSONAL: (PERSONAL_TITLE, "общие для всех проектов, только для скрапа: карточки, удаление"),
+OWN_BUTTONS = {"cat": ("Категории", "карточки аккаунтов (код входа, возраст), 📦 ZIP, 🗑 удаление; ⛔ — по проверке "
+                                    "SpamBot, 💀 — мёртвые сессии: бан или вылет (нужен новый вход), ⏸ — на паузе "
+                                    "рассылки по своим цифрам (▶️ Вернуть — в карточке)"),
+               PERSONAL: (card.PERSONAL_TITLE, "общие для всех проектов, только для скрапа: карточки, удаление"),
                "zip": (WHOLE_BASE, "ZIP всех аккаунтов проекта")}
 # a ZIP's formats, each with what it is for
 FORMATS = {"session": ("📦 .session + .json", "для другого софта: ключ, устройство и приложение, пароль 2FA"),
@@ -78,7 +79,7 @@ async def accounts_screen(message: Message, state: FSMContext, edit: bool, pool:
 @screens.view(ACCOUNT_LIST)
 async def list_screen(message: Message, state: FSMContext, edit: bool, pool: WorkerPool, workspace: Workspace,
                       personal, **_):
-    """What there is only: 📡 and 🩺 with workers, the categories with accounts, the personal ones, the ZIP with
+    """What there is only: 📡, 🩺 and ↪️ with workers, the categories with accounts, the personal ones, the ZIP with
     files."""
     project = workspace.project_id
     found, own = warmup.categories(pool.storage), _personal(personal)
@@ -87,7 +88,7 @@ async def list_screen(message: Message, state: FSMContext, edit: bool, pool: Wor
     rows = [categories[i:i + 2] for i in range(0, len(categories), 2)]
     hints = [OWN_BUTTONS["cat"]] if categories else []
     if own:
-        rows.append([_button(f"{PERSONAL_TITLE} · {len(own)}", "cat", PERSONAL, project)])
+        rows.append([_button(f"{card.PERSONAL_TITLE} · {len(own)}", "cat", PERSONAL, project)])
         hints.append(OWN_BUTTONS[PERSONAL])
     if categories:
         rows.append([_button(WHOLE_BASE, "zip", "all", project)])
@@ -95,9 +96,29 @@ async def list_screen(message: Message, state: FSMContext, edit: bool, pool: Wor
     header = screens.title_line(ACCOUNT_LIST, screens.project_name(project))
     if not rows:
         header += f"\n\nАккаунтов нет — добавьте их: «{html.escape(ACCOUNTS)}» → «{html.escape(ADD)}»."
-    hidden = () if pool.count() else (MenuAction.POLL.value, "status")
+    hidden = () if pool.count() else (MenuAction.POLL.value, "status", MenuAction.MOVE.value)
     await screens.send(message, edit)(screens.screen_text(ACCOUNT_LIST, header, hidden, own=hints), parse_mode="HTML",
                                       reply_markup=screen_kb(ACCOUNT_LIST, project, hidden, own=rows))
+
+
+def _country(account: dict) -> str:
+    """A listed account's number's flag, "🇷🇺 " ("" if not known)."""
+    code = phone_countries.country_of(account.get("phone_number"))
+    return f"{phone_countries.flag(code)} " if code else ""
+
+
+def _proxy(storage, path: str, account: dict) -> str:
+    """A listed live account's proxy's country, as last found: " · 🌐🇷🇺", ⚠️ before it when not its number's;
+    " · без прокси"; "" for a dead one (no session of the project's any more)."""
+    js = storage.jsessions_paths.get(path)
+    if js is None:
+        return ""
+    if js.account.proxy is None:
+        return " · без прокси"
+    exit_ = proxy_geo.cached(storage.home, js.account.proxy)
+    number = phone_countries.country_of(account.get("phone_number"))
+    return f" · 🌐{'⚠️' if number and exit_ and number != exit_ else ''}" \
+           f"{phone_countries.flag(exit_) if exit_ else '❔'}"
 
 
 @router.callback_query(AccountBaseCB.filter(F.action == "cat"))
@@ -123,12 +144,15 @@ async def category_open(callback: CallbackQuery, callback_data: AccountBaseCB, s
     errors = warmup.load_state() if name == warmup.FAILED else {}
     causes = {path: restricted_workers.CAUSES.get(cause, "")  # a dead one's, if the status check found it
               for path, cause in restricted_workers.load_dead().items()} if name == warmup.DEAD else {}
-    lines = []
+    lines, paused = [], paused_workers.paused(pool.storage.home)
     for path in paths[:SHOWN_ACCOUNTS]:
         error = errors.get(warmup.key(pool.storage, path), {}).get("error") or causes.get(path)
         account = projects.read_account(path) or {}
-        age = account_age.label(account.get("registered_at"), account.get("user_id"))
-        lines.append(f"• {html.escape(projects.account_label(path))}" + (f" · 🎂 {age}" if age else "")
+        age = account_age.label(account.get("registered_at"), account.get("user_id"),
+                                month=account.get("registration_month"))
+        lines.append(f"• {_country(account)}{html.escape(projects.account_label(path))}"
+                     + (f" · 🎂 {age}" if age else "") + _proxy(pool.storage, path, account)
+                     + (" · ⏸ пауза рассылки" if os.path.basename(path) in paused else "")
                      + (f" — {html.escape(error)}" if error else ""))
     # the live ones' cards (a dead one's file is no session of the project's any more)
     live = [account for account in scrape_accounts(pool.storage) if account.path in set(paths)]
@@ -143,6 +167,25 @@ async def category_open(callback: CallbackQuery, callback_data: AccountBaseCB, s
              (card.DELETE, AccountBaseCB(action="del", value=name, project=project).pack())],
             *card.back_to_list(project)]
     await card.offer_cards(callback.message, state, live, text, tail, project, edit=True)
+
+
+@router.callback_query(MenuCB.filter(F.action == MenuAction.BATCHES))
+async def batch_numbers(callback: CallbackQuery, workspace: Workspace):
+    """🏷 Партии: every project's workers by their batch (modules/batches.py), as a new message; the screen stays."""
+    await callback.answer()
+    try:
+        rows = await asyncio.to_thread(batches.report)
+    except (OSError, ValueError) as err:
+        await back_answer(callback.message, f"⚠️ Партии не прочитаны: {html.escape(str(err))}", ACCOUNT_LIST,
+                          workspace.project_id, parse_mode="HTML")
+        return
+    intro = (f"{head(title('batches'))} — аккаунты всех проектов по партиям: партия задаётся при "
+             f"«{ADD} → 📎 Из файлов», "
+             "остальные — по дню добавления. «Через N дн. работают» — среди добавленных не позже N дней назад: не "
+             "умерли и не ограничены бессрочно к N-му дню. Лид — ответ на рассылку, кроме отказа.\n\n")
+    body = fit_lines([html.escape(block) + "\n" for block in batches.lines(rows)], MAX_MESSAGE - len(intro) - 100)
+    await back_answer(callback.message, intro + (body or "Аккаунтов пока нет."), ACCOUNT_LIST, workspace.project_id,
+                      parse_mode="HTML")
 
 
 @router.callback_query(MenuCB.filter(F.action == MenuAction.POLL))

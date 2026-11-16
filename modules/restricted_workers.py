@@ -30,7 +30,10 @@ DEAD_PATH = os.path.join("stats", "dead.json")
 # a dead worker's cause: the account deleted or banned by Telegram; or alive but this session logged out
 # (ended from another device, expired, its key dropped): only a new login brings it back
 BANNED, LOGGED_OUT = "banned", "logged_out"
-CAUSES = {BANNED: "бан", LOGGED_OUT: "вылет"}
+CAUSES = {BANNED: "бан", LOGGED_OUT: "вылет"}  # in an account list
+# a ban often drops the key too, which looks the same as a logout (AUTH_KEY_UNREGISTERED): a new login tells them apart
+CAUSE_TEXTS = {BANNED: "аккаунт забанен",  # in a report
+               LOGGED_OUT: "вылет: сессия завершена — войдите заново; не выйдет — аккаунт забанен"}
 
 
 def load() -> list:

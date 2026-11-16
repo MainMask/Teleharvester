@@ -3,7 +3,7 @@ from aiogram.filters import StateFilter
 from aiogram.types import CallbackQuery, Message
 
 from bot.keyboards.menu import main_menu
-from bot.routers._common import STALE_BUTTON
+from bot.routers._common import stale_tap
 
 router = Router()
 
@@ -13,7 +13,7 @@ router = Router()
 
 @router.callback_query()
 async def stale_button(callback: CallbackQuery):
-    await callback.answer(STALE_BUTTON, show_alert=True)
+    await stale_tap(callback)
 
 
 @router.message(StateFilter(None))  # not in a step (in one: button_step below)

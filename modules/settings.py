@@ -64,6 +64,8 @@ LIMIT_DEFAULTS = dict(
     invite_per_account_daily=0,
     contacts_per_account_daily=0,
     comments_per_account_daily=0,
+    followup_per_account_daily=10,
+    cross_project_days=30,
 )
 
 MIN_AUTOREPLY_INTERVAL = 60  # seconds: each check connects the worker
@@ -97,6 +99,12 @@ def count_text(count: int) -> str:
     return "без лимита" if count == 0 else str(count)
 
 
+def _fail(text: str):
+    """A config the bot can't run with: said, then the start stops."""
+    console.print(f"[bold red]{text}[/]")
+    raise SystemExit(1)
+
+
 class Settings:
     def __init__(self):
         config = load_toml("config.toml")
@@ -104,22 +112,17 @@ class Settings:
         if not config:
             # Not interactive here: the session scripts run ensure_config() first, so
             # only the bot reaches this, and it gets a clear message instead of a setup wizard.
-            console.print("[bold red]config.toml не найден. Скопируйте config.toml.example в config.toml.[/]")
-            raise SystemExit(1)
+            _fail("config.toml не найден. Скопируйте config.toml.example в config.toml.")
 
         if "sessions" in config:
-            console.print(
-                "[bold red]Ключи API переехали в .env: перенесите \\[sessions] api_id/api_hash в "
-                "TG_API_ID/TG_API_HASH и удалите секцию \\[sessions] из config.toml.[/]"
-            )
-            raise SystemExit(1)
+            _fail("Ключи API переехали в .env: перенесите \\[sessions] api_id/api_hash в "
+                  "TG_API_ID/TG_API_HASH и удалите секцию \\[sessions] из config.toml.")
 
         api_id = os.environ.get("TG_API_ID", "")
         self.api_hash: str = os.environ.get("TG_API_HASH", "")
 
         if not api_id.isdigit() or not self.api_hash:
-            console.print("[bold red]Укажите TG_API_ID и TG_API_HASH в .env (см. .env.example).[/]")
-            raise SystemExit(1)
+            _fail("Укажите TG_API_ID и TG_API_HASH в .env (см. .env.example).")
 
         self.api_id: int = int(api_id)
 
@@ -128,11 +131,8 @@ class Settings:
             self.trigger: str = config["broadcast"]["trigger"]
             self.delay: List[int] = config["broadcast"]["delay"]
         except KeyError as err:
-            console.print(
-                f"[bold red]В config.toml нет {err}. "
-                "Возьмите недостающее из config.toml.example.[/]"
-            )
-            raise SystemExit(1)
+            _fail(f"В config.toml нет {err}. "
+                  "Возьмите недостающее из config.toml.example.")
 
         limits = {**LIMIT_DEFAULTS, **config.get("limits", {})}
         self.per_account_daily: int = limits["per_account_daily"]
@@ -144,6 +144,10 @@ class Settings:
         self.invite_per_account_daily: int = limits["invite_per_account_daily"]
         self.contacts_per_account_daily: int = limits["contacts_per_account_daily"]
         self.comments_per_account_daily: int = limits["comments_per_account_daily"]
+        # 🔁 Дожим's own cap within per_account_daily: the rest of a worker's day is the new people's
+        self.followup_per_account_daily: int = limits["followup_per_account_daily"]
+        # days a person another project's mailing or follow-up wrote to is left out of this one's (0: off)
+        self.cross_project_days: int = limits["cross_project_days"]
 
         # bot only: one reply to people who answer a PM mailing (bot/services/autoreply.py); enabled and text: the
         # default of a project that has set none of its own; off when disabled or the text is empty
@@ -159,33 +163,30 @@ class Settings:
         for name, pause in (("[broadcast] delay", self.delay), ("[limits] account_pause", self.account_pause),
                             ("[limits] profile_pause", self.profile_pause)):
             if not _is_pause(pause):
-                console.print(f"[bold red]config.toml {name}: нужно [сек] или [мин, макс] "
-                              f"(целые секунды, не меньше 0), а не {pause!r}.[/]")
-                raise SystemExit(1)
+                _fail(f"config.toml {name}: нужно [сек] или [мин, макс] "
+                      f"(целые секунды, не меньше 0), а не {pause!r}.")
         for name, cap in (("[broadcast] messages_count", self.messages_count),
                           ("[limits] per_account_daily", self.per_account_daily),
                           ("[limits] invite_per_account_daily", self.invite_per_account_daily),
                           ("[limits] contacts_per_account_daily", self.contacts_per_account_daily),
-                          ("[limits] comments_per_account_daily", self.comments_per_account_daily)):
+                          ("[limits] comments_per_account_daily", self.comments_per_account_daily),
+                          ("[limits] followup_per_account_daily", self.followup_per_account_daily),
+                          ("[limits] cross_project_days", self.cross_project_days)):
             if not _is_int(cap) or cap < 0:
-                console.print(f"[bold red]config.toml {name}: нужно целое число, 0 — без лимита, "
-                              f"а не {cap!r}.[/]")
-                raise SystemExit(1)
+                _fail(f"config.toml {name}: нужно целое число, 0 — без лимита, "
+                      f"а не {cap!r}.")
         if not isinstance(self.trigger, str):
-            console.print("[bold red]config.toml [broadcast] trigger должен быть строкой в кавычках.[/]")
-            raise SystemExit(1)
+            _fail("config.toml [broadcast] trigger должен быть строкой в кавычках.")
         # a quoted enabled = "false" is a non-empty string, i.e. true: the auto-reply would run
         if not isinstance(self.autoreply_enabled, bool) or not isinstance(self.autoreply_text, str):
-            console.print("[bold red]config.toml [autoreply] enabled должен быть true/false (без кавычек), "
-                          "а text — строкой в кавычках.[/]")
-            raise SystemExit(1)
+            _fail("config.toml [autoreply] enabled должен быть true/false (без кавычек), "
+                  "а text — строкой в кавычках.")
         if not _is_pause(self.autoreply_interval) or min(self.autoreply_interval) < MIN_AUTOREPLY_INTERVAL:
-            console.print(f"[bold red]config.toml [autoreply] interval: нужно [сек] или [мин, макс], не меньше "
-                          f"{MIN_AUTOREPLY_INTERVAL} секунд, а не {self.autoreply_interval!r}.[/]")
-            raise SystemExit(1)
+            _fail(f"config.toml [autoreply] interval: нужно [сек] или [мин, макс], не меньше "
+                  f"{MIN_AUTOREPLY_INTERVAL} секунд, а не {self.autoreply_interval!r}.")
 
     @staticmethod
-    def _write_setting(path: str, section: str, key: str, value):
+    def _write_setting(section: str, key: str, value, path: str = "config.toml"):
         """Set section.key to value in config.toml, keeping every other setting (save()
         would reset [limits] to its defaults) and the file's comments.
 
@@ -207,30 +208,31 @@ class Settings:
         shutil.copy2(path, path + ".bak")  # the previous file, to undo the write (copy2 keeps the mode too)
         atomic_file.write(path, updated)  # whole or not at all: the file also holds the bot's admin whitelist
 
-    def set_delay(self, delay: List[int], path: str = "config.toml"):
+    def set_delay(self, delay: List[int]):
         """Change the delay between actions in config.toml and in this live object."""
-        self._write_setting(path, "broadcast", "delay", delay)
+        self._write_setting("broadcast", "delay", delay)
         self.delay = delay
 
-    def set_trigger(self, trigger: str, path: str = "config.toml"):
+    def set_trigger(self, trigger: str):
         """Change the chat campaign's trigger text, in config.toml and live."""
-        self._write_setting(path, "broadcast", "trigger", trigger)
+        self._write_setting("broadcast", "trigger", trigger)
         self.trigger = trigger
 
-    def set_messages_count(self, count: int, path: str = "config.toml"):
+    def set_messages_count(self, count: int):
         """Change how many messages each worker sends per chat/post (0 = unlimited), in config.toml and live."""
-        self._write_setting(path, "broadcast", "messages_count", count)
+        self._write_setting("broadcast", "messages_count", count)
         self.messages_count = count
 
-    def set_daily_cap(self, key: str, count: int, path: str = "config.toml"):
+    def set_daily_cap(self, key: str, count: int):
         """Change a per-account daily cap ([limits] per_account_daily, invite_per_account_daily,
-        contacts_per_account_daily or comments_per_account_daily; 0 = unlimited), in config.toml and live."""
-        self._write_setting(path, "limits", key, count)
+        contacts_per_account_daily, comments_per_account_daily or followup_per_account_daily; 0 = unlimited) or
+        cross_project_days (0 = off), in config.toml and live."""
+        self._write_setting("limits", key, count)
         setattr(self, key, count)
 
-    def set_profile_pause(self, pause: List[int], path: str = "config.toml"):
+    def set_profile_pause(self, pause: List[int]):
         """Change the pause between accounts for profile changes, in config.toml and live."""
-        self._write_setting(path, "limits", "profile_pause", pause)
+        self._write_setting("limits", "profile_pause", pause)
         self.profile_pause = pause
 
     @staticmethod

@@ -8,18 +8,23 @@ the same item on the next account.
 import asyncio
 import contextlib
 import types
+from types import SimpleNamespace as ns
 from unittest.mock import patch
 
+import pytest
 from telethon.errors import (
     FloodWaitError,
     PeerFloodError,
     SlowModeWaitError,
+    UserBannedInChannelError,
     UserDeactivatedBanError,
     UserRestrictedError,
 )
 
-from functions.base.base import AccountLimited
+from functions.base.base import AccountLimited, pick_seconds
 from functions.base.telethon import TelethonFunction
+
+from fakes import Session, Storage, collect
 
 
 def _fn(sessions, delay=(0,)):
@@ -53,49 +58,29 @@ class TestSafeCall:
         assert result == "ok"
         assert len(calls) == 2
 
-    def test_long_wait_raises_account_limited(self):
+    @pytest.mark.parametrize("wait", [
+        pytest.param(10_000, id="long_wait"),  # > rate_wait_limit
+        pytest.param(1, id="max_retries"),  # short, but never-ending
+    ])
+    def test_a_flood_wait_ends_in_account_limited(self, wait):
         async def make():
-            raise FloodWaitError(request=None, capture=10_000)  # > rate_wait_limit
+            raise FloodWaitError(request=None, capture=wait)
 
         fn = _fn(["a"])
-        with patch("functions.base.base.asyncio.sleep", new=_noop_sleep()):
-            try:
-                asyncio.run(fn.safe_call(make))
-                assert False, "expected AccountLimited"
-            except AccountLimited:
-                pass
+        with patch("functions.base.base.asyncio.sleep", new=_noop_sleep()), pytest.raises(AccountLimited):
+            asyncio.run(fn.safe_call(make))
 
-    def test_gives_up_after_max_retries(self):
-        async def make():
-            raise FloodWaitError(request=None, capture=1)  # short, but never-ending
-
-        fn = _fn(["a"])
-        with patch("functions.base.base.asyncio.sleep", new=_noop_sleep()):
-            try:
-                asyncio.run(fn.safe_call(make))
-                assert False, "expected AccountLimited after max_rate_retries"
-            except AccountLimited:
-                pass
-
-    def test_peer_flood_raises_account_limited(self):
-        self._assert_limited(PeerFloodError(request=None))
-
-    def test_deactivation_raises_account_limited(self):
-        self._assert_limited(UserDeactivatedBanError(request=None))
-
-    def test_restriction_raises_account_limited(self):
-        self._assert_limited(UserRestrictedError(request=None))
-
-    def _assert_limited(self, error):
+    @pytest.mark.parametrize("error", [
+        PeerFloodError(request=None), UserDeactivatedBanError(request=None), UserRestrictedError(request=None),
+        SlowModeWaitError(request=None, capture=10_000),  # a slow mode too long to wait out
+        UserBannedInChannelError(request=None),  # the account's ban there, not the chat's: no leave
+    ], ids=lambda error: type(error).__name__)
+    def test_an_account_s_limit_raises_account_limited(self, error):
         async def make():
             raise error
 
-        fn = _fn(["a"])
-        try:
-            asyncio.run(fn.safe_call(make))
-            assert False, "expected AccountLimited"
-        except AccountLimited:
-            pass
+        with pytest.raises(AccountLimited):
+            asyncio.run(_fn(["a"]).safe_call(make))
 
     def test_short_slow_mode_is_waited_out(self):
         calls = []
@@ -111,9 +96,6 @@ class TestSafeCall:
             assert asyncio.run(fn.safe_call(make)) == "ok"
 
         assert len(calls) == 2
-
-    def test_long_slow_mode_raises_account_limited(self):
-        self._assert_limited(SlowModeWaitError(request=None, capture=10_000))
 
     def test_import_phone_contact_waits_out_flood(self):
         calls = []
@@ -174,38 +156,19 @@ class TestRunWithRotation:
 
         assert processed == [1, 2]  # finishes on "a", never touches "b"/"c"
 
-    def test_stops_when_accounts_exhausted(self):
-        # every account limits immediately -> item never completes, loop ends cleanly
+    @pytest.mark.parametrize("accounts, limited_on, processed", [
+        (["a", "b"], {1, 2, 3}, 0),  # every account limits at once: nothing through, the caller reports the rest
+        (["a", "b"], {2}, 1),        # "a" sends item 1, then both limit on item 2
+        (["a"], set(), 3),
+    ], ids=["exhausted", "partly", "all"])
+    def test_returns_how_many_items_went_through(self, accounts, limited_on, processed):
         async def action(session, item):
-            raise AccountLimited("cap")
-
-        fn = _fn(["a", "b"])
-        with patch("functions.base.base.asyncio.sleep", new=_noop_sleep()):
-            processed = asyncio.run(fn.run_with_rotation([1, 2, 3], action))
-
-        assert processed == 0  # nothing got through; caller can report the untouched remainder
-
-    def test_returns_processed_count_on_partial_exhaustion(self):
-        # "a" sends item 1, then both accounts limit on item 2 -> 1 of 3 processed
-        async def action(session, item):
-            if item == 2:
+            if item in limited_on:
                 raise AccountLimited("cap")
 
-        fn = _fn(["a", "b"])
+        fn = _fn(accounts)
         with patch("functions.base.base.asyncio.sleep", new=_noop_sleep()):
-            processed = asyncio.run(fn.run_with_rotation([1, 2, 3], action))
-
-        assert processed == 1
-
-    def test_returns_full_count_when_all_processed(self):
-        async def action(session, item):
-            pass
-
-        fn = _fn(["a"])
-        with patch("functions.base.base.asyncio.sleep", new=_noop_sleep()):
-            processed = asyncio.run(fn.run_with_rotation([1, 2, 3], action))
-
-        assert processed == 3
+            assert asyncio.run(fn.run_with_rotation([1, 2, 3], action)) == processed
 
     def test_delay_runs_between_items_but_not_after_the_last(self):
         sleeps = []
@@ -228,3 +191,50 @@ def _noop_sleep():
         return None
 
     return sleep
+
+
+class TestLiveDelay:
+    def test_broadcast_reads_the_delay_at_each_pause(self, monkeypatch):
+        from functions import base
+        from functions.broadcast import Broadcast
+
+        slept = []
+
+        async def sleep(seconds):
+            slept.append(seconds)
+
+        monkeypatch.setattr(base.base.asyncio, "sleep", sleep)
+        settings = ns(delay=[7], messages_count=0)
+        fn = Broadcast(Storage(), settings)
+        fn.configure(0)
+        asyncio.run(fn.delay())
+        settings.delay = [3]  # what Settings.set_delay does: a new list
+        asyncio.run(fn.delay())
+        assert slept == [7, 3]
+
+    def test_sequential_pause_read_before_each_account(self, monkeypatch):
+        from functions import base
+        from functions.reactions import ReactionsFunc
+
+        slept = []
+        settings = ns(delay=[7])
+
+        async def sleep(seconds):
+            slept.append(seconds)
+            settings.delay = [3]  # changed in ⚙️ during the first pause
+
+        monkeypatch.setattr(base.base.asyncio, "sleep", sleep)
+        fn = ReactionsFunc(Storage(), settings)
+        fn.sessions = [Session("A"), Session("B"), Session("C")]
+        msgs, report = collect()
+        asyncio.run(fn.run("t.me/chan/5", "🔥", report))
+        assert slept == [7, 3]
+
+
+class TestPickSeconds:
+    def test_single(self):
+        assert pick_seconds([7]) == 7
+
+    def test_range_and_reversed_range(self):
+        for pause in ([3, 5], [5, 3]):
+            assert pick_seconds(pause) in (3, 4, 5)

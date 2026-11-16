@@ -1,4 +1,4 @@
-"""Workers moved by ticks: 📦 free accounts into the project (➕ Добавить), ↪️ the project's out of it."""
+"""Workers moved by ticks: 🆓 free accounts into the project (➕ Добавить), ↪️ the project's out of it."""
 import html
 
 from aiogram import F, Router
@@ -15,7 +15,7 @@ from bot.services.delegation import WorkerPool
 from bot.services.workspaces import Workspace, Workspaces, move_out, take_free
 from bot.states import MoveWorkers
 from modules import projects
-from modules.registry import ACCOUNTS, ADD, title
+from modules.registry import ACCOUNT_LIST, ADD, title
 from modules.scraper_creds import scrape_accounts
 
 router = Router()
@@ -81,7 +81,7 @@ def _moved_text(done: str, moved: list[str], failed: list[tuple[str, str]], tota
 
 @router.callback_query(MenuCB.filter(F.action == MenuAction.FREE))
 async def free_start(callback: CallbackQuery, state: FSMContext):
-    """📦 Из свободных (➕ Добавить): the accounts in no project, read offline, to tick."""
+    """🆓 Из свободных (➕ Добавить): the accounts in no project, read offline, to tick."""
     free = [path for path in projects.account_files(projects.FREE_DIR) if path.endswith(".jsession")]
     if not free:  # a pop-up over ➕ Добавить's menu
         await callback.answer(f"Свободных аккаунтов нет — все уже в проектах (свободные — файлы .jsession "
@@ -124,7 +124,7 @@ def _targets_kb(others: list, page: int):
     """Where the ticked workers go: the other projects, a page of them (keyboards.paged_kb: Telegram takes at most
     100 buttons under a message), then the free ones."""
     markup = paged_kb("mv_to", [(f"📁 {project.name}", str(project.id)) for project in others], page)
-    markup.inline_keyboard.append(choice_kb("mv_to", [("📦 В свободные", "free")]).inline_keyboard[0])
+    markup.inline_keyboard.append(choice_kb("mv_to", [("🆓 В свободные", "free")]).inline_keyboard[0])
     return cancel_kb(MoveWorkers.target, markup)
 
 
@@ -142,7 +142,7 @@ async def move_pick(callback: CallbackQuery, callback_data: ChoiceCB, state: FSM
         others = _others(workspace)
     except ValueError as err:
         await state.clear()
-        await back_answer(callback.message, f"⚠️ {err}", ACCOUNTS, workspace.project_id)
+        await back_answer(callback.message, f"⚠️ {err}", ACCOUNT_LIST, workspace.project_id)
         return
     await state.set_state(MoveWorkers.target)
     await state.update_data(move_chosen=paths)
@@ -167,11 +167,11 @@ async def move_to(callback: CallbackQuery, callback_data: ChoiceCB, state: FSMCo
             p for p in projects.load() if str(p.id) == callback_data.value)
     except (ValueError, StopIteration):  # an unreadable file, or the project deleted meanwhile
         await callback.message.edit_text("Этого проекта уже нет — начните заново.",
-                                         reply_markup=back_kb(ACCOUNTS, workspace.project_id, fresh=False))
+                                         reply_markup=back_kb(ACCOUNT_LIST, workspace.project_id, fresh=False))
         return
     target = None if project is None else workspaces.get(project.id)  # else it reads its folder when opened
     moved, failed = await move_out(pool, paths, project, target)
     where = "в свободные" if project is None else f"в проект «{project.name}»"
     await callback.message.edit_text(_moved_text(f"✅ Перенесено {html.escape(where)}", moved, failed, len(paths)),
                                      parse_mode="HTML",
-                                     reply_markup=back_kb(ACCOUNTS, workspace.project_id, fresh=False))
+                                     reply_markup=back_kb(ACCOUNT_LIST, workspace.project_id, fresh=False))

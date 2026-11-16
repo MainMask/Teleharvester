@@ -4,6 +4,7 @@ import glob
 import os
 import tempfile
 from types import SimpleNamespace
+from types import SimpleNamespace as ns
 
 import pytest
 
@@ -129,3 +130,55 @@ class TestBuildContent:
 
 async def _noop():
     return None
+
+
+class TestVideoSticker:
+    def test_saved_as_webm(self):
+        from bot.services.capture import _source_and_flags
+
+        sticker = ns(is_video=True, is_animated=False)
+        msg = ns(photo=None, video=None, animation=None, voice=None, video_note=None,
+                 audio=None, sticker=sticker, document=None)
+        assert _source_and_flags(msg)[1] == "sticker.webm"
+
+
+class TestGifSentAsAnimation:
+    def test_capture_marks_animation(self):
+        from bot.services.capture import _source_and_flags
+
+        msg = ns(photo=None, video=None, animation=ns(file_name=None), voice=None,
+                 video_note=None, audio=None, sticker=None, document=None)
+        found = _source_and_flags(msg)
+        assert found[1] == "animation.mp4" and found[-1] is True
+
+    def test_send_passes_animated_attribute(self):
+        from telethon import types as tl
+
+        from modules.rich_message import MediaItem, RichContent, _send_once
+
+        calls = []
+
+        class _S:
+            async def send_file(self, peer, path, **kw):
+                calls.append(kw)
+
+        async def safe_call(make):
+            return await make()
+
+        content = RichContent(text="", media=[MediaItem(path="a.mp4", animated=True)])
+        asyncio.run(_send_once(_S(), "peer", content, [], safe_call))
+        assert isinstance(calls[0]["attributes"][0], tl.DocumentAttributeAnimated)
+
+
+class TestCaptureTimeout:
+    def test_download_gets_long_timeout(self, tmp_path):
+        from bot.services.capture import _download
+
+        seen = {}
+
+        class _Bot:
+            async def download(self, source, destination=None, timeout=30):
+                seen["timeout"] = timeout
+
+        asyncio.run(_download(_Bot(), str(tmp_path), 0, ("src", "a.mp4", False, False, False, False)))
+        assert seen["timeout"] >= 300

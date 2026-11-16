@@ -3,6 +3,7 @@ every function and hub-screen button is described where it is shown, and message
 menu through menu_path, never a path typed by hand."""
 
 import ast
+import asyncio
 import glob
 import html
 import types
@@ -12,11 +13,23 @@ from bot.callbacks import MenuAction
 from bot.keyboards.common import yes_no_kb
 from bot.keyboards.menu import main_menu, screen_kb
 from bot.routers import chat_broadcasts
+from bot.services.screens import screen_text
 from modules.analysis_tools import TOOLS as ANALYSIS
 from modules.registry import (
-    ACCOUNTS, ADD, BOT_FUNCTIONS, BOT_FUNCTIONS_BY_KEY, MAIN_MENU, SCREENS, children, menu_path, trail, AUTOREPLY,
+    ACCOUNTS,
+    ADD,
+    AUTOREPLY,
+    BOT_FUNCTIONS,
+    BOT_FUNCTIONS_BY_KEY,
+    MAIN_MENU,
+    RISKY,
+    SAFE,
+    SCREENS,
+    by_category,
+    children,
+    menu_path,
+    trail,
 )
-from bot.services.screens import screen_text
 
 
 def _starts_with_emoji(text: str) -> bool:
@@ -88,11 +101,11 @@ def test_menu_path_finds_functions_and_screen_buttons():
     assert menu_path("status") == "📁 Проекты → проект → 🤖 Аккаунты → 📋 Список → 🩺 SpamBot"
     assert menu_path("2fa") == "📁 Проекты → проект → 🤖 Аккаунты → 🔐 Безопасность → 🔒 Пароль 2FA"
     assert menu_path("invite") == "📁 Проекты → проект → 💬 Активность → 🤝 Инвайтинг"
-    assert trail(AUTOREPLY) == ["📁 Проекты", "📁 Проект", "🎯 База и рассылка", "📬 Автоответ"]  # each project's
-    assert menu_path("members") == "📁 Проекты → проект → 📥 Сбор → 👥 Участники групп"
-    assert menu_path("pmmailing") == "📁 Проекты → проект → 🎯 База и рассылка → 📨 Рассылка"
+    assert trail(AUTOREPLY) == ["📁 Проекты", "📁 Проект", "📮 Входящие", "📬 Автоответ"]  # each project's
+    assert menu_path("members") == "📁 Проекты → проект → 📥 Сбор → 👥 Участники"
+    assert menu_path("pmmailing") == "📁 Проекты → проект → 📣 Рассылки → 📨 Рассылка"
     # 🧹: the base's, on the card, and the dialogs', on a worker's screen — two keys, two places
-    assert menu_path("clearbase") == "📁 Проекты → проект → 🎯 База и рассылка → 🧹 Очистить базу"
+    assert menu_path("clearbase") == "📁 Проекты → проект → 🎯 База → 🧹 Очистить базу"
     assert menu_path("clear") == "📁 Проекты → проект → 🤖 Аккаунты → 🔐 Безопасность → 🧹 Очистить диалоги"
     assert menu_path("channels") == "📁 Проекты → проект → 📥 Сбор → 📢 Каналы"
     assert "projects" not in BOT_FUNCTIONS_BY_KEY  # 📁 Проекты: a main-menu button
@@ -176,6 +189,7 @@ def _title_expr(node, module) -> bool:
     """The expression is a function's, a button's or a screen's title: title(…), x.title, FLOW_TITLES[…], a name
     holding one."""
     import importlib
+
     from modules.registry import ADD_CHANNELS
 
     if isinstance(node, ast.Call):
@@ -252,16 +266,16 @@ class _Clean:
 
 
 def test_every_screen_of_the_main_menu_starts_with_an_emoji(monkeypatch, tmp_path):
-    import asyncio
 
     from bot.routers import menu, scraping
-    from modules.registry import ACTIVITY, PROJECTS, SETTINGS
     from modules import projects
+    from modules.registry import ACTIVITY, PROJECTS, SETTINGS
 
     deps = dict(pool=types.SimpleNamespace(count=lambda: 1, storage=types.SimpleNamespace(directory=str(tmp_path))),
                 personal=None, settings=types.SimpleNamespace(
         delay=[2, 5], profile_pause=[60, 180], trigger="go", messages_count=0, per_account_daily=40,
         invite_per_account_daily=0, contacts_per_account_daily=0, comments_per_account_daily=0,
+        followup_per_account_daily=10, cross_project_days=30,
                   autoreply_enabled=False, autoreply_text=""),
         workspace=types.SimpleNamespace(project_id=0))  # a project opened: its screens
 
@@ -293,3 +307,25 @@ def test_a_long_choice_is_paged_under_telegram_s_100_buttons():
     last = paged_kb("x", options, 6).inline_keyboard
     assert [b.text for row in last[:-1] for b in row] == [f"🤖 w{i}" for i in range(120, 130)]
     assert len(paged_kb("x", options[:PAGE_SIZE], 0).inline_keyboard) == PAGE_SIZE  # one page: no ⬅️ · ➡️
+
+
+class TestRegistry:
+    def test_keys_unique(self):
+        assert len(BOT_FUNCTIONS_BY_KEY) == len(BOT_FUNCTIONS)
+
+    def test_categories_cover_all(self):
+        from modules.registry import SCREENS
+
+        total = sum(len(by_category(c)) for c in SCREENS)
+        assert total == len(BOT_FUNCTIONS)
+
+    def test_every_category_is_reachable_from_the_menu(self):
+        # a category that is no screen, or a screen whose parents don't lead to the main menu,
+        # would have no button leading to it
+        from modules.registry import MAIN_MENU, SCREENS, trail
+
+        assert {f.category for f in BOT_FUNCTIONS} <= set(SCREENS)
+        assert all(trail(title)[0] in MAIN_MENU for title in SCREENS)
+
+    def test_risk_values_valid(self):
+        assert all(f.risk in (SAFE, RISKY) for f in BOT_FUNCTIONS)

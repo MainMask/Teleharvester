@@ -10,20 +10,37 @@ import asyncio
 import string
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pandas as pd
 from telethon.errors import ChatAdminRequiredError, FloodWaitError
-from telethon.tl.types import InputPeerUser
+from telethon.tl.types import (InputPeerUser, UserStatusLastMonth, UserStatusLastWeek, UserStatusOffline,
+                               UserStatusOnline, UserStatusRecently)
 
 from scraper.config import Credentials
 from scraper.datafiles import save_table
-from scraper.scrape import (
-    StopSignal, _channel_ref, _entity_name, _user_access_hash, _warm_channel, chat_problem, connect, watch_stop,
-)
+from scraper.channels import _channel_ref, chat_problem, _entity_name, _warm_channel
+from scraper.scrape import connect, StopSignal, _user_access_hash, watch_stop
 
 # name searches that reach the members a plain listing leaves out
 SEARCH_CHARS = string.ascii_lowercase + "абвгдеёжзийклмнопрстуфхцчшщэюя" + string.digits
+
+
+TIME_FORMAT = "%Y-%m-%d %H:%M:%S"  # in UTC, as the participants' Last Active (scraper/analysis.py)
+
+
+def last_active(user, now: datetime | None = None) -> str | None:
+    """When the member was last online, as far as their privacy lets it be seen: exact (online now, or the time they
+    were), else roughly (recently: now; within a week, a month: that long ago); None if hidden for longer. In UTC, as
+    the scrape writes its dates: «📚 Вся база» sorts both kinds of base by them together."""
+    now = now or datetime.now(timezone.utc)
+    status = getattr(user, "status", None)
+    if isinstance(status, UserStatusOffline):
+        return status.was_online.astimezone(timezone.utc).strftime(TIME_FORMAT)
+    days = {UserStatusOnline: 0, UserStatusRecently: 0, UserStatusLastWeek: 7, UserStatusLastMonth: 30}
+    seen = days.get(type(status))
+    return None if seen is None else (now - timedelta(days=seen)).strftime(TIME_FORMAT)
 
 
 @dataclass
@@ -55,7 +72,7 @@ async def _collect(client, entity, group: str, members: dict, params: MembersPar
             return
         members.setdefault(user.id, {"ID": user.id, "Username": user.username or "",
                                      "Access Hash": access_hash, "Name": _entity_name(user),
-                                     "Group": group})
+                                     "Group": group, "Last Active": last_active(user)})
 
     listing = client.iter_participants(entity)
     async for user in listing:
@@ -166,6 +183,8 @@ def run(creds: Credentials, params: MembersParams) -> tuple[Path | None, list[tu
     df, replaced = _with_previous(df, previous, params.out_dir / f"{params.name}_previous")
     if replaced:  # the operator is told where the people collected before are
         problems.append((previous.name, replaced))
+    if "Last Active" in df.columns:  # the most recently online first: the mailing writes to them before the rest
+        df = df.sort_values("Last Active", ascending=False, na_position="last", ignore_index=True)
     path = save_table(df, target, "parquet")
     print(f"Members: {path}  ({len(df)} people)")
     return path, problems

@@ -14,7 +14,7 @@ from telethon.sessions import StringSession
 from telethon.sync import TelegramClient
 
 from modules.types.json_session import JsonSession
-from modules.types.proxy import ACCOUNTS_PER_PROXY, Proxy
+from modules.types.proxy import ACCOUNTS_PER_PROXY, Proxy, choose_pool_proxy
 
 log = logging.getLogger(__name__)
 
@@ -73,7 +73,6 @@ class SessionsStorage:
         self.directory = directory
         self.home = home
         self.full_sessions: Dict[str, Union[TelegramClient, JsonSession]] = {}
-        self.json_sessions: List[JsonSession] = []
         self.jsessions_paths: Dict[str, JsonSession] = {}
         self.usernames: Dict[str, str] = {}  # path -> username: the pool's order
 
@@ -126,13 +125,7 @@ class SessionsStorage:
 
                     continue
 
-                client = self.build_jsession_client(session)
-
-                self.full_sessions[session_path] = client
-                self.json_sessions.append(session)
-                self.jsessions_paths[session_path] = session
-                if session.account.account.username:
-                    self.usernames[session_path] = session.account.account.username
+                self._register(session_path, session)
 
     @staticmethod
     def build_jsession_client(session: JsonSession) -> TelegramClient:
@@ -160,12 +153,14 @@ class SessionsStorage:
         if self.is_phone_exists(session.account.account.phone_number):
             return None
 
+        self._register(path, session)
+        return session
+
+    def _register(self, path: str, session: JsonSession):
         self.full_sessions[path] = self.build_jsession_client(session)
-        self.json_sessions.append(session)
         self.jsessions_paths[path] = session
         if session.account.account.username:
             self.usernames[path] = session.account.account.username
-        return session
 
     def apply_proxies(self, proxies: List[Proxy], spare: List[Proxy] = (), restricted=()) -> dict:
         """Distribute `proxies` across the `.jsession` accounts (one proxy per
@@ -217,8 +212,6 @@ class SessionsStorage:
         ACCOUNTS_PER_PROXY per proxy, or `stuck` while it is full. A `busy` path (its client in use) stays
         as it is and is told among "busy" if it would move.
         Returns {"out": [paths], "back": [paths], "stuck": [paths], "busy": [paths]}."""
-        from modules import tdata_import  # it imports modules.projects, which imports this module
-
         moves = {"out": [], "back": [], "stuck": [], "busy": []}
         if not spare:  # not separated: the restricted come back into the pool too
             restricted = set()
@@ -249,7 +242,7 @@ class SessionsStorage:
                     move(path, proxy, "out")
         for path in leaving:
             try:
-                proxy = tdata_import.choose_pool_proxy(
+                proxy = choose_pool_proxy(
                     [proxy for p, proxy in proxies.items() if not off_pool(p)], main)
             except ValueError:  # every pool proxy full
                 proxy = None
@@ -263,9 +256,7 @@ class SessionsStorage:
         """Drop a session from every index, so no stale reference survives a removal."""
         self.full_sessions.pop(path, None)
         self.usernames.pop(path, None)
-        json_session = self.jsessions_paths.pop(path, None)
-        if json_session is not None and json_session in self.json_sessions:
-            self.json_sessions.remove(json_session)
+        self.jsessions_paths.pop(path, None)
 
     def move_to_inactive(self, path: str) -> str:
         """Drop a dead (banned / logged out) session from the pool and move its file
@@ -289,7 +280,7 @@ class SessionsStorage:
                 return path
 
     def is_phone_exists(self, phone: str) -> bool | JsonSession:
-        for session in self.json_sessions:
+        for session in self.jsessions_paths.values():
             if session.account.account.phone_number == phone:
                 return session
 
@@ -331,6 +322,15 @@ class SessionsStorage:
         json_session = self.jsessions_paths.get(path)
         if json_session is not None:
             json_session.account.password = password
+            json_session.account.save(path)
+
+    def remember_registration_month(self, session: TelegramClient, month: str):
+        """Note a worker's registration month as Telegram told it (modules/account_age.ask_month); a .jsession keeps
+        it."""
+        path = self.get_session_path(session)
+        json_session = self.jsessions_paths.get(path)
+        if json_session is not None:
+            json_session.account.registration_month = month
             json_session.account.save(path)
 
     async def fetch_me(self, client: TelegramClient, timeout: float = 20):

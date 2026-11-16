@@ -2,6 +2,9 @@
 
 import asyncio
 import types
+from types import SimpleNamespace as ns
+
+import pytest
 
 from bot import app
 
@@ -61,7 +64,7 @@ def test_the_marker_is_dropped_after_every_other_shutdown_step():
 
     shutdown = [line.split("#")[0].strip() for line in inspect.getsource(app.run_bot).splitlines()
                 if line.strip().startswith("dp.shutdown.register(")]
-    assert shutdown[-1] == "dp.shutdown.register(mark_stopped)" and len(shutdown) == 7
+    assert shutdown[-1] == "dp.shutdown.register(mark_stopped)" and len(shutdown) == 14
     # a watch stopped by the shutdown is kept for the next start; the workers' jobs before the scrapes' long wait
     assert shutdown.index("dp.shutdown.register(chat_broadcasts.stop_watches)") \
         < shutdown.index("dp.shutdown.register(stop_jobs)") \
@@ -110,3 +113,51 @@ def test_shutdown_does_not_wait_past_its_grace_for_a_job_that_hangs(monkeypatch)
         await app.stop_jobs(_workspaces(hanging))
         return loop.time() - start
     assert asyncio.run(timed()) < 1 and hanging.active
+
+
+def test_the_start_notice_brings_the_main_menu_back(tmp_path, monkeypatch):
+    from bot import app
+    from bot.keyboards.menu import main_menu
+
+    monkeypatch.chdir(tmp_path)
+    sent = []
+
+    async def send_message(chat_id, text, **kwargs):
+        sent.append((text, kwargs))
+
+    asyncio.run(app.announce_start(ns(send_message=send_message), {1}, ns(all=lambda: [], workers=lambda: 0)))
+    (text, kwargs), = sent
+    assert kwargs["reply_markup"] == main_menu() and kwargs["parse_mode"] == "HTML"  # hidden while it was down
+
+
+class TestWaitForBotApi:
+    @staticmethod
+    def _bot(*outcomes):
+        calls = []
+
+        async def me():
+            calls.append(True)
+            outcome = outcomes[len(calls) - 1]
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        return types.SimpleNamespace(me=me), calls
+
+    def test_network_error_is_retried_until_reachable(self):
+        from aiogram.exceptions import TelegramNetworkError
+
+        from bot.app import wait_for_bot_api
+
+        bot, calls = self._bot(TelegramNetworkError(None, "down"), "me")
+        asyncio.run(wait_for_bot_api(bot, delay=0))
+        assert len(calls) == 2
+
+    def test_bad_token_still_exits(self):
+        from aiogram.exceptions import TelegramUnauthorizedError
+
+        from bot.app import wait_for_bot_api
+
+        bot, _ = self._bot(TelegramUnauthorizedError(None, "Unauthorized"))
+        with pytest.raises(TelegramUnauthorizedError):
+            asyncio.run(wait_for_bot_api(bot, delay=0))

@@ -86,7 +86,7 @@ TOOLS = {
         "Заново соберёт базу людей для рассылки из файла постов (авторы, комментаторы, реакции "
         "из файла реакций рядом). Заменит базу этого скрапа — с тем же Owner ID.",
         "posts",
-        # the scrape's own name: the rebuilt base replaces it for the mailing, as in the menu
+        # the scrape's own name: the rebuilt base replaces it for the mailing
         lambda p, d: (None, analysis.participants(p, scraped_files.output_path(p, "participants"),
                                                   None, "parquet")),
     ),

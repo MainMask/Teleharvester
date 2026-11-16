@@ -79,3 +79,27 @@ def parse_proxies(text: str) -> list["Proxy"]:
         proxies.append(Proxy.from_url(line))
 
     return proxies
+
+
+def choose_pool_proxy(used: list[Proxy | None], available: list[Proxy]) -> Proxy | None:
+    """Pick a proxy for one new account, keeping at most ACCOUNTS_PER_PROXY per proxy.
+
+    Counts how many existing accounts already use each proxy and returns the first
+    `available` proxy with spare capacity. Empty pool -> None; all proxies full ->
+    ValueError.
+    """
+    if not available:
+        return None
+
+    counts: dict = {}
+    for proxy in used:
+        if proxy is not None:
+            counts[proxy.key()] = counts.get(proxy.key(), 0) + 1
+
+    for proxy in available:
+        if counts.get(proxy.key(), 0) < ACCOUNTS_PER_PROXY:
+            return proxy
+
+    raise ValueError(
+        f"все прокси заняты (по {ACCOUNTS_PER_PROXY} аккаунта) — добавьте прокси в пул"
+    )

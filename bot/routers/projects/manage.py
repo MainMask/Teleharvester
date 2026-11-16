@@ -11,15 +11,14 @@ from aiogram.types import CallbackQuery, Message
 
 from bot.callbacks import ChoiceCB
 from bot.keyboards.common import cancel_kb, choice_kb
-from bot.routers import mailing
-from bot.routers._common import (back_answer, busy_step, confirm_expired, read_text_document, require_text,
-                                 typed_channels)
+from bot.routers._common import (MAX_RECIPIENTS_FILE_SIZE, back_answer, busy_step, confirm_expired,
+                                 read_text_document, require_text, typed_channels)
 from bot.routers.projects import views
 from bot.services.jobs import busy
 from bot.services.screens import head
 from bot.services.workspaces import Workspaces
 from bot.states import Projects
-from modules import projects, scraped_files
+from modules import project_card, projects, scraped_files
 from modules.registry import ADD_CHANNELS, BASE, COLLECT, MANAGE, menu_path, title
 
 router = Router()
@@ -32,8 +31,8 @@ CLEAR_LABELS = {"members": "Участники групп", "list": "Списо�
 async def ask_channels(message: Message, state: FSMContext, project: projects.Project):
     await state.set_state(Projects.edit)
     if project.channels:  # by name, as on the card; then the list to copy, and the way to drop it all
-        named = projects.chat_list(project, project.channels, html=True, budget=projects.MAX_CHANNELS_TEXT)
-        current = html.escape(", ".join(project.channels)[:projects.MAX_CHANNELS_TEXT])
+        named = project_card.chat_list(project, project.channels, budget=project_card.MAX_CHANNELS_TEXT)
+        current = html.escape(", ".join(project.channels)[:project_card.MAX_CHANNELS_TEXT])
         text = (f"{head(title('channels'))} — сейчас:\n\n{named}\n\n"
                 f"Списком (нажмите, чтобы скопировать): <code>{current}</code>\n\n"
                 f"Новый список заменит текущий. {views.CHANNELS_ASK}")
@@ -98,10 +97,7 @@ async def offer_clear(message: Message, state: FSMContext, project: projects.Pro
 
 @router.message(Projects.edit)
 async def project_edit(message: Message, state: FSMContext, workspaces: Workspaces):
-    raw = await require_text(message)
-    if raw is None:
-        return
-    channels = await typed_channels(message, raw)
+    channels = await typed_channels(message)
     if channels is not None:
         await save_channels(message, state, workspaces, channels)
 
@@ -127,7 +123,7 @@ async def project_upload(message: Message, state: FSMContext, workspaces: Worksp
         if not (message.document.file_name or "").lower().endswith(".txt"):
             await message.answer("Нужен .txt файл или список текстом. Пришлите ещё раз:")
             return
-        text = await read_text_document(message, mailing.MAX_RECIPIENTS_FILE_SIZE)
+        text = await read_text_document(message, MAX_RECIPIENTS_FILE_SIZE)
         if text is None:
             return
     else:

@@ -4,29 +4,18 @@ import asyncio
 import contextlib
 import datetime
 import json
-import types
+from types import SimpleNamespace as ns
 
 from bot.routers import accounts
 from modules.storages.sessions_storage import SessionsStorage
 from modules.types.proxy import Proxy
 
-
-def ns(**kw):
-    return types.SimpleNamespace(**kw)
+import conftest
+from fakes import Message, State, Storage
 
 
 def _me(premium=False, phone=None, **kw):  # a live profile: Telegram's User always carries these
     return ns(premium=premium, phone=phone, **kw)
-
-
-class _Msg:
-    def __init__(self):
-        self.replies = []
-        # as Telegram's: sent now, never edited (a confirmation's age: _common.confirm_expired)
-        self.date, self.edit_date = datetime.datetime.now(datetime.timezone.utc), None
-
-    async def answer(self, text, **kwargs):
-        self.replies.append(text)
 
 
 class _Client:
@@ -44,7 +33,7 @@ class _Storage:
     def __init__(self, jsessions=None, sessions=()):
         self.jsessions_paths = jsessions or {}
         self.sessions = list(sessions)
-        self.home = None  # no project's: no proxy countries known
+        self.home = conftest.home()  # a project's, empty: no proxy countries known, no worker paused
 
     @contextlib.asynccontextmanager
     async def ainitialize_session(self, client):
@@ -101,11 +90,11 @@ def test_lists_each_account(tmp_path):
     ]
     pool = _Pool(workers, _Storage())
     manager = _Manager(free=True)
-    msg = _Msg()
+    msg = Message()
 
     asyncio.run(accounts.workers.accounts(msg, pool, manager))
 
-    joined = "\n".join(msg.replies)
+    joined = "\n".join(msg.texts)
     assert "воркеров: <b>2</b>" in joined
     assert "<b>1. Meggan Page</b>\n👤 @meg · 🆔 <code>111</code>" in joined
     assert "<b>2. Ivan</b>\n👤 — · 🆔 <code>222</code>" in joined
@@ -118,11 +107,11 @@ def test_premium_workers_are_marked(tmp_path):
         _Client(_me(first_name="Prem", last_name=None, id=1, username="prem", premium=True)),
         _Client(_me(first_name="Plain", last_name=None, id=2, username="plain")),
     ]
-    msg = _Msg()
+    msg = Message()
 
     asyncio.run(accounts.workers.accounts(msg, _Pool(workers, _Storage()), _Manager(free=True)))
 
-    joined = "\n".join(msg.replies)
+    joined = "\n".join(msg.texts)
     assert "👤 @prem · 🆔 <code>1</code> · ⭐ Premium" in joined
     assert "👤 @plain · 🆔 <code>2</code>\n" in joined
 
@@ -134,11 +123,11 @@ def test_sorted_by_username(tmp_path):
     workers = [client("Curator2", 2), _Client(fail=True), client(None, 99), client("Curator10", 10),
                client("Curator1", 1), client("Curator4", 4)]
     pool = _Pool(workers, _Storage())
-    msg = _Msg()
+    msg = Message()
 
     asyncio.run(accounts.workers.accounts(msg, pool, _Manager(free=True)))
 
-    joined = "\n".join(msg.replies)
+    joined = "\n".join(msg.texts)
     order = ["@Curator1 ", "@Curator2 ", "@Curator4 ", "@Curator10 ", "👤 — ", "не удалось опросить"]
     positions = [joined.index(marker) for marker in order]
     assert positions == sorted(positions)
@@ -149,11 +138,11 @@ def test_sorted_by_username(tmp_path):
 def test_busy_shows_only_count(tmp_path):
     pool = _Pool([_Client(_me(first_name="A", last_name=None, id=1, username=None))], _Storage())
     manager = _Manager(free=False)
-    msg = _Msg()
+    msg = Message()
 
     asyncio.run(accounts.workers.accounts(msg, pool, manager))
 
-    joined = "\n".join(msg.replies)
+    joined = "\n".join(msg.texts)
     assert "воркеров: <b>1</b>" in joined
     assert "Занято: идёт" in joined
     assert "🆔" not in joined  # no per-account details while busy
@@ -166,11 +155,11 @@ def test_failed_worker_falls_back_to_stored(tmp_path):
                                        phone_number="79990001122", user_id=333)))
     pool = _Pool([client], _Storage({"sessions/x.jsession": stored}))
     manager = _Manager(free=True)
-    msg = _Msg()
+    msg = Message()
 
     asyncio.run(accounts.workers.accounts(msg, pool, manager))
 
-    joined = "\n".join(msg.replies)
+    joined = "\n".join(msg.texts)
     assert "Stored Name" in joined
     assert "+79990001122" in joined
     assert "не удалось опросить" in joined
@@ -195,11 +184,11 @@ def test_scraping_worker_is_not_polled(tmp_path):
                                        phone_number="79990002233", user_id=2)))
     pool = _Pool([free, busy], _Storage({"sessions/busy.jsession": stored}))
     pool.scraping = ns(path="sessions/busy.jsession")
-    msg = _Msg()
+    msg = Message()
 
     asyncio.run(accounts.workers.accounts(msg, pool, _Manager(free=True)))
 
-    joined = "\n".join(msg.replies)
+    joined = "\n".join(msg.texts)
     assert polled == ["sessions/free.jsession"]
     assert "занят скрапом" in joined and "+79990002233" in joined
     assert "не удалось опросить" not in joined
@@ -208,21 +197,21 @@ def test_scraping_worker_is_not_polled(tmp_path):
 def test_empty_pool(tmp_path):
     pool = _Pool([], _Storage())
     manager = _Manager(free=True)
-    msg = _Msg()
+    msg = Message()
 
     asyncio.run(accounts.workers.accounts(msg, pool, manager))
 
-    assert any("воркеров: <b>0</b>" in r for r in msg.replies)
+    assert any("воркеров: <b>0</b>" in r for r in msg.texts)
 
 
 def test_names_are_html_escaped(tmp_path):
     workers = [_Client(_me(first_name="A&lt;B", last_name="<i>", id=1, username=None))]
     pool = _Pool(workers, _Storage())
-    msg = _Msg()
+    msg = Message()
 
     asyncio.run(accounts.workers.accounts(msg, pool, _Manager(free=True)))
 
-    joined = "\n".join(msg.replies)
+    joined = "\n".join(msg.texts)
     assert "A&amp;lt;B &lt;i&gt;" in joined
 
 
@@ -236,13 +225,12 @@ def test_slow_connect_is_timed_out(monkeypatch, tmp_path):
     monkeypatch.setattr(accounts.workers, "GET_ME_TIMEOUT", 0.05)
     pool = _Pool([_Client(_me(first_name="A", last_name=None, id=1, username=None))], _SlowStorage())
     manager = _Manager(free=True)
-    msg = _Msg()
+    msg = Message()
 
     asyncio.run(asyncio.wait_for(accounts.workers.accounts(msg, pool, manager), 2))
 
-    assert "не удалось опросить" in "\n".join(msg.replies)
+    assert "не удалось опросить" in "\n".join(msg.texts)
     assert manager.released is True
-
 
 
 def test_polled_workers_are_busy_meanwhile(tmp_path):
@@ -256,7 +244,7 @@ def test_polled_workers_are_busy_meanwhile(tmp_path):
     workers = [_Seen(_me(first_name="A", last_name=None, id=1, username="a"))]
     pool = _Pool(workers, _Storage())
     pool.in_job = []
-    asyncio.run(accounts.workers.accounts(_Msg(), pool, _Manager(free=True)))
+    asyncio.run(accounts.workers.accounts(Message(), pool, _Manager(free=True)))
     assert seen == [workers] and pool.in_job == []
 
 
@@ -276,11 +264,11 @@ def test_restrictions_are_shown(tmp_path):
     restricted_workers.save_status({until.path: "12 Nov 2026", clean.path: "active"})
     restricted_workers.save([forever.path])
     pool = _Pool([until, forever, clean, new], _Storage({forever.path: stored}))
-    msg = _Msg()
+    msg = Message()
 
     asyncio.run(accounts.workers.accounts(msg, pool, _Manager(free=True)))
 
-    joined = "\n".join(msg.replies)
+    joined = "\n".join(msg.texts)
     assert "👤 @until · 🆔 <code>1</code>\n🚫 ЛС ограничены до 12 Nov 2026" in joined
     assert "не удалось опросить\n⛔ ограничен бессрочно" in joined
     assert "👤 @clean · 🆔 <code>3</code>\n✅ без ограничений" in joined
@@ -300,11 +288,11 @@ def test_restricted_go_to_the_bottom(tmp_path):
     restricted_workers.save([forever.path])
     restricted_workers.save_status({until.path: "12 Nov 2026", clean.path: "active"})
     pool = _Pool([forever, until, clean], _Storage())
-    msg = _Msg()
+    msg = Message()
 
     asyncio.run(accounts.workers.accounts(msg, pool, _Manager(free=True)))
 
-    joined = "\n".join(msg.replies)
+    joined = "\n".join(msg.texts)
     assert "воркеров: <b>3</b> · ограничены: <b>2</b>" in joined
     order = ["<b>1. c</b>", "<b>2. b</b>", "<b>3. a</b>"]
     positions = [joined.index(marker) for marker in order]
@@ -355,28 +343,6 @@ class _Me:
         return True
 
 
-class _State:
-    def __init__(self):
-        self.data = {}
-
-    async def get_data(self):
-        return dict(self.data)
-
-    async def update_data(self, **kw):
-        self.data.update(kw)
-
-    async def clear(self):
-        self.data = {}
-
-
-class _CbMsg(_Msg):
-    async def answer(self, text, **kwargs):
-        self.replies.append((text, kwargs.get("reply_markup")))
-
-    async def edit_text(self, text, **kwargs):  # in place: what is shown now, as a reply is
-        self.replies.append((text, kwargs.get("reply_markup")))
-
-
 def _personal(tmp_path, log_out_ok=True):
     (tmp_path / "personal_sessions").mkdir()
     path = "personal_sessions/me.jsession"
@@ -387,12 +353,12 @@ def _personal(tmp_path, log_out_ok=True):
 
 def _press(scope, value, state, pool, personal, msg):
     """A button of the list, a card or a confirmation (ChoiceCB scope, value); a pop-up it answers with is kept
-    in msg.replies too (its markup "pop-up"): what the operator sees after it."""
+    in msg.shown too (its markup "pop-up"): what the operator sees after it."""
     from bot.callbacks import ChoiceCB
 
     async def answer(text=None, show_alert=False):
         if show_alert:
-            msg.replies.append((text, "pop-up"))
+            msg.shown.append((text, "pop-up"))
 
     callback = ns(message=msg, answer=answer)
     handler = {"acc": accounts.card.account_card, "acc_act": accounts.card.account_action,
@@ -415,11 +381,11 @@ def _key(state, index):
 
 def _remove(pool, personal, state=None):
     """🤖 Аккаунты → the account's card → 🗑 Удалить → 🗑 Да; the replies after the list."""
-    state, msg = state or _State(), _CbMsg()
+    state, msg = state or State(), Message()
     asyncio.run(_list(msg, state, pool, personal))
     _press("acc_act", f"rm.{_key(state, 0)}", state, pool, personal, msg)
     _press("prm_ok", _key(state, 0), state, pool, personal, msg)
-    return [text for text, _ in msg.replies[1:]]
+    return [text for text, _ in msg.shown[1:]]
 
 
 def test_an_old_removal_confirmation_never_removes_another_account(tmp_path, monkeypatch):
@@ -433,7 +399,7 @@ def test_an_old_removal_confirmation_never_removes_another_account(tmp_path, mon
     monkeypatch.setattr(accounts.card.sign_in, "remove_personal", remove_personal)
     personal, _, _ = _personal(tmp_path)
     personal.full_sessions = {"personal_sessions/a.jsession": _Me(), "personal_sessions/b.jsession": _Me()}
-    state, msg, pool = _State(), _CbMsg(), _free_pool()
+    state, msg, pool = State(), Message(), _free_pool()
     asyncio.run(_list(msg, state, pool, personal))
     old = _key(state, 1)
     _press("acc_act", f"rm.{old}", state, pool, personal, msg)
@@ -442,7 +408,7 @@ def test_an_old_removal_confirmation_never_removes_another_account(tmp_path, mon
     asyncio.run(_list(msg, state, pool, personal))
 
     _press("prm_ok", old, state, pool, personal, msg)  # «Да» on b's old confirmation
-    assert removed == [] and "устарел" in msg.replies[-1][0]  # not a.jsession, now at index 1
+    assert removed == [] and "устарел" in msg.shown[-1][0]  # not a.jsession, now at index 1
 
 
 def test_a_removal_confirmation_left_too_long_removes_nothing(tmp_path, monkeypatch):
@@ -457,14 +423,14 @@ def test_a_removal_confirmation_left_too_long_removes_nothing(tmp_path, monkeypa
     monkeypatch.setattr(accounts.card.sign_in, "remove_personal", remove_personal)
     personal, _, _ = _personal(tmp_path)
     personal.full_sessions = {"personal_sessions/a.jsession": _Me()}
-    state, msg, pool = _State(), _CbMsg(), _free_pool()
+    state, msg, pool = State(), Message(), _free_pool()
     asyncio.run(_list(msg, state, pool, personal))
     _press("acc_act", f"rm.{_key(state, 0)}", state, pool, personal, msg)
     msg.date = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=1)  # asked an hour ago
 
     _press("prm_ok", _key(state, 0), state, pool, personal, msg)
     assert removed == []
-    assert msg.replies[-1] == ("Подтверждение устарело — откройте карточку аккаунта заново.", "pop-up")
+    assert msg.shown[-1] == ("Подтверждение устарело — откройте карточку аккаунта заново.", "pop-up")
 
 
 def _free_pool():
@@ -475,9 +441,9 @@ def _free_pool():
 
 def test_the_poll_without_workers_says_so_and_goes_back_to_the_list(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    msg = _CbMsg()
+    msg = Message()
     asyncio.run(accounts.workers.accounts(msg, _Pool([], _Storage()), _Manager(free=True)))
-    [(text, markup)] = msg.replies
+    [(text, markup)] = msg.shown
     assert "воркеров: <b>0</b>" in text
     assert [b.text for row in markup.inline_keyboard for b in row] == ["⬅️ 📋 Список"]
 
@@ -533,10 +499,10 @@ def test_the_list_says_the_numbers_countries(tmp_path, monkeypatch):
     stored = ns(account=ns(account=ns(first_name="S", last_name=None, phone_number="+77011234567", user_id=3)))
     workers = [_Client(_me(first_name="A", last_name=None, id=1, username="a", phone="79991234567")),
                _Client(_me(first_name="B", last_name=None, id=2, username="b", phone="79161234567")), silent]
-    msg = _Msg()
+    msg = Message()
     asyncio.run(accounts.workers.accounts(msg, _Pool(workers, _Storage({silent.path: stored})),
                                           _Manager(free=True)))
-    assert "\n🌍 +7 Россия — 2 · +7 Казахстан — 1\n" in msg.replies[0]
+    assert "\n🌍 +7 Россия — 2 · +7 Казахстан — 1\n" in msg.texts[0]
 
 
 def _workers_and_me(tmp_path):
@@ -544,7 +510,8 @@ def _workers_and_me(tmp_path):
     worker = _Client()
     worker.path = "sessions/w.jsession"
     stored = ns(account=ns(account=ns(first_name="Ann", last_name=None, username="ann", phone_number="79991234567",
-                                      user_id=7), proxy=Proxy("socks5", "1.2.3.4", 1080), registered_at=None))
+                                      user_id=7), proxy=Proxy("socks5", "1.2.3.4", 1080), registered_at=None,
+                registration_month=None))
     storage = _Storage({worker.path: stored}, sessions=[worker])
     pool = _free_pool()
     pool.storage, pool._workers = storage, [worker]
@@ -555,9 +522,9 @@ def _workers_and_me(tmp_path):
 def test_the_poll_waiting_for_a_task_says_the_stored_countries_and_goes_back_to_the_list(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     pool, _, _ = _workers_and_me(tmp_path)
-    msg = _CbMsg()
+    msg = Message()
     asyncio.run(accounts.workers.accounts(msg, pool, _Manager(free=False)))
-    [(text, markup)] = msg.replies
+    [(text, markup)] = msg.shown
     assert "Занято: идёт" in text
     assert "\n🌍 +7 Россия — 1\n" in text  # its stored number: none is polled now
     assert [b.text for row in markup.inline_keyboard for b in row] == ["⬅️ 📋 Список"]
@@ -566,39 +533,39 @@ def test_the_poll_waiting_for_a_task_says_the_stored_countries_and_goes_back_to_
 def test_a_worker_s_card_is_from_what_is_stored_and_has_no_removal(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     pool, personal, _ = _workers_and_me(tmp_path)
-    state, msg = _State(), _CbMsg()
+    state, msg = State(), Message()
     asyncio.run(_list(msg, state, pool, personal))
     _press("acc", _key(state, 0), state, pool, personal, msg)
-    text, markup = msg.replies[-1]
+    text, markup = msg.shown[-1]
     # the number, id and file in <code>: a tap copies them
     # its age estimated by its id (no seller's date): an id of 2013's
     from modules import account_age
-    assert text == ("<b>🤖 Воркер: Ann (@ann)</b>\n📱 <code>+79991234567</code> · 🆔 <code>7</code>\n"
+    assert text == ("<b>🤖 Воркер: Ann (@ann)</b>\n📱 <code>+79991234567</code> 🇷🇺 Россия · 🆔 <code>7</code>\n"
                     f"🎂 Возраст: {account_age.label(None, 7)} (оценка по ID)\n"
-                    "🌐 socks5://1.2.3.4:1080\n❔ не проверялся\n📄 <code>sessions/w.jsession</code>")
+                    "🌐 socks5://1.2.3.4:1080 · ❔\n❔ не проверялся\n📄 <code>sessions/w.jsession</code>")
     assert account_age.label(None, 7).startswith("~1")  # over ten years
     # a worker is moved to another project (🤖 Аккаунты → ↪️ Перенести), never removed
-    assert [b.text for row in markup.inline_keyboard for b in row] == ["🔑 Код входа", "⬅️ Назад"]
+    assert [b.text for row in markup.inline_keyboard for b in row] == ["🔑 Код входа", "🎂 Возраст", "⬅️ Назад"]
 
     _press("acc_act", f"rm.{_key(state, 0)}", state, pool, personal, msg)  # a forged 🗑 on a worker removes nothing
-    assert "устарел" in msg.replies[-1][0]
+    assert "устарел" in msg.shown[-1][0]
 
 
 def test_a_personal_card_offers_its_removal(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     pool, personal, me = _workers_and_me(tmp_path)
-    state, msg = _State(), _CbMsg()
+    state, msg = State(), Message()
     asyncio.run(_list(msg, state, pool, personal))
     _press("acc", _key(state, 1), state, pool, personal, msg)
-    text, markup = msg.replies[-1]
+    text, markup = msg.shown[-1]
     assert text.startswith("<b>👤 Личный (только для скрапа): me.jsession</b>") and not me.connected
     assert [b.text for row in markup.inline_keyboard for b in row] == ["🔑 Код входа", "🗑 Удалить", "⬅️ Назад"]
 
     _press("acc_act", f"list.{_key(state, 1)}", state, pool, personal, msg)  # ⬅️: the list again, in place
-    assert msg.replies[-1][0].endswith("🪪 Карточка аккаунта — код входа, удаление личного:")
+    assert msg.shown[-1][0].endswith("🪪 Карточка аккаунта — код входа, возраст, удаление личного:")
 
 
-class _EditMsg(_CbMsg):
+class _EditMsg(Message):
     def __init__(self):
         super().__init__()
         self.edits = []
@@ -619,7 +586,7 @@ def test_the_codes_open_in_the_card_s_place_and_go_back_to_it(tmp_path, monkeypa
         return [("12345", datetime.now(timezone.utc))]
     monkeypatch.setattr(accounts.card.logins, "fetch_codes", fetch_codes)
     pool, personal, _ = _workers_and_me(tmp_path)
-    state, msg = _State(), _EditMsg()
+    state, msg = State(), _EditMsg()
     asyncio.run(_list(msg, state, pool, personal))
     _press("acc_act", f"codes.{_key(state, 0)}", state, pool, personal, msg)
     text, markup = msg.edits[-1]
@@ -639,13 +606,13 @@ def test_an_old_card_s_buttons_do_nothing_after_a_new_list(tmp_path, monkeypatch
         return []
     monkeypatch.setattr(accounts.card.logins, "fetch_codes", fetch_codes)
     pool, personal, me = _workers_and_me(tmp_path)
-    state, msg = _State(), _EditMsg()
+    state, msg = State(), _EditMsg()
     asyncio.run(_list(msg, state, pool, personal))
     old = _key(state, 1)  # the personal account's card
     asyncio.run(_list(msg, state, pool, personal))  # 🤖 Аккаунты again
     for action in ("rm", "codes", "card"):
         _press("acc_act", f"{action}.{old}", state, pool, personal, msg)
-        assert "устарел" in msg.replies[-1][0]
+        assert "устарел" in msg.shown[-1][0]
     assert read == [] and msg.edits == [] and "prm_confirm" not in state.data
 
 
@@ -663,10 +630,10 @@ def test_the_poll_sorts_the_restricted_last(tmp_path, monkeypatch):
     stored = {c.path: ns(account=ns(account=ns(first_name=c._me.first_name, last_name=None,
                                                username=c._me.username, phone_number="79991234567", user_id=1)))
               for c in workers}
-    msg = _CbMsg()
+    msg = Message()
     asyncio.run(accounts.workers.accounts(msg, _Pool(workers, _Storage(stored, sessions=workers)),
                                           _Manager(free=True)))
-    [(text, markup)] = msg.replies
+    [(text, markup)] = msg.shown
     assert text.index("1. b</b>") < text.index("2. c</b>") < text.index("3. a</b>")
     assert [b.text for row in markup.inline_keyboard for b in row] == ["⬅️ 📋 Список"]
 
@@ -681,10 +648,10 @@ def test_the_cards_of_many_accounts_are_paged(tmp_path, monkeypatch):
         workers.append(client)
     pool = _free_pool()
     pool.storage, pool._workers = _Storage(sessions=workers), workers
-    state, msg = _State(), _EditMsg()
+    state, msg = State(), _EditMsg()
     state.data["account_paths"] = ["sessions/other.jsession"]  # a scrape's «На каком аккаунте?» meanwhile
     asyncio.run(_list(msg, state, pool, None))
-    texts = [b.text for row in msg.replies[-1][1].inline_keyboard for b in row]
+    texts = [b.text for row in msg.shown[-1][1].inline_keyboard for b in row]
     assert len(texts) == 24 and texts[0] == "🤖 w000.jsession" and texts[-3:] == ["📄 стр. 1/7", "▶️", "⬅️ Назад"]
     assert state.data["account_paths"] == ["sessions/other.jsession"]  # the list keeps out of its way
 
@@ -697,4 +664,84 @@ def test_the_cards_of_many_accounts_are_paged(tmp_path, monkeypatch):
 
     asyncio.run(_list(msg, state, pool, None))  # 🤖 Аккаунты again: the old ➡️ is stale
     _press("acc", f"pg.2.{token}", state, pool, None, msg)
-    assert "устарел" in msg.replies[-1][0]
+    assert "устарел" in msg.shown[-1][0]
+
+
+def test_statistics_one_code_several_countries():
+    # +1 is the USA and Canada, +7 Russia and Kazakhstan: a row per country, not per code, the most first
+    from modules.phone_countries import summary
+    assert summary(["12025550123", "14165550123", "79991234567", "+77011234567", "79161234567", None, "x"]) == \
+        "+7 Россия — 2 · +1 Канада — 1 · +1 Соединенные Штаты — 1 · +7 Казахстан — 1"
+    assert summary([None]) == ""
+
+
+def test_statistics_count_a_worker_not_asked_by_its_stored_number():
+    from modules.phone_countries import phone_of
+
+    storage = Storage()
+    storage.jsessions_paths = {"sessions/w.jsession": ns(account=ns(account=ns(phone_number="447700900123")))}
+    storage.get_session_path = lambda s: "sessions/w.jsession"
+    assert phone_of(storage, object(), ns(phone="12025550123")) == "12025550123"
+    assert phone_of(storage, object(), None) == "447700900123"  # busy scraping, or no answer
+
+
+# --- 🎂 Возраст: a worker's registration month asked of Telegram through another, free and valid, worker ---
+
+def _age_pool(tmp_path, monkeypatch, others):
+    """A pool of the worker checked (Ann, id 7) and `others` (path -> its client), the check's two sides faked:
+    ask_month records whom it went through."""
+    monkeypatch.chdir(tmp_path)
+    pool, personal, _ = _workers_and_me(tmp_path)
+    for path, client in others.items():
+        client.path = path
+        pool._workers.append(client)
+    pool.busy = lambda path: path == "sessions/busy.jsession"
+    kept = []
+    pool.storage.remember_registration_month = lambda client, month: kept.append((client.path, month))
+    asked = []
+
+    async def borrow(pool, client, path, work, timeout):
+        return await work()
+
+    async def ask_month(sender, sender_id, receiver, me):
+        asked.append((sender.path, sender_id, receiver.path, me.id))
+        return "10.2026"
+    monkeypatch.setattr(accounts.card, "borrow", borrow)
+    monkeypatch.setattr(accounts.card.account_age, "ask_month", ask_month)
+    monkeypatch.setattr(accounts.card.restricted_workers, "load", lambda: ["sessions/banned.jsession"])
+    return pool, personal, kept, asked
+
+
+def test_the_age_goes_through_the_first_free_valid_worker_and_is_kept(tmp_path, monkeypatch):
+    others = {"sessions/busy.jsession": _Client(_me(id=1)), "sessions/banned.jsession": _Client(_me(id=2)),
+              "sessions/dead.jsession": _Client(fail=True), "sessions/gone.jsession": _Client(None),
+              "sessions/ok.jsession": _Client(_me(id=5))}
+    pool, personal, kept, asked = _age_pool(tmp_path, monkeypatch, others)
+    state, msg = State(), _EditMsg()
+    asyncio.run(_list(msg, state, pool, personal))
+    _press("acc_act", f"age.{_key(state, 0)}", state, pool, personal, msg)
+    assert asked == [("sessions/w.jsession", 7, "sessions/ok.jsession", 5)]
+    assert kept == [("sessions/w.jsession", "10.2026")]
+    (wait, _), (text, markup) = msg.edits[-2:]
+    assert wait.startswith("⏳ Ann (@ann): пишу другому воркеру")
+    assert "зарегистрирован в 10.2026, по данным Telegram" in text
+    assert [b.text for row in markup.inline_keyboard for b in row] == ["⬅️ Назад"]
+
+
+def test_the_age_without_a_free_valid_worker_says_so(tmp_path, monkeypatch):
+    pool, personal, kept, asked = _age_pool(tmp_path, monkeypatch, {"sessions/busy.jsession": _Client(_me(id=1))})
+    state, msg = State(), _EditMsg()
+    asyncio.run(_list(msg, state, pool, personal))
+    _press("acc_act", f"age.{_key(state, 0)}", state, pool, personal, msg)
+    assert msg.edits[-1][0] == accounts.card.NO_RECEIVER and asked == kept == []
+
+
+def test_a_card_says_telegram_s_month_and_a_personal_one_has_no_age_button(tmp_path, monkeypatch):
+    pool, personal, _, _ = _age_pool(tmp_path, monkeypatch, {})
+    pool.storage.jsessions_paths["sessions/w.jsession"].account.registration_month = "10.2026"
+    state, msg = State(), _EditMsg()
+    asyncio.run(_list(msg, state, pool, personal))
+    _press("acc", _key(state, 0), state, pool, personal, msg)
+    assert "\n🎂 Возраст: " in msg.edits[-1][0] and " (Telegram: 10.2026)\n" in msg.edits[-1][0]
+    _press("acc_act", f"age.{_key(state, 1)}", state, pool, personal, msg)  # a forged 🎂 on a personal one
+    assert "устарел" in msg.shown[-1][0]

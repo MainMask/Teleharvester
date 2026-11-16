@@ -1,4 +1,4 @@
-"""The content accounts are given — by 👤 Профиль's lists and by the warmup —, one set per region, the project's
+"""The content accounts are given — by 🪪 Профиль's lists and by the warmup —, one set per region, the project's
 (modules/warmup.region): assets/content/<region>/ — names.txt, usernames.txt, bios.txt, channels.txt, bots.txt,
 stickers.txt, notes.txt (a line each, # comments), photos/ and music/ (files).
 """

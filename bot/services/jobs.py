@@ -61,12 +61,10 @@ class JobManager:
 
     # --- coro jobs ---------------------------------------------------------
 
-    async def run(self, bot, chat_id, pool, instance, bot_function, factory, header, done=None, stop_sessions=None,
-                  cleanup=None, only=None) -> bool:
-        """`done`: the summary of a job run to its end (by default "✅ Готово: <the function>"); `cleanup`
-        (e.g. a captured broadcast's temp files): called once, when the job is over or when it doesn't start at
-        all (False)."""
-        done = done or f"✅ Готово: {bot_function.title}"
+    async def run(self, bot, chat_id, pool, instance, bot_function, factory, header, cleanup=None,
+                  only=None) -> bool:
+        """`cleanup` (e.g. a captured broadcast's temp files): called once, when the job is over or when it
+        doesn't start at all (False)."""
         # Take the slot synchronously (before any await) to avoid a race between tasks.
         if self._active:
             if cleanup is not None:
@@ -101,28 +99,24 @@ class JobManager:
             if cleanup is not None:
                 cleanup()
             try:
-                await reporter.finish("⏹ Остановлено")
+                await reporter.finish(f"⏹ Остановлено: {bot_function.title}")
             except Exception:
                 pass
             return False
 
-        # by default the job's own workers, once pool.run has given them (see _wrap.start): another
-        # one may be in use meanwhile (the auto-reply, a login code) and must stay connected
-        self._stop_sessions = list(stop_sessions) if stop_sessions is not None else []
-        task = asyncio.create_task(
-            self._wrap(pool, instance, bot_function, factory, reporter, done, cleanup, only, stop_sessions is None)
-        )
+        task = asyncio.create_task(self._wrap(pool, instance, bot_function, factory, reporter, cleanup, only))
         self._task = task
         # backstop: a cancel before _wrap starts, or during its finally, skips its _clear()
         task.add_done_callback(lambda t: self._clear() if self._task is t else None)
         return True
 
-    async def _wrap(self, pool, instance, bot_function, factory, reporter, done, cleanup, only, own_workers):
+    async def _wrap(self, pool, instance, bot_function, factory, reporter, cleanup, only):
         instance.progress = self.progress  # the function steps it (see BaseFunction.progress)
 
         def start(func):  # pool.run calls it once it has given the job its workers
-            if own_workers:  # the ones it may connect: released at its end
-                self._stop_sessions = list(func.sessions)
+            # the job's own workers, released at its end: another one may be in use meanwhile
+            # (the auto-reply, a login code) and must stay connected
+            self._stop_sessions = list(func.sessions)
             reporter.workers = len(func.sessions)  # the summary's count: a scraping worker is left out
             return factory(func, reporter)
 
@@ -130,9 +124,9 @@ class JobManager:
             ran = await pool.run(instance, bot_function, start, reporter, only=only)
             # done: a Stop during finish() must not relabel the job as stopped
             self._cancelable = False
-            await reporter.finish("⚠️ Не выполнено" if ran is False else done)
+            await reporter.finish("⚠️ Не выполнено" if ran is False else f"✅ Готово: {bot_function.title}")
         except asyncio.CancelledError:
-            await reporter.finish("⏹ Остановлено")
+            await reporter.finish(f"⏹ Остановлено: {bot_function.title}")
         except Exception as err:  # noqa: BLE001 - surface any job failure to the operator
             self._cancelable = False  # as on success: a Stop must not swallow the error text
             await reporter.finish(f"⚠️ Ошибка: {err}")

@@ -11,9 +11,14 @@ from bot.services.screens import head
 from bot.states import PmBroadcast
 from functions.pmbroadcast import is_phone
 from modules import login as sign_in
+from modules import stop_list
+from modules.projects import as_username
 from modules.registry import ACTIVITY, title
 
 router = Router()
+
+STOPPED = ("🚫 Этот человек в стоп-листе: просил не писать. Чтобы всё же написать, уберите его кнопкой «↩️ Убрать из "
+           "стоп-листа» под его ответом. Пришлите другого получателя:")
 
 
 @router.callback_query(FunctionCB.filter(F.key == "pm"))
@@ -28,6 +33,9 @@ async def got_peer(message: Message, state: FSMContext):
     if peer is None:
         return
     by_phone = is_phone(peer)
+    if not by_phone and stop_list.drop([as_username(peer) or peer], stop_list.load())[1]:
+        await message.answer(STOPPED, reply_markup=cancel_kb(PmBroadcast.peer))  # the step stays
+        return
     if by_phone:  # digits only, as the mailing's list keeps a number: no spaces, brackets or dashes for Telegram
         peer = "+" + sign_in.normalize_phone(peer)
     await state.update_data(peer=peer, by_phone=by_phone)

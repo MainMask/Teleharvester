@@ -1,23 +1,19 @@
-"""🔥 Прогрев's daily run: a project with «🔁 Ежедневно» on is warmed once a day by itself, at a random time
+"""🔥 Прогрев's daily run: a project with «🗓 Ежедневно» on is warmed once a day by itself, at a random time
 between FIRST_HOUR and LAST_HOUR (a fixed hour every day would be a pattern), once its job slot is free — a busy
 one is tried again on the next round, until LAST_HOUR: past it (the slot busy all evening, the bot started late) the
 run waits for the next day. It reports to the chat that switched it on (modules/warmup.py "chat"),
 or to an admin. The day it started is kept (its "auto_day"), so a restart doesn't run it twice.
 """
-import asyncio
 import datetime
-import logging
 import random
 
+from bot.services import periodic
 from modules import warmup
 from modules.registry import BOT_FUNCTIONS_BY_KEY
-
-log = logging.getLogger(__name__)
 
 ROUND = 300  # seconds between checks
 FIRST_HOUR, LAST_HOUR = 10, 21
 
-_task = None
 _planned: dict[int, datetime.datetime] = {}  # project id -> today's time of its run
 
 
@@ -51,25 +47,14 @@ async def run_due(bot, workspaces, admins, now: datetime.datetime):
         chat = settings["chat"] or min(admins)
         instance = workspace.functions[bot_function.classname]()
         if await workspace.manager.run(bot, chat, workspace.pool, instance, bot_function, lambda f, r: f.run(r),
-                                       "🔁 Ежедневный прогрев…"):
+                                       "🗓 Ежедневный прогрев…"):
             # read again: a setting changed in 🔥 while the run was starting must not be written over
             warmup.save_settings(home, {**warmup.load_settings(home), "auto_day": today})
 
 
-async def _loop(bot, workspaces, admins):
-    while True:
-        try:
-            await run_due(bot, workspaces, admins, datetime.datetime.now())
-        except Exception:  # one bad round (a broken warmup.json) must not end the daily runs
-            log.exception("daily warmup round")
-        await asyncio.sleep(ROUND)
+_loop = periodic.Periodic("daily warmup round", ROUND)  # one bad round (a broken warmup.json): the next goes on
+stop = _loop.stop
 
 
 async def start(bot, workspaces, admins):
-    global _task
-    _task = asyncio.create_task(_loop(bot, workspaces, admins))  # kept referenced: GC would drop it
-
-
-async def stop():
-    if _task is not None:
-        _task.cancel()
+    _loop.start(lambda: run_due(bot, workspaces, admins, datetime.datetime.now()))

@@ -349,7 +349,7 @@ async def _finish(instance, flow, bot, chat_id, manager: JobManager, pool: Worke
             flow["rest"], flow["peer"], flow["ids"], flow["comment"], flow["selections"], reporter, stop
         )
         # by what replay_rest skipped, not stop.is_set(): a ⏹ after the last account stopped nothing
-        await reporter.finish("⏹ Остановлено" if skipped else f"✅ Готово: {REPORT.title}")
+        await reporter.finish(f"⏹ Остановлено: {REPORT.title}" if skipped else f"✅ Готово: {REPORT.title}")
     except Exception as err:
         try:
             if reporter.message_id is not None:  # close the status message itself, like JobManager

@@ -72,7 +72,7 @@ RANDOM = {"photo": "avatars", "music": "music_chance", "stickers": "stickers_cha
           "bots": "bots_chance"}
 
 NEW, WARMING, WARMED, FAILED, RESTRICTED, DEAD = "new", "warming", "warmed", "failed", "restricted", "dead"
-CATEGORIES = {NEW: "🆕 Новые", WARMING: "🌡 В прогреве", WARMED: "✅ Прогреты", FAILED: "❌ Сбои",
+CATEGORIES = {NEW: "🆕 Новые", WARMING: "🌡 В прогреве", WARMED: "✅ Прогреты", FAILED: "🚧 Сбои",
               RESTRICTED: "⛔ Ограничены", DEAD: "💀 Мёртвые"}
 
 
@@ -83,17 +83,15 @@ def today() -> str:
 # --- a project's settings ---
 
 def load_settings(home: str) -> dict:
-    try:
-        saved = json_file.load(os.path.join(home, SETTINGS_NAME), {})
-    except (OSError, ValueError):  # a broken file (edited by hand): the defaults rather than a dead 🔥 screen
-        saved = {}
+    # a broken file (edited by hand): the defaults rather than a dead 🔥 screen
+    saved = json_file.load_or(os.path.join(home, SETTINGS_NAME), {})
     steps = {**DEFAULTS["steps"], **saved.get("steps", {})}
     steps = {key: ON if mode == KEEP and key not in KEEPABLE else mode for key, mode in steps.items()}
     return {**DEFAULTS, **saved, "steps": steps}
 
 
 def region(home: str) -> str:
-    """The project's region: its content's (modules/content.py), 👤 Профиль's lists too."""
+    """The project's region: its content's (modules/content.py), 🪪 Профиль's lists too."""
     return load_settings(home)["region"]
 
 
@@ -132,12 +130,12 @@ def cycle(settings: dict, field: str) -> dict:
     return settings
 
 
-def setup_today(settings: dict, done: list, day: int) -> list[str]:
+def setup_today(settings: dict, done: list, day: int, failed=()) -> list[str]:
     """Today's setup steps (on, not done yet): the security alone on the first day — a bought account out of its
     seller's reach soonest, and no rush of profile changes at once —, then what is left of it (a step that failed)
     with the profile's share, spread evenly over the days left of `days` (`day`: the days counted so far); on the
-    last day (or past it; or with a single day), all that is left. A security step that keeps failing holds nothing
-    up."""
+    last day (or past it; or with a single day), all that is left. A step that keeps failing holds nothing up: the
+    security's and the `failed` profile ones (the last day's) are tried again along with the share."""
     left = [step for step in SETUP if step not in done and settings["steps"][step] != OFF]
     security = [step for step in left if step in SECURITY_KEYS]
     profile = [step for step in left if step not in SECURITY_KEYS]
@@ -146,7 +144,9 @@ def setup_today(settings: dict, done: list, day: int) -> list[str]:
         return security + profile
     if day == 0 and security:
         return security
-    return security + profile[:math.ceil(len(profile) / days_left)]
+    retry = [step for step in profile if step in failed]
+    fresh = [step for step in profile if step not in failed]
+    return security + retry + fresh[:math.ceil(len(profile) / days_left)]
 
 
 def count(setting: str) -> int:
@@ -165,10 +165,8 @@ def key(storage, path: str) -> str:
 
 
 def load_state() -> dict:
-    try:
-        return json_file.load(STATE_PATH, {})
-    except (OSError, ValueError):  # a broken file (edited by hand): start over rather than break the screens
-        return {}
+    # a broken file (edited by hand): start over rather than break the screens
+    return json_file.load_or(STATE_PATH, {})
 
 
 def update(account: str, **fields):

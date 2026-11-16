@@ -82,18 +82,23 @@ def test_import_all_adds_the_new_ones_and_moves_every_imported_file_aside(tmp_pa
     for name in ("1.session", "1.json", "2.session", "3.session", "4.session"):
         (root / name).write_text("{}")
 
-    async def convert(path, meta, proxy, sessions_dir):
+    async def convert(path, meta, proxy, sessions_dir, problems=None):
         name = os.path.basename(path)
         if name == "3.session":
             raise ValueError("этот аккаунт уже воркер проекта «Other»")
         if name == "4.session":  # its file is in the project, but no worker is read from it
             return "400", False
-        return ("100", True) if name == "1.session" else ("200", False)
+        if name == "1.session":
+            problems.append("не удалось скрыть номер: boom")
+            return "100", True
+        problems.append("не удалось скрыть визит: boom")  # not added: not reported as its setup's
+        return "200", False
 
     monkeypatch.setattr(session_import, "convert", convert)
-    storage = _Storage(str(tmp_path / "sessions"), str(tmp_path / "home"))
-    added, failed = asyncio.run(session_import.import_all(str(root), storage))
+    storage, problems = _Storage(str(tmp_path / "sessions"), str(tmp_path / "home")), {}
+    added, failed = asyncio.run(session_import.import_all(str(root), storage, problems))
     assert added == storage.added == [os.path.join(storage.directory, "100.jsession")]
+    assert problems == {added[0]: ["не удалось скрыть номер: boom"]}
     assert [name for name, _ in failed] == ["2.session", "3.session", "4.session"]
     assert "уже воркер этого" in failed[0][1]
     assert "бот его не читает" in failed[2][1]
@@ -139,7 +144,7 @@ def test_the_bot_imports_the_files_sent_and_waits_for_the_next_ones(tmp_path, mo
 
     imported = []
 
-    async def import_all(root, storage):
+    async def import_all(root, storage, problems=None):
         imported.append(sorted(os.listdir(root)))
         return [], [("a.session", "сессия не авторизована")]
 
@@ -160,12 +165,13 @@ def test_after_a_session_import_every_account_goes_to_its_country_s_proxy(monkey
     from bot.routers.accounts import upload
     from modules import proxy_geo
 
-    async def import_all(root, storage):
+    async def import_all(root, storage, problems=None):
+        problems["sessions/79161234567.jsession"] = ["не удалось скрыть номер: <boom>"]
         return ["sessions/79161234567.jsession"], []
 
     rebalanced = []
 
-    async def rebalance(storage, in_use):
+    async def rebalance(storage, in_use, before=None):
         rebalanced.append((storage, in_use()))
         return "🌍 Прокси по странам: пересажено аккаунтов — 2."
 
@@ -178,6 +184,7 @@ def test_after_a_session_import_every_account_goes_to_its_country_s_proxy(monkey
     answers = []
     message = ns(answer=lambda text, **kw: asyncio.sleep(0, answers.append(text)))
     manager = ns(acquire=lambda *a, **k: True, release=lambda: None)
-    asyncio.run(upload._import_sessions(message, pool, manager, "root"))
+    asyncio.run(upload._import_sessions(message, pool, manager, "root", None))
     assert rebalanced == [(storage, {"sessions/a.jsession"})]  # the one in use left as it is
     assert answers[-1] == "🌍 Прокси по странам: пересажено аккаунтов — 2."
+    assert "• sessions/79161234567.jsession\n  ⚠️ не удалось скрыть номер: &lt;boom&gt;" in answers[-2]

@@ -17,13 +17,40 @@ import zipfile
 from opentele.api import UseCurrentSession
 from opentele.td import TDesktop
 from telethon.sessions import StringSession
-from telethon.tl.functions.account import UpdatePersonalChannelRequest
-from telethon.tl.types import InputChannelEmpty
+from telethon.tl.functions.account import SetPrivacyRequest, UpdatePersonalChannelRequest
+from telethon.tl.types import (InputChannelEmpty, InputPrivacyKeyAddedByPhone, InputPrivacyKeyPhoneNumber,
+                               InputPrivacyKeyStatusTimestamp, InputPrivacyValueAllowContacts,
+                               InputPrivacyValueDisallowAll)
 
 from modules import atomic_file, projects, scraper_creds
 from modules.console import console
 from modules.types.account_settings import AccountSettings
-from modules.types.proxy import ACCOUNTS_PER_PROXY, Proxy, parse_proxies
+from modules.types.proxy import Proxy, choose_pool_proxy, parse_proxies
+
+# the number seen by no one, found by the contacts alone (Telegram allows no stricter) — 📵 Скрыть номер's too
+HIDE_PHONE = [SetPrivacyRequest(InputPrivacyKeyPhoneNumber(), [InputPrivacyValueDisallowAll()]),
+              SetPrivacyRequest(InputPrivacyKeyAddedByPhone(), [InputPrivacyValueAllowContacts()])]
+# «был(а) недавно» instead of the exact time — 🙈 Скрыть визит's and the warmup's too
+HIDE_LAST_SEEN = SetPrivacyRequest(InputPrivacyKeyStatusTimestamp(), [InputPrivacyValueDisallowAll()])
+# what every new worker (imported from a file, signed in by phone) gets
+NEW_WORKER_SETUP = [("убрать канал из профиля", UpdatePersonalChannelRequest(InputChannelEmpty())),
+                    ("скрыть номер", HIDE_PHONE[0]),
+                    ("закрыть поиск по номеру", HIDE_PHONE[1]),
+                    ("скрыть визит", HIDE_LAST_SEEN)]
+
+
+async def set_up_new_worker(client, phone: str) -> list[str]:
+    """NEW_WORKER_SETUP on a new worker's connected client, each step best effort: the steps that failed, as
+    «не удалось …: <error>» (for the bot's summary; the console gets them too)."""
+    problems = []
+    for what, request in NEW_WORKER_SETUP:
+        try:
+            await client(request)
+        except Exception as err:
+            problems.append(f"не удалось {what}: {err}")
+            console.print(f"[bold yellow]ВНИМАНИЕ:[/] не удалось {what} у +{phone}: {err}")
+    return problems
+
 
 def save_proxies(text: str, path: str) -> None:
     """Make `text` (one proxy per line) a project's pool (projects.proxies_path): its phone logins and
@@ -70,30 +97,6 @@ def find_tdata_dir(root: str) -> str | None:
         if "key_datas" in filenames:
             return dirpath
     return None
-
-
-def choose_pool_proxy(used: list[Proxy | None], available: list[Proxy]) -> Proxy | None:
-    """Pick a proxy for one new account, keeping at most ACCOUNTS_PER_PROXY per proxy.
-
-    Counts how many existing accounts already use each proxy and returns the first
-    `available` proxy with spare capacity. Empty pool -> None; all proxies full ->
-    ValueError.
-    """
-    if not available:
-        return None
-
-    counts: dict = {}
-    for proxy in used:
-        if proxy is not None:
-            counts[proxy.key()] = counts.get(proxy.key(), 0) + 1
-
-    for proxy in available:
-        if counts.get(proxy.key(), 0) < ACCOUNTS_PER_PROXY:
-            return proxy
-
-    raise ValueError(
-        f"все прокси заняты (по {ACCOUNTS_PER_PROXY} аккаунта) — добавьте прокси в пул"
-    )
 
 
 # a .txt next to a tdata holding its 2FA password: named so (Пароль 2фа.txt, 2fa.txt, twoFA.txt, password.txt…),
@@ -200,7 +203,7 @@ def existing_worker(user_id: int, sessions_dir: str) -> str | None:
 
 
 async def convert(tdata_dir: str, proxy: Proxy | None, password: str | None,
-                  sessions_dir: str) -> str | None:
+                  sessions_dir: str, problems: list | None = None) -> str | None:
     """Convert one `tdata` folder to `<sessions_dir>/<phone>.jsession`.
 
     Returns the phone number on success, or None if the session is not
@@ -210,7 +213,8 @@ async def convert(tdata_dir: str, proxy: Proxy | None, password: str | None,
     SessionsStorage reuses `system_lang_code` as `lang_code`). An account already in `sessions_dir` is
     found offline and left as is (its phone is returned): it isn't connected from the pool's proxy,
     and its file keeps its stored 2FA password and proxy. One that is a worker elsewhere (another
-    project's, a free one): ValueError — an account is in one place only.
+    project's, a free one): ValueError — an account is in one place only. `problems`: gets what the new worker's
+    setup missed (set_up_new_worker).
     """
     tdesktop = TDesktop(tdata_dir)
     if (phone := existing_worker(tdesktop.mainAccount.UserId, sessions_dir)) is not None:
@@ -221,7 +225,8 @@ async def convert(tdata_dir: str, proxy: Proxy | None, password: str | None,
         flag=UseCurrentSession,
         proxy=proxy.as_telethon() if proxy else None,
     )
-    phone, _ = await save_worker(client, proxy, password, client._init_request.lang_pack, sessions_dir)
+    phone, _ = await save_worker(client, proxy, password, client._init_request.lang_pack, sessions_dir,
+                                 problems=problems)
     return phone
 
 
@@ -231,10 +236,12 @@ CONNECT_TIMEOUT = 40
 
 
 async def save_worker(client, proxy: Proxy | None, password: str | None, lang_pack: str,
-                      sessions_dir: str, registered_at: float | None = None) -> tuple[str | None, bool]:
+                      sessions_dir: str, registered_at: float | None = None,
+                      problems: list | None = None) -> tuple[str | None, bool]:
     """An imported account's fresh client (from tdata, or a .session: modules/session_import.py) into
-    `<sessions_dir>/<phone>.jsession`, without the personal channel pinned to its profile: (its phone, True if it is
-    new). `registered_at`: the seller's registration date, if known. (None, False) for a session no longer
+    `<sessions_dir>/<phone>.jsession`, set up as a new worker (set_up_new_worker): (its phone, True if it is
+    new). `registered_at`: the seller's registration date, if known; `problems`: gets what its setup missed.
+    (None, False) for a session no longer
     authorized; an account already the project's: its phone, its file
     left as is; a personal account or another place's worker: ValueError (existing_worker)."""
     async def account():
@@ -250,10 +257,9 @@ async def save_worker(client, proxy: Proxy | None, password: str | None, lang_pa
             return None, False
         if (phone := existing_worker(me.id, sessions_dir)) is not None:
             return phone, False
-        try:  # new workers start without a personal channel pinned to the profile
-            await client(UpdatePersonalChannelRequest(InputChannelEmpty()))
-        except Exception as err:
-            console.print(f"[bold yellow]ВНИМАНИЕ:[/] не удалось убрать канал из профиля +{me.phone}: {err}")
+        missed = await set_up_new_worker(client, me.phone)
+        if problems is not None:
+            problems.extend(missed)
         account_settings = AccountSettings.from_client(client, me, proxy, password, lang_pack, registered_at)
     finally:
         await client.disconnect()

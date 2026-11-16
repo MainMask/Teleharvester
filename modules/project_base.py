@@ -27,10 +27,12 @@ def merged(name: str, owners=frozenset(), only=None) -> list:
     """The project's people, each once: its bases' rows (dicts, as parquet_db.load gives them), then its list's
     lines no row is (strings, as the mailing reads a list). A person in several bases keeps the row whose access hash
     one of `owners` (the project's workers' ids) can use, else one with no owner, else the newest file's; with
-    the username of another of their rows when it has none, so a worker the hash isn't for can still reach them.
+    the username of another of their rows when it has none, so a worker the hash isn't for can still reach them, and
+    the latest last_active of their rows. The rows the most recently active first (stable: the rest in their order).
     `only`: the rows' columns to read (parquet_db.load), all by default."""
     rows: dict[int, dict] = {}
     usernames: dict[int, str] = {}
+    active: dict[int, str] = {}  # a person's latest Last Active over their rows
     lines = []
     for path, _ in sources(name):  # newest first: an older file's row replaces none of equal rank
         if path.endswith(".txt"):
@@ -46,9 +48,15 @@ def merged(name: str, owners=frozenset(), only=None) -> list:
                 continue
             if row.get("username"):
                 usernames.setdefault(user_id, row["username"])
+            if (at := row.get("last_active")) and at > active.get(user_id, ""):
+                active[user_id] = at
             if user_id not in rows or _rank(row, owners) < _rank(rows[user_id], owners):
                 rows[user_id] = row
-    people = [{**row, "username": row.get("username") or usernames.get(user_id)} for user_id, row in rows.items()]
+    people = [{**row, "username": row.get("username") or usernames.get(user_id),
+               **({"last_active": active[user_id]} if user_id in active else {})} for user_id, row in rows.items()]
+    # the most recently active first (the mailing writes to them before the rest, a limit takes them), the ones of no
+    # known date after them in their files' order
+    people.sort(key=lambda row: row.get("last_active") or "", reverse=True)
     known = {_username(row["username"]) for row in people} - {None}
     return people + [line for line in lines if _username(line) is None or _username(line) not in known]
 

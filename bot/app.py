@@ -16,7 +16,9 @@ from modules.scraper_creds import PERSONAL_DIR, personal_storage
 from bot.config import BotConfig
 from bot.keyboards.menu import main_menu
 from bot.middlewares.auth import AuthMiddleware
-from bot.services import autoreply, id_dates_update, warmup_daily, watchdog
+from bot.services import (autoreply, autopilot_daily, backup, digest, id_dates_update, inbox_remind, pause_alert,
+                          proxy_daily, toolsy_sync, warmup_daily, watchdog)
+from bot.services.admins import tell as tell_admins
 from bot.services.album import AlbumMiddleware
 from bot.services.capture import clear_orphan_temp
 from bot.services.safe_edit import SafeEdit
@@ -26,12 +28,16 @@ from modules.registry import BOT_FUNCTIONS_BY_KEY, SCREENS, missing_classes
 from bot.routers import (
     accounts,
     activity,
+    autopilot as autopilot_menu,
     autoreply as autoreply_menu,
     audience,
     chat_broadcasts,
+    followup,
     hypotheses,
+    inbox,
     invite,
     join,
+    leads,
     login,
     mailing,
     menu,
@@ -40,11 +46,13 @@ from bot.routers import (
     profile,
     projects,
     replies,
+    results,
     scraping,
     service,
     settings as settings_menu,
     spamblock,
     stale,
+    stopped,
     warmup,
 )
 
@@ -67,7 +75,13 @@ ROUTERS = (
     moderation,
     service,
     mailing,
+    followup,
+    autopilot_menu,
     hypotheses,
+    results,
+    inbox,
+    leads,
+    stopped,
     replies,
     chat_broadcasts,
     scraping,
@@ -110,13 +124,9 @@ async def announce_start(bot, admins, workspaces):
 
     status = ("⚠️ Бот перезапущен после сбоя — подробности: <code>journalctl -u teleharvester-bot</code>"
               if crashed else "🔄 Бот запущен")
-    for admin in admins:
-        try:  # the keyboard too: it may have been hidden while the bot was down
-            await bot.send_message(admin, f"{status} · проектов: {len(workspaces.all())} · "
-                                          f"воркеров: {workspaces.workers()}", parse_mode="HTML",
-                                   reply_markup=main_menu())
-        except Exception as err:  # e.g. an admin who never opened the bot
-            logging.warning("start notice to %s: %s", admin, err)
+    # the keyboard too: it may have been hidden while the bot was down
+    await tell_admins(bot, admins, f"{status} · проектов: {len(workspaces.all())} · воркеров: {workspaces.workers()}",
+                       parse_mode="HTML", reply_markup=main_menu())
 
 
 COMMANDS = [BotCommand(command="start", description="Главное меню"),
@@ -195,7 +205,7 @@ async def run_bot():
     shutil.rmtree(profile.PHOTO_TMP_DIR, ignore_errors=True)  # ...and the photo a profile job left
 
     settings = Settings()
-    project_list.migrate()  # before anything reads a project: each needs its id (its folder)
+    project_list.load()  # an unreadable projects' file stops the start, not a job later
     # every project runs these classes on its own workers
     classes = discover("functions")
 
@@ -238,6 +248,20 @@ async def run_bot():
     dp.shutdown.register(autoreply.stop)
     dp.startup.register(warmup_daily.start)
     dp.shutdown.register(warmup_daily.stop)
+    dp.startup.register(autopilot_daily.start)
+    dp.shutdown.register(autopilot_daily.stop)
+    dp.startup.register(proxy_daily.start)
+    dp.shutdown.register(proxy_daily.stop)
+    dp.startup.register(toolsy_sync.start)
+    dp.shutdown.register(toolsy_sync.stop)
+    dp.startup.register(digest.start)
+    dp.shutdown.register(digest.stop)
+    dp.startup.register(backup.start)
+    dp.shutdown.register(backup.stop)
+    dp.startup.register(inbox_remind.start)
+    dp.shutdown.register(inbox_remind.stop)
+    dp.startup.register(pause_alert.start)
+    dp.shutdown.register(pause_alert.stop)
     dp.startup.register(id_dates_update.start)
     dp.shutdown.register(id_dates_update.stop)
     # last: a stop that hangs until systemd kills the bot leaves the marker, so the next start says so

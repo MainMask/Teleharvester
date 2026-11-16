@@ -1,12 +1,16 @@
-"""An account's age, for its card and 📋 Список: information only. Its registration date: the seller's (its
-.json's register_time, kept as the .jsession's registered_at, modules/session_import.py), exact; else estimated
-from its user id.
+"""An account's age, for its card and 📋 Список: information only. Its registration date: Telegram's own month, once
+asked (ask_month, kept as the .jsession's registration_month); else the seller's (its .json's register_time, kept as
+the .jsession's registered_at, modules/session_import.py), exact; else estimated from its user id.
+
+Telegram shows a stranger's registration month to whom it writes first: the age check (🎂 in an account's card)
+has the account write to another worker, which reads it and deletes the chat.
 
 Telegram tells no account's registration date, but its user ids grew with time: an id's date is interpolated
 between the known ones of telegram_id_dates.json (next to this file) — the dataset of
-https://github.com/Jobians/telegram-id-age (MIT License, © 2025 JOBIANSTECHIE), as its estimator does. It is off
-by 2–6 weeks for the accounts of 2013–2023, by 2–3.5 months (up to 10) for newer ones, whose ids are no longer
-given out strictly in order: enough to tell a year from five, not a month from three.
+https://github.com/Jobians/telegram-id-age (MIT License, © 2025 JOBIANSTECHIE), as its estimator does, its dates
+first made to grow with the id (_monotone). It is off by 2 weeks for the accounts of 2013–2021 (up to 3 months
+for 9 in 10), by 2 months (up to 4 for 9 in 10, 7 at most) for newer ones, whose ids are no longer given out
+strictly in order: enough to tell a year from five, not a month from three.
 
 The dataset grows: the bot downloads it weekly (bot/services/id_dates_update.py) into UPDATED_PATH, used once it
 is checked (validate) and no older than the one next to this file, which stays the fallback.
@@ -15,7 +19,10 @@ import bisect
 import datetime
 import json
 import os
+import re
 from functools import cache
+
+from telethon import functions, types
 
 from modules import atomic_file
 
@@ -23,6 +30,8 @@ DATA_PATH = os.path.join(os.path.dirname(__file__), "telegram_id_dates.json")  #
 UPDATED_PATH = os.path.join("stats", "telegram_id_dates.json")  # the weekly update's
 FIRST_DAY = datetime.date(2013, 8, 1)  # no account is older
 MIN_POINTS = 100
+MONTH_RE = re.compile(r"(\d{1,2})\.(\d{4})")  # Telegram's registration month: "10.2026"
+GREETING = "👋"  # the age check's message, deleted for both at once
 
 
 def validate(entries, current: tuple[list[int], list[int]] | None = None) -> tuple[list[int], list[int]]:
@@ -36,7 +45,7 @@ def validate(entries, current: tuple[list[int], list[int]] | None = None) -> tup
     for entry in entries:
         try:
             user_id, date = int(entry["id"]), datetime.date.fromisoformat(entry["date"])
-        except (TypeError, KeyError, ValueError):
+        except (TypeError, KeyError, ValueError, OverflowError):  # OverflowError: an "id" of Infinity
             raise ValueError(f"неверная запись: {str(entry)[:80]}") from None
         if user_id < 0 or not FIRST_DAY <= date <= latest:
             raise ValueError(f"невозможная запись: {str(entry)[:80]}")
@@ -54,15 +63,30 @@ def _load(path: str):
         return json.load(fileobj)
 
 
+def _monotone(points: tuple[list[int], list[int]]) -> tuple[list[int], list[int]]:
+    """The points with their dates made non-decreasing by id (pool adjacent violators: a run going back in time
+    takes its mean date). Ids given out out of order since 2022 make neighbours disagree by months: a line between
+    two such would date a lower id later than a higher one."""
+    ids, days = points
+    blocks = []  # [sum of the dates, how many]
+    for day in days:
+        blocks.append([day, 1])
+        while len(blocks) > 1 and blocks[-2][0] * blocks[-1][1] > blocks[-1][0] * blocks[-2][1]:
+            total, count = blocks.pop()
+            blocks[-1][0] += total
+            blocks[-1][1] += count
+    return ids, [round(total / count) for total, count in blocks for _ in range(count)]
+
+
 @cache
 def _points() -> tuple[list[int], list[int]]:
-    """(ids, their dates' ordinals), by id: the update's when it is good and no older than the bundled one (code
-    updated since may bring a newer one), else the bundled one."""
+    """(ids, their dates' ordinals made monotone), by id: the update's when it is good and no older than the bundled
+    one (code updated since may bring a newer one), else the bundled one."""
     bundled = validate(_load(DATA_PATH))
     try:
-        return validate(_load(UPDATED_PATH), bundled)
+        return _monotone(validate(_load(UPDATED_PATH), bundled))
     except (OSError, ValueError):  # none yet, broken, or older than the bundled one
-        return bundled
+        return _monotone(bundled)
 
 
 def update(raw: bytes) -> str | None:
@@ -70,7 +94,7 @@ def update(raw: bytes) -> str | None:
     what to log; None if it is the same. ValueError if it is no good (validate), OSError if it can't be kept."""
     current = _points()
     found = validate(json.loads(raw), current)
-    if found == current:
+    if _monotone(found) == current:
         return None
     os.makedirs(os.path.dirname(UPDATED_PATH), exist_ok=True)
     atomic_file.write(UPDATED_PATH, raw.decode("utf-8"))
@@ -97,8 +121,21 @@ def estimate(user_id: int) -> datetime.date:
     return datetime.date.fromordinal(round(day0 + (day1 - day0) * (user_id - id0) / (id1 - id0)))
 
 
-def registered(registered_at: float | None, user_id: int | None) -> tuple[datetime.date, bool] | None:
-    """(the registration date, True if it is the seller's, exact); None with neither a date nor an id."""
+def month_date(month: str | None) -> datetime.date | None:
+    """Telegram's registration month ("10.2026") as its first day; None for none or another form."""
+    match = MONTH_RE.fullmatch(month or "")
+    try:
+        return datetime.date(int(match[2]), int(match[1]), 1) if match else None
+    except ValueError:  # a month 13
+        return None
+
+
+def registered(registered_at: float | None, user_id: int | None,
+               month: str | None = None) -> tuple[datetime.date, bool] | None:
+    """(the registration date, True if it is Telegram's month or the seller's date, not an estimate); None with
+    neither a date nor an id."""
+    if date := month_date(month):
+        return date, True
     if registered_at:
         return datetime.date.fromtimestamp(registered_at), True
     if user_id:
@@ -106,10 +143,11 @@ def registered(registered_at: float | None, user_id: int | None) -> tuple[dateti
     return None
 
 
-def label(registered_at: float | None, user_id: int | None, today: datetime.date | None = None) -> str:
-    """"2 г. 3 мес." (the seller's date), "~8 мес." (estimated), "новый, после 09.2026" (an id newer than the
-    dataset); "" if unknown."""
-    found = registered(registered_at, user_id)
+def label(registered_at: float | None, user_id: int | None, today: datetime.date | None = None,
+          month: str | None = None) -> str:
+    """"2 г. 3 мес." (Telegram's month, the seller's date), "~8 мес." (estimated), "новый, после 09.2026" (an id
+    newer than the dataset); "" if unknown."""
+    found = registered(registered_at, user_id, month)
     if found is None:
         return ""
     date, exact = found
@@ -121,3 +159,35 @@ def label(registered_at: float | None, user_id: int | None, today: datetime.date
     text = " ".join(part for part in (f"{years} г." if years else "", f"{months} мес." if months else "") if part)
     return ("" if exact else "~") + (text or "меньше месяца")
 
+
+
+async def ask_month(sender, sender_id: int, receiver, receiver_me) -> str | None:
+    """Telegram's registration month ("10.2026") of the `sender`'s account (its id `sender_id`), as Telegram shows
+    it to whom a stranger writes first: the sender writes to the `receiver` (`receiver_me`: its profile; found by
+    its username, else by its number, a contact for the while), the receiver reads the chat's settings, the chat is
+    deleted for both. None if Telegram showed none (the two are contacts, say)."""
+    contact = None
+    if receiver_me.username:
+        peer = await sender.get_input_entity(receiver_me.username)
+    else:
+        imported = await sender(functions.contacts.ImportContactsRequest([types.InputPhoneContact(
+            client_id=0, phone=receiver_me.phone, first_name=receiver_me.first_name or "-", last_name="")]))
+        if not imported.users:  # its privacy hides it from search by number
+            raise ValueError("получатель не находится по номеру")
+        peer = contact = imported.users[0]
+    try:
+        await sender.send_message(peer, GREETING)
+        try:
+            await receiver.get_dialogs(limit=10)  # the sender's access hash: a fresh session knows none
+            stranger = await receiver.get_input_entity(sender_id)
+        except Exception:  # the receiver can't tell who wrote: the sender takes the greeting off for both
+            await sender(functions.messages.DeleteHistoryRequest(peer, max_id=0, revoke=True))
+            raise
+        try:
+            settings = await receiver(functions.messages.GetPeerSettingsRequest(stranger))
+        finally:
+            await receiver(functions.messages.DeleteHistoryRequest(stranger, max_id=0, revoke=True))
+    finally:
+        if contact is not None:
+            await sender(functions.contacts.DeleteContactsRequest([contact]))
+    return settings.settings.registration_month

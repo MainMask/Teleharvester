@@ -11,8 +11,8 @@ from bot.routers import accounts, menu, stale
 from bot.services import autoreply
 from bot.services.workspaces import NO_PROJECT, PROJECT_GONE, ProjectMiddleware, Workspaces
 from modules import projects, restricted_workers
-from test_sync import _Callback, _Msg, _SCallback, _State
-from test_worker_order import _write_jsession
+
+from fakes import Callback, Message, State, write_jsession
 
 SETTINGS = ns(api_id=1, api_hash="h")
 
@@ -21,7 +21,7 @@ def _project(name, phones=()):
     project = projects.add(name, [])
     os.makedirs(projects.sessions_dir(project))
     for phone in phones:
-        _write_jsession(Path(projects.sessions_dir(project)), phone, f"w{phone}")
+        write_jsession(Path(projects.sessions_dir(project)), phone, f"w{phone}")
     return project
 
 
@@ -119,7 +119,7 @@ def test_a_project_s_button_acts_on_its_own_project_whichever_the_chat_is_in(mon
     for data in (FunctionCB(key="reactions", project=green.id), MenuCB(action=MenuAction.PROXY, project=green.id),
                  NavCB(screen="💬 Активность", project=green.id)):
         workspaces.open(5, blue)
-        state = _State({"link": "t.me/blue/1"})  # a form under way in Blue
+        state = State({"link": "t.me/blue/1"})  # a form under way in Blue
         state.state = "Reactions:link"
         workspace, alerts = _through(middleware, data, state)
         assert workspace is workspaces.get(green.id) and workspaces.current[5] == green.id and not alerts
@@ -127,7 +127,7 @@ def test_a_project_s_button_acts_on_its_own_project_whichever_the_chat_is_in(mon
     assert closed == [5, 5, 5]  # a sign-in by phone waiting for its code: Blue's, closed
 
     # one of the current project: nothing left
-    state = _State({"link": "t.me/green/1"})
+    state = State({"link": "t.me/green/1"})
     state.state = "Reactions:link"
     assert _through(middleware, MenuCB(action=MenuAction.PROXY, project=green.id), state)[0] is workspaces.get(green.id)
     assert state.state == "Reactions:link"
@@ -137,7 +137,7 @@ def test_a_button_of_a_project_deleted_since_says_so():
     green = _project("Green")
     workspaces = _workspaces(green)
     workspaces.open(5, green)
-    workspace, alerts = _through(ProjectMiddleware(workspaces), MenuCB(action=MenuAction.PROXY, project=99), _State())
+    workspace, alerts = _through(ProjectMiddleware(workspaces), MenuCB(action=MenuAction.PROXY, project=99), State())
     assert workspace is None and alerts == [PROJECT_GONE] and workspaces.current[5] == green.id
 
 
@@ -146,9 +146,9 @@ def test_status_shows_every_project_s_jobs_by_name_and_stops_each_by_its_button(
     workspaces = _workspaces(green, blue)
     workspaces.get(green.id).manager.acquire("Рассылка", timeout=0)
     workspaces.get(blue.id).analyses.acquire("Анализ", timeout=0)
-    msg = _Msg("/status")
+    msg = Message("/status")
     asyncio.run(menu.status(msg, workspaces))
-    [(text, markup)] = msg.answers  # one message, every project's jobs in it
+    [(text, markup)] = msg.shown  # one message, every project's jobs in it
     assert text == "<b>📊 Задачи</b> — выполняется: 2\n\n▶️ 📁 Green · Рассылка\n\n▶️ 📁 Blue · Анализ"
     # a dialog that can be left (as the report's choice: both acquired so here) has its ⏹ too
     assert [b.text for row in markup.inline_keyboard for b in row] == [
@@ -164,7 +164,7 @@ def test_status_shows_every_project_s_jobs_by_name_and_stops_each_by_its_button(
 
 def _tap(handler, scope, value, state, *deps):
     """A button of a ticks list (its scope, value); the callback, with what it answered and edited."""
-    callback, answers = _SCallback(), []
+    callback, answers = Callback(), []
 
     async def answer(text=None, **kwargs):
         answers.append(text)
@@ -186,7 +186,7 @@ def test_workers_are_ticked_and_moved_to_another_project_with_their_restrictions
     restricted_workers.save([old])
     autoreply.save_replied({f"{old}:42": "2026-01-01 10:00:00", "elsewhere:7": "2026-01-01 10:00:00"})
     source.pool.polling = os.path.join(projects.sessions_dir(green), "113.jsession")  # the auto-reply polls it now
-    state, callback = _State(), _SCallback()
+    state, callback = State(), Callback()
     asyncio.run(accounts.move.move_start(callback, state, source.pool))
     text, markup = callback.message.edits[0]  # in 🤖 Аккаунты' place
     assert text.endswith("Отмечено: 0 из 3")
@@ -200,7 +200,7 @@ def test_workers_are_ticked_and_moved_to_another_project_with_their_restrictions
     assert text.endswith("Отмечено: 3 из 3") and _ticks(markup)[0] == "✅ W (@w111)"
     callback, _ = _tap(accounts.move.move_pick, "mv_out", "go", state, source)
     text, markup = callback.message.edits[0]
-    assert text == "Куда перенести отмеченных (3)?" and _ticks(markup) == ["📁 Blue", "📦 В свободные", "✖️ Отмена"]
+    assert text == "Куда перенести отмеченных (3)?" and _ticks(markup) == ["📁 Blue", "🆓 В свободные", "✖️ Отмена"]
 
     callback, _ = _tap(accounts.move.move_to, "mv_to", str(blue.id), state, source.pool, source, workspaces)
     assert callback.message.edits[0][0] == ("✅ Перенесено в проект «Blue»: 2 из 3.\n\nНе перенесены:\n"
@@ -220,17 +220,17 @@ def test_the_projects_to_move_to_come_a_page_at_a_time():
     green = _project("Green", ["111"])
     others = [projects.add(f"P{i:02}", []) for i in range(25)]
     workspaces = _workspaces(green)
-    source, state = workspaces.get(green.id), _State()
-    asyncio.run(accounts.move.move_start(_SCallback(), state, source.pool))
+    source, state = workspaces.get(green.id), State()
+    asyncio.run(accounts.move.move_start(Callback(), state, source.pool))
     _tap(accounts.move.move_pick, "mv_out", "all", state, source)
     callback, _ = _tap(accounts.move.move_pick, "mv_out", "go", state, source)
     buttons = _ticks(callback.message.edits[0][1])
     assert buttons[:2] == ["📁 P00", "📁 P01"] and "📁 P20" not in buttons
-    assert buttons[-5:] == ["◀️", "📄 стр. 1/2", "▶️", "📦 В свободные", "✖️ Отмена"]
+    assert buttons[-5:] == ["◀️", "📄 стр. 1/2", "▶️", "🆓 В свободные", "✖️ Отмена"]
 
     callback, _ = _tap(accounts.move.move_to, "mv_to", "pg.1", state, source.pool, source, workspaces)
-    buttons = _ticks(callback.message.edited[0])
-    assert buttons[0] == "📁 P20" and "📁 P19" not in buttons and buttons[-2:] == ["📦 В свободные", "✖️ Отмена"]
+    buttons = _ticks(callback.message.markups[0])
+    assert buttons[0] == "📁 P20" and "📁 P19" not in buttons and buttons[-2:] == ["🆓 В свободные", "✖️ Отмена"]
     assert state.data["move_chosen"]  # a page turned: nothing moved, the step goes on
 
     callback, _ = _tap(accounts.move.move_to, "mv_to", str(others[21].id), state, source.pool, source, workspaces)
@@ -241,12 +241,12 @@ def test_free_accounts_are_ticked_into_the_project():
     green = _project("Green")
     os.makedirs(projects.FREE_DIR)
     for phone in ("331", "332", "333"):
-        _write_jsession(Path(projects.FREE_DIR), phone, f"free{phone}")
+        write_jsession(Path(projects.FREE_DIR), phone, f"free{phone}")
     workspace = _workspaces(green).get(green.id)
-    state, callback = _State(), _SCallback()
+    state, callback = State(), Callback()
     asyncio.run(accounts.move.free_start(callback, state))
     text, markup = callback.message.edits[0]  # in ➕ Добавить's place
-    assert "<b>📦 Из свободных</b>" in text and text.endswith("Отмечено: 0 из 3")
+    assert "<b>🆓 Из свободных</b>" in text and text.endswith("Отмечено: 0 из 3")
     assert _ticks(markup)[:3] == ["⬜ @free331 · +331", "⬜ @free332 · +332", "⬜ @free333 · +333"]
 
     for index in ("0", "2"):
@@ -261,15 +261,15 @@ def test_a_project_with_a_job_or_with_workers_is_not_deleted():
 
     green = _project("Green", ["111"])
     workspaces = _workspaces(green)
-    state = _State({"delete_name": "Green", "delete_token": "t"})
+    state = State({"delete_name": "Green", "delete_token": "t"})
     workspaces.get(green.id).scrapes.acquire("Скрап", timeout=0)
-    callback = _Callback()
+    callback = Callback()
     asyncio.run(router.project_delete(callback, ChoiceCB(scope="prj_del", value="yt"), state, workspaces))
     assert callback.alerts == ["⛔ Занято: идёт «Скрап». Дождитесь окончания или остановите в 📊 Задачи."]
     assert not callback.message.answers
 
     workspaces.get(green.id).scrapes.release()
-    callback = _SCallback()
+    callback = Callback()
     asyncio.run(router.project_delete(callback, ChoiceCB(scope="prj_del", value="yt"), state, workspaces))
     assert "аккаунтов: 1" in callback.message.answers[0][0] and workspaces.get(green.id) is not None
     assert [p.name for p in projects.load()] == ["Green"]

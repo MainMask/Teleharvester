@@ -8,7 +8,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
 from bot.callbacks import ChoiceCB
-from bot.keyboards.common import cancel_kb, choice_kb, page_of, paged_kb, scrape_kb
+from bot.keyboards.common import cancel_kb, choice_kb, page_of, paged_kb, stop_kb
 from bot.routers._common import pick_from, require_text, send_chunked, stale_tap
 from bot.routers.scraping import common
 from bot.services import scraping
@@ -19,9 +19,8 @@ from bot.states import Verify
 from modules import projects, scraped_files
 from modules.registry import title
 from modules.scraper_creds import build_credentials
-from scraper.scrape import (
-    bad_channels, bad_channels_text, chat_block, parse_date,
-)
+from scraper.channels import bad_channels, bad_channels_text, chat_block, started
+from scraper.scrape import parse_date
 from scraper.verify import VerifyParams
 
 router = Router()
@@ -87,7 +86,7 @@ async def _ask_channel(message: Message, state: FSMContext, pool: WorkerPool, pe
         labels = [f"{'⚠️' if b else '📢'} {name}" for name, b in zip(names, bad)]
     if any(bad):
         # why, numbered in the buttons' order; on their own: a hundred of them would not fit with the prompt
-        await send_chunked(message, "", [chat_block(i, info, html=True) for i, info in enumerate(infos, 1)
+        await send_chunked(message, "", [chat_block(i, info) for i, info in enumerate(infos, 1)
                                          if info.problem])
         text += "\n\n⚠️ — канал сейчас не читается, почему — выше."
     await state.update_data(channel_labels=labels)  # a page of the buttons is drawn again from them
@@ -160,18 +159,12 @@ async def verify_channel(message: Message, state: FSMContext, pool: WorkerPool, 
 
 
 async def _ask_verify_dmin(message: Message, state: FSMContext, deps: dict | None = None):
-    await state.set_state(Verify.date_min)
-    await message.answer(common.DATE_MIN_ASK, reply_markup=cancel_kb(Verify.date_min))
+    await common.ask_date_min(message, state, Verify.date_min)
 
 
 @router.message(Verify.date_min)
 async def verify_dmin(message: Message, state: FSMContext):
-    date_min = await require_text(message)
-    if not await common.date_or_ask(message, date_min):
-        return
-    await state.update_data(date_min=date_min)
-    await state.set_state(Verify.date_max)
-    await message.answer(common.DATE_MAX_ASK, reply_markup=cancel_kb(Verify.date_max))
+    await common.date_min_given(message, state, Verify.date_max)
 
 
 @router.message(Verify.date_max)
@@ -183,7 +176,7 @@ async def verify_run(message: Message, state: FSMContext, pool: WorkerPool, pers
 
     data = await state.get_data()
     if parse_date(data["date_min"]) > parse_date(date_max, end_of_day=True):  # the step stays, as the scrape's
-        await message.answer("Дата «с» позже даты «по». Пришлите дату «по» ещё раз:")
+        await message.answer(common.DATES_REVERSED)
         return
     await state.clear()
     await _run_verify(message, scrapes, pool, common.run_account(pool, personal, data.get("account", "")),
@@ -204,7 +197,6 @@ async def _run_verify(message: Message, scrapes: JobManager, pool: WorkerPool, a
             date_min=parse_date(date_min),
             date_max=parse_date(date_max, end_of_day=True),
             output=output,
-            comment_sample=0,
         )
     except (Exception, SystemExit) as err:  # parse_date raises SystemExit on a bad date
         await common.to_collect(message, f"⚠️ Неверные параметры: {err}", scrapes)
@@ -224,8 +216,8 @@ async def _run_verify(message: Message, scrapes: JobManager, pool: WorkerPool, a
     interrupted = False
     bad_input = None
     try:
-        status = await message.answer(common.started(head(title("verify")), html.escape(account.label)),
-                                      parse_mode="HTML", reply_markup=scrape_kb(scrapes.key))
+        status = await message.answer(started(head(title("verify")), html.escape(account.label)),
+                                      parse_mode="HTML", reply_markup=stop_kb(scrapes.key, "scrape_stop"))
 
         # Drop a stale <input>_missed from an earlier run first, so the file existing after
         # the run cleanly means THIS run wrote it (mtime can't tell two runs in one second apart).

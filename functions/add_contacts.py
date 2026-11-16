@@ -5,10 +5,11 @@ from telethon.tl.types import InputUser
 
 from functions.base import TelethonFunction
 from functions.base.base import SKIPPED, AccountLimited
-from modules import contacts_ledger, parquet_db
+from modules import contacts_ledger, parquet_db, stop_list
 from modules.account_limits import DailyCounter
 
 
+STOPPED = "🚫 Пропущено из стоп-листа (просили не писать)"
 LEDGER_SAVE_EVERY = 25  # buffered like the mailing stats; run() always flushes the tail
 
 
@@ -101,6 +102,9 @@ class AddContactsFunc(TelethonFunction):
             self.progress_failed()
             await report("База пуста!")
             return
+        rows, stopped = stop_list.drop(rows, stop_list.load())  # who asked not to be written to: not added either
+        if stopped:
+            await report(f"{STOPPED}: {stopped}")
 
         self.ledger = contacts_ledger.load(self.storage.home)
         await self.check_workers(report)

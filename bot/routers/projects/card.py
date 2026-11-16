@@ -1,4 +1,4 @@
-"""A project's card's screens on its files (registry.PROJECT_FILES: 📥 Сбор, 🎯 База и рассылка, 🛠 Управление):
+"""A project's card's screens on its files (registry.PROJECT_FILES: 📥 Сбор, 🎯 База, 📣 Рассылки, 🛠 Управление):
 their buttons and functions, on the project's files and workers, its own settings (manage.py)."""
 import asyncio
 import os
@@ -11,7 +11,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import CallbackQuery, FSInputFile, Message
 
 from bot.callbacks import FunctionCB, MenuAction, MenuCB
-from bot.routers import audience, mailing, scraping
+from bot.routers import audience, followup, mailing, scraping
 from bot.routers.projects import manage, views
 from bot.services import screens
 from bot.services.workspaces import Workspace, Workspaces
@@ -31,7 +31,6 @@ class Tap:
     state: FSMContext
     project: projects.Project
     workspace: Workspace
-    workspaces: Workspaces
     personal: object
 
     @property
@@ -53,7 +52,7 @@ async def _topup(tap: Tap):
 
 
 async def _region(tap: Tap):
-    """🌍: the project's next region (its content's: 👤 Профиль's lists, the warmup), 🛠 Управление anew in place."""
+    """🌍: the project's next region (its content's: 🪪 Профиль's lists, the warmup), 🛠 Управление anew in place."""
     home = projects.home(tap.project)
     warmup.save_settings(home, warmup.cycle(warmup.load_settings(home), "region"))
     await views.show_screen(tap.message, tap.project, MANAGE)
@@ -68,7 +67,7 @@ async def _base(tap: Tap, kinds: tuple[str, ...], ask):
 
 
 async def _export(tap: Tap):
-    """📦 Скачать базу: 📚 Вся база as a .csv document under 🎯 (the screen stays, as an accounts' ZIP)."""
+    """📦 Скачать базу: 📚 Вся база as a .csv document under 🎯 База (the screen stays, as an accounts' ZIP)."""
     name = tap.project.name
     with tempfile.TemporaryDirectory() as folder:
         path = os.path.join(folder, f"{name}_base.csv")
@@ -90,12 +89,14 @@ ACTIONS = {
     "verify": lambda tap: scraping.verify_project(tap.message, tap.state, tap.project, tap.scraper),
     "analysis": lambda tap: scraping.analysis_project(tap.message, tap.state, tap.project),
     "channels": lambda tap: manage.ask_channels(tap.message, tap.state, tap.project),
-    # 🎯 База и рассылка
+    # 🎯 База
     "upload": lambda tap: manage.ask_upload(tap.message, tap.state, tap.project),
     "clearbase": lambda tap: manage.offer_clear(tap.message, tap.state, tap.project),
+    "exportbase": _export,
+    # 📣 Рассылки
     "addcontacts": lambda tap: _base(tap, ("participants",), audience.ask_base),
     "pmmailing": lambda tap: _base(tap, ("participants", "list"), mailing.ask_recipients),
-    "exportbase": _export,
+    "followup": lambda tap: followup.ask(tap.message, tap.state),
     # 🛠 Управление
     "region": _region,
     "rename": lambda tap: manage.ask_rename(tap.message, tap.state, tap.project),
@@ -120,7 +121,7 @@ async def _press(callback: CallbackQuery, key: str, state: FSMContext, workspace
         why = scraping.common.NO_ACCOUNTS
     await callback.answer(why, show_alert=bool(why))
     if not why:
-        await ACTIONS[key](Tap(callback, state, project, workspace, workspaces, personal))
+        await ACTIONS[key](Tap(callback, state, project, workspace, personal))
 
 
 @router.callback_query(MenuCB.filter(F.action.in_(CARD_ACTIONS)))

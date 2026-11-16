@@ -46,7 +46,7 @@ async def analysis_project(message: Message, state: FSMContext, project):
     await state.clear()
     # its buttons carry the token, as a card's: an older menu's must not act on this one
     token = secrets.token_hex(4)
-    await state.update_data(only_project=project.name, analysis_project=project.id, analysis_token=token)
+    await state.update_data(only_project=project.name, analysis_token=token)
     await message.edit_text(_analysis_text(project.name), parse_mode="HTML",  # in 📥 Сбор's place
                             reply_markup=_tools_kb(token, project.id))
 
@@ -138,8 +138,7 @@ async def _clear_keeping_menu(state: FSMContext):
     data = await state.get_data()
     await state.clear()
     if data.get("analysis_token"):
-        await state.update_data(only_project=data["only_project"], analysis_project=data.get("analysis_project", 0),
-                                analysis_token=data["analysis_token"])
+        await state.update_data(only_project=data["only_project"], analysis_token=data["analysis_token"])
 
 
 async def _run_analysis(message: Message, analyses: JobManager, tool: str, path, data: dict):
@@ -164,7 +163,7 @@ async def _run_analysis(message: Message, analyses: JobManager, tool: str, path,
         text, file_path = await scraping.do_analysis(tool, path, data)
         if tool == "read":
             await message.answer(text, parse_mode="HTML")
-            await common.to_collect(message, f"✅ {label}: готово.", analyses)
+            await common.to_collect(message, f"✅ Готово: {label}", analyses)
             return
     except (Exception, SystemExit) as err:  # scraper.analysis raises SystemExit on bad input
         await common.to_collect(message, f"⚠️ Ошибка: {err}", analyses)
@@ -180,10 +179,10 @@ async def _run_analysis(message: Message, analyses: JobManager, tool: str, path,
         files = scraping.new_files(out_dir, before, (Path(output).name,))
         if files:
             await common.send_files(message.bot, message.chat.id, files)
-        await common.to_collect(message, f"✅ {label}: готово." if files else f"✅ {label}: ничего не найдено.",
+        await common.to_collect(message, f"✅ Готово: {label}" if files else f"✅ Готово: {label} — ничего не найдено.",
                                 analyses)
         return
 
     if file_path and os.path.exists(file_path):
         await common.send_files(message.bot, message.chat.id, [file_path])
-    await common.to_collect(message, f"✅ {label}: готово.", analyses)
+    await common.to_collect(message, f"✅ Готово: {label}", analyses)

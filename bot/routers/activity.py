@@ -14,7 +14,7 @@ from bot.services.screens import head
 from bot.states import PollVote, Reactions
 from functions.reactions import ReactionsFunc
 from modules.registry import ACTIVITY, title
-from scraper.scrape import CHAT_LOOKUP_TIMEOUT
+from scraper.channels import CHAT_LOOKUP_TIMEOUT
 
 router = Router()
 

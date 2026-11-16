@@ -17,13 +17,14 @@ from aiogram.types import CallbackQuery, Message
 from bot.callbacks import ChoiceCB, MenuAction, MenuCB
 from bot.keyboards.common import cancel_kb, choice_kb
 from bot.keyboards.menu import back_kb
-from bot.routers._common import MAX_MESSAGE, busy_step, busy_tap, delete_quietly, download, fit_lines, start_form
+from bot.routers._common import (MAX_MESSAGE, busy_step, busy_tap, delete_quietly, download, fit_lines, start_form,
+                                 typed_batch)
 from bot.routers.accounts.proxies import rebalance_now
 from bot.services.delegation import WorkerPool
 from bot.services.screens import head
 from bot.services.jobs import JobManager, busy
 from bot.states import ImportFiles
-from modules import login, projects, session_import, tdata_import
+from modules import batches, login, outreach, profile_done, projects, session_import, tdata_import
 from modules.registry import ADD, title
 
 router = Router()
@@ -32,17 +33,65 @@ MAX_FILE_SIZE = 20 * 1024 * 1024  # the Bot API gives files up to 20 MB
 SUFFIXES = (".zip", ".session", ".json")
 
 
+FILES_ASK = ("— пришлите ZIP с папкой tdata (Telegram Desktop), "
+             "файлы <code>.session</code> (Telethon) вместе с <code>.json</code> того же имени — выделите их вместе — "
+             "или ZIP с ними; можно несколько сразу. "
+             "Пароль 2FA к tdata можно положить в его ZIP файлом .txt (например <code>2fa.txt</code>: пароль или "
+             "<code>2fa: пароль</code>); без него бот спросит пароль.")
+
+
 @router.callback_query(MenuCB.filter(F.action == MenuAction.FILES))
 async def files_start(callback: CallbackQuery, state: FSMContext, manager: JobManager):
     if await busy_tap(callback, manager):
         return
-    await start_form(  # a prompt for files: a new message, ➕ Добавить's menu stays
-        callback, state, ImportFiles.files,
-        f"{head(title('files'))} — пришлите ZIP с папкой tdata (Telegram Desktop), "
-        "файлы <code>.session</code> (Telethon) вместе с <code>.json</code> того же имени — выделите их вместе — "
-        "или ZIP с ними; можно несколько сразу. "
-        "Пароль 2FA к tdata можно положить в его ZIP файлом .txt (например <code>2fa.txt</code>: пароль или "
-        "<code>2fa: пароль</code>); без него бот спросит пароль.")
+    await start_form(  # a prompt: a new message, ➕ Добавить's menu stays
+        callback, state, ImportFiles.batch,
+        f"{head(title('files'))} — 🏷 партия: сколько заплатили и у кого, одним сообщением — "
+        "<code>3000 ПродавецX</code> (или только название). Цена уйдёт в 💸 Расходы проекта, а в "
+        "«🤖 Аккаунты → 🏷 Партии» будет видно, сколько аккаунтов партии живут и во что обходятся отправка и лид:",
+        markup=choice_kb("batch_none", [("⏭ Без партии", "go")]))
+
+
+async def _ask_files(message: Message, state: FSMContext, batch: str | None):
+    await state.set_state(ImportFiles.files)
+    await state.update_data(batch=batch)
+    await message.answer(f"{head(title('files'))}{f' · 🏷 {html.escape(batch)}' if batch else ''} {FILES_ASK}",
+                         parse_mode="HTML", reply_markup=cancel_kb(ImportFiles.files))
+
+
+@router.callback_query(ImportFiles.batch, ChoiceCB.filter(F.scope == "batch_none"))
+async def batch_none(callback: CallbackQuery, state: FSMContext):
+    await callback.answer()
+    await callback.message.edit_reply_markup(reply_markup=None)
+    await _ask_files(callback.message, state, None)
+
+
+@router.message(ImportFiles.batch)
+async def batch_typed(message: Message, state: FSMContext, pool: WorkerPool):
+    if (parsed := await typed_batch(message, ImportFiles.batch)) is None:
+        return
+    name, amount = parsed
+    try:
+        await asyncio.to_thread(batches.record, pool.storage.home, name, amount)
+    except OSError as err:
+        await message.answer(f"⚠️ Партия не записана: {html.escape(str(err))}. Пришлите ещё раз:",
+                             parse_mode="HTML", reply_markup=cancel_kb(ImportFiles.batch))
+        return
+    if amount:
+        await message.answer(f"💸 {outreach.money(amount)} — в расходах проекта («аккаунты: {html.escape(name)}»).",
+                             parse_mode="HTML")
+    await _ask_files(message, state, name)
+
+
+def _tag(pool: WorkerPool, batch: str | None, paths: list[str]):
+    """The new workers `paths` are the batch's (modules/batches.py); a failure there never fails the import."""
+    if not batch:
+        return
+    for path in paths:
+        try:
+            batches.tag(profile_done.worker_key(pool.storage, path), batch)
+        except OSError:
+            pass
 
 
 async def _received(message: Message, album) -> dict[str, bytes]:
@@ -89,22 +138,26 @@ async def files_sent(message: Message, state: FSMContext, pool: WorkerPool, mana
             except ValueError as err:
                 await message.answer(f"⚠️ {name}: {err}.")
         if session_import.collect(tmp_dir):
-            await _import_sessions(message, pool, manager, tmp_dir)
+            await _import_sessions(message, pool, manager, tmp_dir, (await state.get_data()).get("batch"))
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
     await _run(message, state, pool, manager, queue)
 
 
-async def _import_sessions(message: Message, pool: WorkerPool, manager: JobManager, root: str):
-    """The .session files under `root` into the project, their outcome said."""
+async def _import_sessions(message: Message, pool: WorkerPool, manager: JobManager, root: str, batch: str | None):
+    """The .session files under `root` into the project (`batch`: theirs, modules/batches.py), their outcome said."""
     if not manager.acquire(title("files"), cancelable=False, timeout=0):  # taken since the check: said, the files again
         await message.answer(f"{busy(manager.label)}\nКогда она закончится, пришлите файлы .session ещё раз.")
         return
     try:
         await message.answer("Импортирую .session…")
-        added, failed = await session_import.import_all(root, pool.storage)
-        lines = [f"✅ Воркеров из .session добавлено: {len(added)}",
-                 *(f"• {html.escape(projects.account_label(path))}" for path in added)]
+        problems = {}
+        added, failed = await session_import.import_all(root, pool.storage, problems)
+        _tag(pool, batch, added)
+        lines = [f"✅ Воркеров из .session добавлено: {len(added)}"]
+        for path in added:  # with what its setup missed, if anything
+            lines += [f"• {html.escape(projects.account_label(path))}",
+                      *(f"  ⚠️ {html.escape(problem)}" for problem in problems.get(path, []))]
         if failed:
             lines += ["", f"⚠️ Не добавлено: {len(failed)}",
                       *(f"• {html.escape(name)} — {html.escape(why)}" for name, why in failed)]
@@ -161,7 +214,8 @@ async def _run(message: Message, state: FSMContext, pool: WorkerPool, manager: J
             await message.answer(f"🔐 Пришлите пароль 2FA аккаунта{more} (сообщение удалю) или нажмите «⏭ Без "
                                  "пароля»:", reply_markup=cancel_kb(ImportFiles.password, no_password))
             return
-        if not await _import(message, pool, manager, queue[0], password, typed):  # busy: the step stays
+        batch = (await state.get_data()).get("batch")
+        if not await _import(message, pool, manager, queue[0], password, typed, batch):  # busy: the step stays
             await state.update_data(queue=queue)
             await busy_step(message, manager, ADD,
                             "пришлите пароль ещё раз" if typed else "пришлите архив tdata ещё раз")
@@ -174,9 +228,9 @@ async def _run(message: Message, state: FSMContext, pool: WorkerPool, manager: J
 
 
 async def _import(message: Message, pool: WorkerPool, manager: JobManager, zip_bytes: bytes, password: str | None,
-                  typed: bool) -> bool:
-    """One uploaded tdata into the project: a worker on one of its proxies; its outcome said. False, nothing done,
-    while the project's slot is busy."""
+                  typed: bool, batch: str | None = None) -> bool:
+    """One uploaded tdata into the project: a worker on one of its proxies (`batch`: its, modules/batches.py); its
+    outcome said. False, nothing done, while the project's slot is busy."""
     if not manager.acquire("📥 Импорт tdata", cancelable=False, timeout=0):
         return False
 
@@ -200,7 +254,8 @@ async def _import(message: Message, pool: WorkerPool, manager: JobManager, zip_b
 
         await message.answer("Импортирую аккаунт…" if typed or password is None
                              else "🔐 Пароль 2FA взят из .txt в архиве. Импортирую аккаунт…")
-        phone = await tdata_import.convert(tdata_dir, proxy, password, pool.storage.directory)
+        problems = []
+        phone = await tdata_import.convert(tdata_dir, proxy, password, pool.storage.directory, problems)
 
         if phone is None:
             await message.answer("⚠️ Аккаунт не авторизован — импорт отменён.")
@@ -212,6 +267,7 @@ async def _import(message: Message, pool: WorkerPool, manager: JobManager, zip_b
         if session is None:
             await message.answer(f"ℹ️ Аккаунт +{phone} уже есть в проекте — файл не изменён.")
             return True
+        _tag(pool, batch, [os.path.join(pool.storage.directory, f"{phone}.jsession")])
 
         # its number was unknown before it connected: now every account of the project onto its country's proxy
         geo = await rebalance_now(pool)
@@ -223,7 +279,8 @@ async def _import(message: Message, pool: WorkerPool, manager: JobManager, zip_b
             f"📱 Номер: +{phone}\n"
             f"🔐 2FA: {'да' if saved.password else 'нет'}\n"
             f"🌐 Прокси: {proxy_note}\n"
-            f"🤖 Воркеров в проекте: {pool.count()}" + (f"\n{geo}" if geo else ""),
+            f"🤖 Воркеров в проекте: {pool.count()}" + "".join(f"\n⚠️ {problem}" for problem in problems)
+            + (f"\n{geo}" if geo else ""),
         )
     except Exception as err:
         await message.answer(f"⚠️ Ошибка импорта: {err}")

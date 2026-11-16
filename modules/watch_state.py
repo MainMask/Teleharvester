@@ -1,4 +1,4 @@
-"""🆕 Комментарии — к новым постам of a project kept on disk while they run, so a bot restart continues them:
+"""🆕 Комменты к новым постам of a project kept on disk while they run, so a bot restart continues them:
 what they were started with — the chat, the channels, the comments a post, the pause, the message or its variants —
 and the newest post seen of each channel. In the project's folder: watch.json, the message's media in
 watch_media/ (tmp/broadcast is swept at every start)."""

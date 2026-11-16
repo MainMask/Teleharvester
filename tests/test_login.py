@@ -2,28 +2,30 @@
 bot/routers/login.py; the codes, from an account's card: bot/routers/accounts/card.py)."""
 
 import asyncio
-import conftest
 import json
-import types
 from collections import Counter
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace as ns
 
 import pytest
 from telethon import errors
 from telethon.tl.types.auth import SentCodeTypeApp
 
 from bot.callbacks import MenuAction, MenuCB
-from bot.routers import accounts, login as router
+from bot.routers import accounts
+from bot.routers import login as router
+from bot.routers._common import STALE_BUTTON
 from bot.services import login as logins
 from bot.states import AddByPhone
 from modules import login as sign_in
+from modules.generators.linux import LinuxAPI
+from modules.generators.telegram_android import TelegramAppAPI
 from modules.types.proxy import Proxy
 
+import conftest
+from fakes import Callback, Message, State
+
 NOW = datetime(2026, 10, 6, 12, 0, tzinfo=timezone.utc)
-
-
-def ns(**kw):
-    return types.SimpleNamespace(**kw)
 
 
 @pytest.fixture(autouse=True)
@@ -160,7 +162,8 @@ class _Client:
         self.me = me or ns(id=555, phone="79991234567", first_name="Ann", last_name=None, username="ann")
         self.connected = self.logged_out = False
         self.codes_sent = 0
-        self.signed = []
+        self.signed, self.requests = [], []
+        self.setup_error = None  # raised by every request of the new worker's setup
         self.api_id, self.api_hash = 6, "hash"
         self._init_request = ns(device_model="Pixel", app_version="8.8.5", system_version="10 Q (29)",
                                 system_lang_code="en", lang_pack="")
@@ -185,6 +188,11 @@ class _Client:
     async def log_out(self):
         self.logged_out = True
 
+    async def __call__(self, request):
+        self.requests.append(request)
+        if self.setup_error:
+            raise self.setup_error
+
 
 class _Storage:
     directory = "sessions"
@@ -194,7 +202,6 @@ class _Storage:
         self.phones = set(phones)
         self.jsessions_paths = {f"p{i}": ns(account=ns(proxy=p)) for i, p in enumerate(proxies)}
         self.added = []
-        self.json_sessions = []
 
     def is_phone_exists(self, phone):
         return phone in self.phones
@@ -204,48 +211,13 @@ class _Storage:
         return object()
 
 
-class _Msg:
-    def __init__(self, text=None, chat_id=7):
-        self.text, self.chat = text, ns(id=chat_id)
-        self.answers, self.deleted = [], False
-
-    async def answer(self, text, **kw):
-        self.answers.append(text)
-
-    async def edit_text(self, text, **kw):
-        self.answers.append(text)
-
-    async def delete(self):
-        self.deleted = True
-
-
-class _State:
-    def __init__(self, **data):
-        self.state, self.cleared, self.data = None, False, data
-
-    async def set_state(self, state):
-        self.state = state
-
-    async def get_state(self):
-        return getattr(self.state, "state", self.state)
-
-    async def get_data(self):
-        return dict(self.data)
-
-    async def update_data(self, **kw):
-        self.data.update(kw)
-
-    async def clear(self):
-        self.state, self.cleared, self.data = None, True, {}
-
-
 def _start(monkeypatch, client, storage=None, personal=None, proxy=None, role="worker"):
     """phone_input with `client` as the new sign-in's client; (state, pool, msg)."""
     storage = storage or _Storage()
     pool = ns(storage=storage, count=lambda: len(storage.added))
     monkeypatch.setattr(sign_in, "new_client", lambda p: (client, ns(lang_pack="android")))
     monkeypatch.setattr(sign_in.tdata_import, "load_proxies", lambda path: [proxy] if proxy else [])
-    state, msg = _State(role=role), _Msg("+7 999 123 45 67")
+    state, msg = State({"role": role}), Message("+7 999 123 45 67", chat_id=7)
 
     async def go():
         await router.phone_input(msg, state, pool, personal)
@@ -254,7 +226,7 @@ def _start(monkeypatch, client, storage=None, personal=None, proxy=None, role="w
 
 
 def _send(handler, text, state, pool, personal=None):
-    msg = _Msg(text)
+    msg = Message(text, chat_id=7)
 
     async def go():
         await handler(msg, state, pool, personal)
@@ -266,7 +238,7 @@ def test_signs_in_saves_and_joins_the_pool(monkeypatch, tmp_path):
     proxy = Proxy("socks5", "1.1.1.1", 1080, "u", "p")
     client = _Client()
     state, pool, msg = _start(monkeypatch, client, proxy=proxy)
-    assert state.state == AddByPhone.code and client.codes_sent == 1 and "1 2 3 4 5" in msg.answers[-1]
+    assert state.state == AddByPhone.code and client.codes_sent == 1 and "1 2 3 4 5" in msg.texts[-1]
 
     reply = _send(router.code_input, "1 2-3 4 5", state, pool)
 
@@ -276,7 +248,70 @@ def test_signs_in_saves_and_joins_the_pool(monkeypatch, tmp_path):
     assert saved["application"]["lang_pack"] == "android" and saved["account"]["user_id"] == 555
     assert pool.storage.added == ["sessions/79991234567.jsession"]
     assert logins._logins == {} and not client.connected and state.cleared
-    assert "Аккаунт добавлен" in reply.answers[-1]
+    assert "Аккаунт добавлен" in reply.texts[-1]
+    # set up as an imported worker: no personal channel, the number hidden
+    assert client.requests == [request for _, request in sign_in.tdata_import.NEW_WORKER_SETUP]
+
+
+def test_a_worker_s_batch_is_asked_first_and_kept_only_once_it_is_in(monkeypatch, tmp_path):
+    from bot.callbacks import MenuAction, MenuCB
+    from modules import batches, costs
+
+    callback, state = Callback(), State()
+    asyncio.run(router.phone_role(callback, MenuCB(action=MenuAction.BY_PHONE), state, ns(project_id=3)))
+    assert state.state == AddByPhone.batch and "🏷 партия" in callback.message.texts[-1]
+    msg = Message("50 ПродавецX")
+    asyncio.run(router.batch_typed(msg, state))
+    assert state.state == AddByPhone.phone and state.data["batch"] == ["ПродавецX", 50]
+    assert "🏷 ПродавецX" in msg.texts[-1] and costs.load(conftest.home()) == []  # not in yet: nothing spent
+
+    client = _Client()
+    monkeypatch.setattr(sign_in, "new_client", lambda p: (client, ns(lang_pack="android")))
+    monkeypatch.setattr(sign_in.tdata_import, "load_proxies", lambda path: [])
+    storage = _Storage()
+    pool = ns(storage=storage, count=lambda: len(storage.added))
+    _send(router.phone_input, "+7 999 123 45 67", state, pool)
+    reply = _send(router.code_input, "12345", state, pool)
+    assert "🏷 Партия: ПродавецX · 💸 50 в расходах проекта" in reply.texts[-1]
+    assert costs.load(conftest.home())[0]["note"] == "аккаунты: ПродавецX"
+    assert batches._load()["accounts"]["555"] == {"batch": "ПродавецX"}
+
+    msg = Message("-5 ошибка")
+    asyncio.run(router.batch_typed(msg, State(state=AddByPhone.batch)))
+    assert msg.texts[-1] == batches.NEGATIVE
+
+
+def test_a_personal_account_is_asked_no_batch():
+    from bot.callbacks import MenuAction, MenuCB
+
+    callback, state = Callback(), State()
+    asyncio.run(router.phone_role(callback, MenuCB(action=MenuAction.PERSONAL), state, ns(project_id=3)))
+    assert state.state == AddByPhone.phone
+
+
+def test_what_the_setup_missed_is_in_the_summary(monkeypatch, tmp_path):
+    client = _Client()
+    client.setup_error = RuntimeError("FLOOD")
+    state, pool, _ = _start(monkeypatch, client)
+
+    reply = _send(router.code_input, "12345", state, pool)
+
+    assert pool.storage.added == ["sessions/79991234567.jsession"]  # added all the same
+    assert "Аккаунт добавлен" in reply.texts[-1] and "⚠️ не удалось скрыть номер: FLOOD" in reply.texts[-1]
+
+
+def test_a_hung_setup_is_timed_out_and_told(monkeypatch, tmp_path):
+    monkeypatch.setattr(sign_in, "FETCH_TIMEOUT", 0.01)
+
+    async def hang(client, phone):
+        await asyncio.sleep(1)
+    monkeypatch.setattr(sign_in.tdata_import, "set_up_new_worker", hang)
+    state, pool, _ = _start(monkeypatch, _Client())
+
+    reply = _send(router.code_input, "12345", state, pool)
+
+    assert pool.storage.added == ["sessions/79991234567.jsession"]
+    assert "⚠️ Telegram не ответил" in reply.texts[-1] and "не настроены" in reply.texts[-1]
 
 
 def test_two_step_password(monkeypatch, tmp_path):
@@ -287,7 +322,7 @@ def test_two_step_password(monkeypatch, tmp_path):
     _send(router.code_input, "12345", state, pool)
     assert state.state == AddByPhone.password
     wrong = _send(router.password_input, "bad", state, pool)
-    assert "Неверный пароль" in wrong.answers[-1] and wrong.deleted
+    assert "Неверный пароль" in wrong.texts[-1] and wrong.deleted
     _send(router.password_input, " my pass ", state, pool)
 
     saved = json.loads((tmp_path / "sessions" / "79991234567.jsession").read_text())
@@ -298,16 +333,16 @@ def test_wrong_code_keeps_the_sign_in(monkeypatch):
     client = _Client([errors.PhoneCodeInvalidError(request=None)])
     state, pool, _ = _start(monkeypatch, client)
     reply = _send(router.code_input, "11111", state, pool)
-    assert "Неверный код" in reply.answers[-1] and 7 in logins._logins and client.connected
+    assert "Неверный код" in reply.texts[-1] and 7 in logins._logins and client.connected
 
 
 def test_expired_code_offers_a_new_one(monkeypatch):
     client = _Client([errors.PhoneCodeExpiredError(request=None)])
     state, pool, _ = _start(monkeypatch, client)
     reply = _send(router.code_input, "11111", state, pool)
-    assert "истёк" in reply.answers[-1] and 7 in logins._logins
+    assert "истёк" in reply.texts[-1] and 7 in logins._logins
 
-    callback = ns(message=_Msg(), answer=lambda *a, **k: asyncio.sleep(0))
+    callback = Callback(Message(chat_id=7))
     asyncio.run(router.phone_resend(callback, state))
     assert client.codes_sent == 2 and state.state == AddByPhone.code
 
@@ -317,11 +352,11 @@ def test_a_resend_after_the_flow_was_left_ends_the_sign_in(monkeypatch):
     state, _, _ = _start(monkeypatch, client, role=sign_in.PERSONAL)
     asyncio.run(state.clear())  # a menu button: the role is gone, the sign-in still waits
 
-    callback = ns(message=_Msg(), answer=lambda *a, **k: asyncio.sleep(0))
+    callback = Callback(Message(chat_id=7))
     asyncio.run(router.phone_resend(callback, state))
     # no code step without its role: a personal account would be saved as a worker
     assert state.state is None and client.codes_sent == 1
-    assert "Вход устарел" in callback.message.answers[-1]
+    assert "Вход устарел" in callback.message.texts[-1]
     assert 7 not in logins._logins and not client.connected
 
 
@@ -333,9 +368,9 @@ def test_a_hung_resend_is_timed_out(monkeypatch):
     async def hang(phone):
         await asyncio.sleep(1)
     client.send_code_request = hang
-    callback = ns(message=_Msg(), answer=lambda *a, **k: asyncio.sleep(0))
+    callback = Callback(Message(chat_id=7))
     asyncio.run(router.phone_resend(callback, state))
-    assert callback.message.answers[-1] == "⚠️ Код не отправлен: TimeoutError." and 7 in logins._logins
+    assert callback.message.texts[-1] == "⚠️ Код не отправлен: TimeoutError." and 7 in logins._logins
 
 
 def test_a_hung_sign_in_is_timed_out(monkeypatch):
@@ -348,7 +383,7 @@ def test_a_hung_sign_in_is_timed_out(monkeypatch):
         await asyncio.sleep(1)
     client.sign_in = hang
     reply = _send(router.code_input, "1 2 3 4 5", state, pool)
-    assert reply.answers[-1] == "⚠️ Вход не удался: Telegram не ответил вовремя"
+    assert reply.texts[-1] == "⚠️ Вход не удался: Telegram не ответил вовремя"
     assert state.cleared and 7 not in logins._logins and not client.connected
 
 
@@ -366,7 +401,7 @@ def test_full_proxies_get_no_code(monkeypatch):
     proxy = Proxy("socks5", "1.1.1.1", 1080, None, None)
     client = _Client()
     state, _, msg = _start(monkeypatch, client, storage=_Storage(proxies=[proxy] * 3), proxy=proxy)
-    assert client.codes_sent == 0 and "прокси заняты" in msg.answers[-1]
+    assert client.codes_sent == 0 and "прокси заняты" in msg.texts[-1]
 
 
 def test_a_file_on_disk_is_not_overwritten(monkeypatch, tmp_path):
@@ -378,21 +413,21 @@ def test_a_file_on_disk_is_not_overwritten(monkeypatch, tmp_path):
     state, pool, _ = _start(monkeypatch, client)
     reply = _send(router.code_input, "12345", state, pool)
     assert existing.read_text() == "OLD" and client.logged_out and pool.storage.added == []
-    assert "не сохранён" in reply.answers[-1]
+    assert "не сохранён" in reply.texts[-1]
 
 
 def test_personal_account_found_after_sign_in_is_logged_out(monkeypatch, tmp_path):
     client = _Client()
     personal = _Storage()
-    personal.json_sessions = [ns(account=ns(account=ns(user_id=555)))]
+    personal.jsessions_paths = {"p": ns(account=ns(account=ns(user_id=555)))}
     state, pool, _ = _start(monkeypatch, client, personal=personal)
     _send(router.code_input, "12345", state, pool, personal)
     assert client.logged_out and pool.storage.added == [] and not (tmp_path / "sessions").exists()
 
 
 def test_the_role_is_asked_before_the_number():
-    callback = ns(message=_Msg(), answer=lambda *a, **k: asyncio.sleep(0))
-    state = _State()
+    callback = Callback(Message(chat_id=7))
+    state = State()
     asyncio.run(router.phone_role(callback, MenuCB(action=MenuAction.PERSONAL, project=1), state, ns(project_id=1)))
     assert state.state == AddByPhone.phone and state.data == {"role": "personal", "project": 1}  # its ⬅️ at the end
 
@@ -407,7 +442,8 @@ def test_personal_signs_in_without_a_proxy_and_stays_out_of_the_pool(monkeypatch
     assert saved["proxy"] is None and saved["account"]["user_id"] == 555
     assert personal.added == [str(tmp_path / "personal_sessions" / "79991234567.jsession")]
     assert pool.storage.added == []
-    assert not (tmp_path / "sessions").exists() and "Личный аккаунт добавлен" in reply.answers[-1]
+    assert not (tmp_path / "sessions").exists() and "Личный аккаунт добавлен" in reply.texts[-1]
+    assert client.requests == []  # the main account's profile is left as it is
 
 
 def test_personal_2fa_password_is_not_kept(monkeypatch, tmp_path):
@@ -417,7 +453,7 @@ def test_personal_2fa_password_is_not_kept(monkeypatch, tmp_path):
     reply = _send(router.password_input, "secret", state, pool, personal)
 
     saved = json.loads((tmp_path / "personal_sessions" / "79991234567.jsession").read_text())
-    assert saved["password"] is None and "пароль не сохранён" in reply.answers[-1]
+    assert saved["password"] is None and "пароль не сохранён" in reply.texts[-1]
 
 
 @pytest.mark.parametrize("where", ["workers", "personal"])
@@ -436,13 +472,13 @@ def test_cancel_closes_the_sign_in_at_once(monkeypatch):
     state, pool, _ = _start(monkeypatch, client)
     assert client.connected and 7 in logins._logins
 
-    class _FormState(_State):
+    class _FormState(State):
         async def get_state(self):
             return AddByPhone.code.state
 
-    msg = _Msg("/cancel")
+    msg = Message("/cancel", chat_id=7)
     asyncio.run(menu.cancel(msg, _FormState(), ns(active=False)))
-    assert not client.connected and logins._logins == {} and msg.answers[-1] == "Отменено."
+    assert not client.connected and logins._logins == {} and msg.texts[-1] == "Отменено."
 
 
 def test_abandoned_sign_in_is_closed(monkeypatch):
@@ -455,3 +491,42 @@ def test_abandoned_sign_in_is_closed(monkeypatch):
         await asyncio.sleep(0.01)
     asyncio.run(go())
     assert logins._logins == {} and not client.connected
+
+
+@pytest.mark.parametrize("meanwhile", ["cancelled", "another number"])
+def test_a_number_left_during_the_country_check_asks_no_code(monkeypatch, meanwhile):
+    """✖️ (or a newer number) while the pool's countries are checked: this number's sign-in goes no further."""
+    client = _Client()
+    state = State({"role": "worker"})
+
+    async def ensure(home, before=None):  # the operator acts while it runs
+        if meanwhile == "cancelled":
+            await state.clear()
+        else:
+            await state.update_data(checking="newer")
+
+    monkeypatch.setattr(router.proxy_geo, "ensure", ensure)
+    monkeypatch.setattr(sign_in, "new_client", lambda p: pytest.fail("no sign-in client for a dropped number"))
+    msg = Message("+7 999 123 45 67", chat_id=7)
+    asyncio.run(router.phone_input(msg, state, ns(storage=_Storage(), count=lambda: 0), None))
+    assert client.codes_sent == 0 and msg.texts == []
+
+
+def test_an_old_resend_button_at_the_password_step_is_stale():
+    from bot.routers import login
+
+    state = State({"role": "worker"})
+    state.state = AddByPhone.password
+    callback = Callback()
+    asyncio.run(login.phone_resend(callback, state))
+    assert callback.alerts == [STALE_BUTTON] and callback.message.shown == []
+    assert state.state == AddByPhone.password  # the sign-in stays at its password, no new code asked
+
+
+class TestGenerators:
+    def test_linux(self):
+        assert LinuxAPI.device() == "PC 64bit" and LinuxAPI.app_version() in LinuxAPI.app_versions
+        assert LinuxAPI.sdk().startswith("Linux ")
+
+    def test_system_lang_code(self):
+        assert TelegramAppAPI.system_lang_code() in {"zh-hans", "en", "ru", "af", "sq", "cs", "pl"}

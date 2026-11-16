@@ -1,7 +1,8 @@
 from aiogram.fsm.state import State, StatesGroup
 
-from modules.registry import (ACCOUNTS, ADD, ACTIVITY, AUTOREPLY, BASE, BOT_FUNCTIONS_BY_KEY, COLLECT, HYPOTHESES,
-                              MANAGE, PROFILE, PROJECTS, SECURITY, SETTINGS, WARMUP)
+from modules.registry import (ACCOUNT_LIST, ADD, ACTIVITY, AUTOREPLY, BASE, BOT_FUNCTIONS_BY_KEY, COLLECT, FUNNEL,
+                              HYPOTHESES, MAILING, MANAGE, PROFILE, PROJECTS, PROXIES, RESULTS, SECURITY, SETTINGS,
+                              WARMUP)
 
 
 class PmBroadcast(StatesGroup):
@@ -45,6 +46,7 @@ class SetPassword(StatesGroup):
 class SetProxy(StatesGroup):
     input = State()
     spare = State()  # the optional proxies for the permanently restricted workers, after the pool's
+    term = State()  # 📅 Срок: the days the proxies are paid till (bot/routers/accounts/proxy_list.py)
 
 
 class SetSetting(StatesGroup):
@@ -59,9 +61,22 @@ class ManualReply(StatesGroup):
     text = State()  # ✍️ Ответить's text (FSM data: the worker and the person: bot/routers/replies.py)
 
 
+class LeadReason(StatesGroup):
+    text = State()  # ❌ Потерян's reason typed (FSM data: the lead: bot/routers/leads.py)
+
+
+class Payment(StatesGroup):
+    who = State()     # 💰 Отметить оплату's person, typed (bot/routers/results.py)
+    amount = State()  # 💰 Оплатил's amount (FSM data: the worker and the person: bot/routers/replies.py)
+
+
 class Hypotheses(StatesGroup):
     insight = State()  # a hypothesis's insight, as it is closed (FSM data: its id and verdict)
     text = State()  # its text anew, ✏️ (FSM data: its id)
+
+
+class Costs(StatesGroup):
+    entry = State()  # 💸 Расходы: an amount and a note (modules/costs.py, bot/routers/results.py)
 
 
 class SetWarmupNumber(StatesGroup):
@@ -69,13 +84,15 @@ class SetWarmupNumber(StatesGroup):
 
 
 class AddByPhone(StatesGroup):
+    batch = State()  # a worker's: 🏷 its batch — its price and seller, or none (modules/batches.py)
     phone = State()
     code = State()
     password = State()
 
 
 class ImportFiles(StatesGroup):
-    files = State()  # tdata ZIPs, .session / .json files, ZIPs of them
+    batch = State()  # 🏷 the batch the files are: its price and name, or none (modules/batches.py)
+    files = State()  # tdata ZIPs, .session / .json files, ZIPs of them (FSM data "batch": their batch's name)
     password = State()  # a tdata's 2FA password (FSM data "queue": the tdata ZIPs waiting)
 
 
@@ -101,11 +118,21 @@ class PmMailing(StatesGroup):
     path = State()
     limit = State()
     hypothesis = State()  # 🧪: an open one by button, a new one typed (modules/outreach.py)
+    daily = State()  # 🗓 every day by itself (a base's run: modules/autopilot.py), or only now
+    message = State()
+
+
+class FollowUp(StatesGroup):
+    """🔁 Дожим (bot/routers/followup.py)."""
+    days = State()  # how long after the last send, by button or typed
+    who = State()  # read and silent, not read, or both
+    hypothesis = State()  # as the mailing's
+    daily = State()  # 🗓 every day by itself, or only now
     message = State()
 
 
 class ChatPost(StatesGroup):
-    """🗨 Комментарии — к посту, 🆕 — к новым постам, ⚡ Чат — сразу, 🔔 Чат — по слову
+    """🗨 Комменты к посту, 🆕 к новым постам, ⚡ В чат сразу, 🔔 В чат по слову
     (bot/routers/chat_broadcasts.py); FSM data "flow" says which."""
     mode = State()  # stays through the mentions' taps
     sticker = State()
@@ -161,15 +188,18 @@ class Analysis(StatesGroup):
 # where each form was started from: its ✖️ Отмена and /cancel lead back there (bot/routers/menu.py)
 _ORIGINS = {
     ACTIVITY: (PmBroadcast, Invite, Join, Reactions, PollVote, ReportUser, ChatPost, ReportMessage),
-    ACCOUNTS: (MoveWorkers, SetProxy),
+    ACCOUNT_LIST: (MoveWorkers,),
+    PROXIES: (SetProxy,),
     ADD: (AddByPhone, ImportFiles),
     SECURITY: (SetPassword,),
     PROFILE: (ProfileText, ChangePhoto),
     AUTOREPLY: (SetAutoreplyText, ManualReply),
+    RESULTS: (Costs, Payment),
     HYPOTHESES: (Hypotheses,),
+    FUNNEL: (LeadReason,),
     WARMUP: (SetWarmupNumber,),
     COLLECT: (Scrape, Members, Verify, Analysis),
-    BASE: (AddContacts, PmMailing),
+    MAILING: (AddContacts, PmMailing, FollowUp),
     SETTINGS: (SetSetting,),
 }
 ORIGINS = {group.__name__: screen for screen, groups in _ORIGINS.items() for group in groups}

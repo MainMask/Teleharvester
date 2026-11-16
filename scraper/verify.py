@@ -16,21 +16,10 @@ import pandas as pd
 from telethon.errors import ChannelPrivateError, FloodWaitError
 from telethon.tl.types import MessageService
 
-from scraper.analysis import _count_comments
 from scraper.config import Credentials
 from scraper.datafiles import read_table, resolve_inputs, save_table
-from scraper.scrape import (
-    NET_ERRORS,
-    RETRYABLE_RPC,
-    SEP,
-    StopSignal,
-    _channel_ref,
-    _resolve_topic,
-    _topic_id,
-    _warm_channel,
-    connect,
-    watch_stop,
-)
+from scraper.channels import _channel_ref, _resolve_topic, _topic_id, _warm_channel
+from scraper.scrape import connect, NET_ERRORS, RETRYABLE_RPC, SEP, StopSignal, watch_stop
 
 ID_BATCH = 200          # messages.getMessages accepts up to 200 ids per call
 BATCH_PAUSE = 0.3       # gentle spacing between probe batches
@@ -44,7 +33,6 @@ class VerifyParams:
     date_min: datetime
     date_max: datetime
     output: str = ""
-    comment_sample: int = 0
     # set from outside the run (the bot's ⏹) to stop it (it ends as interrupted)
     stop: StopSignal | None = None
     # called with (checked, total) after each batch of the absent-id probe: the bot's 📊 button
@@ -59,10 +47,10 @@ def _chunks(iterable, n):
         yield batch
 
 
-def _load_saved(pattern: str, group: str, with_comments: bool = False) -> pd.DataFrame:
-    """The saved posts' ids (and comment columns, for the comment check) - never the
-    posts' text: a giant scrape's file is read by its few needed columns only."""
-    columns = ["Group", "Message ID", "Reactor ID"] + (["Comments", "Comments List"] if with_comments else [])
+def _load_saved(pattern: str, group: str) -> pd.DataFrame:
+    """The saved posts' ids - never the posts' text: a giant scrape's file is read by its few
+    needed columns only."""
+    columns = ["Group", "Message ID", "Reactor ID"]
     frames = []
     for p in resolve_inputs(pattern):
         df = read_table(p, columns=columns)
@@ -115,43 +103,6 @@ async def _classify_absent(client, entity, ids, params: VerifyParams, on_batch=N
     return missed, counts
 
 
-async def _check_comments(client, entity, df: pd.DataFrame, params: VerifyParams):
-    """Sample scraped threads, compare captured comment counts to the server's."""
-    if "Comments" in df.columns:
-        nc = df.set_index("_id")["Comments"]
-        if "Comments List" in df.columns:  # rows from an _until_ snapshot carry no count
-            nc = nc.fillna(df.set_index("_id")["Comments List"].apply(_count_comments))
-        nc = nc.astype(int)
-    elif "Comments List" in df.columns:
-        nc = df.set_index("_id")["Comments List"].apply(_count_comments)
-    else:
-        print("comment check: input has no 'Comments'/'Comments List' column — skipped")
-        return []
-    # every post with nothing captured (a whole lost thread), plus a sample of the rest
-    zero = list(nc[nc == 0].index)
-    with_c = nc[nc > 0]
-    n = min(params.comment_sample, len(with_c))
-    ids = sorted(zero + list(with_c.sample(n, random_state=0).index))
-    if not ids:
-        return []
-    print(f"comment threads: re-checking {n} of {len(with_c)} threads and all {len(zero)} "
-          f"post(s) with no captured comments against the server...")
-    short = []
-    for batch in _chunks(ids, ID_BATCH):
-        for m in await client.get_messages(entity, ids=batch):
-            # only a channel post's comment section; a group's reply thread is never scraped
-            if m is None or not getattr(m, "replies", None) or not m.replies.comments:
-                continue
-            expected = m.replies.replies or 0
-            got = int(nc.get(m.id, 0))
-            if got < expected * 0.9 and expected - got > 5:
-                short.append((m.id, m.date, got, expected))
-        await asyncio.sleep(BATCH_PAUSE)
-    for mid, mdate, got, exp in short:
-        print(f"    ~ short thread id {mid}  captured {got} / server {exp}")
-    return short
-
-
 async def _verify(creds: Credentials, params: VerifyParams):
     ref = _channel_ref(params.channel)
     # before connecting: ⏹ must work while a dead proxy is retried for hours
@@ -164,7 +115,6 @@ async def _verify(creds: Credentials, params: VerifyParams):
         raise
 
     flagged = []          # (id, date, reason)
-    short_threads = []
     try:
         await _warm_channel(client, ref, dialogs_loaded=False)
         try:
@@ -172,7 +122,7 @@ async def _verify(creds: Credentials, params: VerifyParams):
         except (ValueError, ChannelPrivateError) as exc:  # unknown username, or a chat this account is not in
             raise SystemExit(f"{params.channel}: {exc}")
         ref, _ = await _resolve_topic(client, ref, entity)  # a topic's scrape has its own Group
-        df = _load_saved(params.input, f"@{ref.slug}", with_comments=bool(params.comment_sample))
+        df = _load_saved(params.input, f"@{ref.slug}")
         saved = set(df["_id"])
         id_min, id_max = min(saved), max(saved)
         newest = await client.get_messages(entity, limit=1)
@@ -233,20 +183,17 @@ async def _verify(creds: Credentials, params: VerifyParams):
                   f"after the last saved id {id_max}")
             for mid, mdate in hi_missed:
                 flagged.append((mid, mdate, "after-last-saved"))
-
-        if params.comment_sample:
-            short_threads = await _check_comments(client, entity, df, params)
     finally:
         if watcher is not None:
             watcher.cancel()
         await client.disconnect()
 
-    return flagged, short_threads
+    return flagged
 
 
 def run(creds: Credentials, params: VerifyParams) -> None:
     try:
-        flagged, short_threads = asyncio.run(_verify(creds, params))
+        flagged = asyncio.run(_verify(creds, params))
     except (KeyboardInterrupt, asyncio.CancelledError, *NET_ERRORS, FloodWaitError,
             *RETRYABLE_RPC) as exc:  # CancelledError: a stop, which must not escape the thread
         print(SEP)
@@ -254,10 +201,8 @@ def run(creds: Credentials, params: VerifyParams) -> None:
         raise SystemExit(1)
     print(SEP)
 
-    if params.output and (flagged or short_threads):
+    if params.output and flagged:
         rows = [{"Message ID": i, "Date": d, "Reason": r} for i, d, r in flagged]
-        rows += [{"Message ID": i, "Date": d, "Reason": "short-thread"}
-                 for i, d, _, _ in short_threads]
         out = save_table(pd.DataFrame(rows), params.output, "parquet")
         print(f"flagged ids -> {out}")
 
@@ -265,8 +210,4 @@ def run(creds: Credentials, params: VerifyParams) -> None:
         print(f"RESULT: {len(flagged)} message(s) missed by the scrape — re-scrape "
               f"the affected date range(s).")
         raise SystemExit(1)
-    if short_threads:
-        print(f"RESULT: 0 posts missed; {len(short_threads)} thread(s) look short "
-              f"(server counts include deleted comments — usually benign).")
-        return
     print("RESULT: 0 posts missed — the scrape is complete for this id range.")

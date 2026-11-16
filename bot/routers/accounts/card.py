@@ -1,7 +1,8 @@
 """Accounts' cards offered under a list — 🤖 Аккаунты' category, its personal accounts —, and each account's card:
-its login codes, a personal one's removal."""
+its login codes, a worker's age by Telegram, a personal one's removal."""
 import asyncio
 import html
+import os
 import secrets
 from datetime import datetime, timezone
 
@@ -12,12 +13,12 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from bot.callbacks import ChoiceCB, NavCB
 from bot.keyboards.common import choice_kb, page_of, paged_kb
 from bot.keyboards.menu import back_kb
-from bot.routers._common import confirm_expired
+from bot.routers._common import PERSONAL_BUSY, confirm_expired
 from bot.services import login as logins
 from bot.services import screens
 from bot.services.screens import head
-from bot.services.delegation import WorkerPool
-from modules import login as sign_in, scraped_files
+from bot.services.delegation import WorkerPool, borrow
+from modules import account_age, login as sign_in, paused_workers, restricted_workers, scraped_files
 from modules.registry import ACCOUNT_LIST, menu_path
 from modules.scraper_creds import card_lines, find_account, scrape_accounts
 
@@ -26,10 +27,15 @@ router = Router()
 STALE_LIST = f"Список устарел — откройте заново: {menu_path(ACCOUNT_LIST)}."
 
 
-CARDS_HINT = "🪪 Карточка аккаунта — код входа, удаление личного:"
+CARDS_HINT = "🪪 Карточка аккаунта — код входа, возраст, удаление личного:"
 PERSONAL_TITLE = "👤 Личные"  # the personal accounts' button (base.py) and their list's heading
 CODES = "🔑 Код входа"
+AGE = "🎂 Возраст"
 DELETE = "🗑 Удалить"
+RESUME = "▶️ Вернуть"  # a worker paused by its numbers back into the mailing (modules/paused_workers.py)
+AGE_TIMEOUT = 60  # seconds for each of the two workers: a dead proxy must not hang the button
+NO_RECEIVER = ("⚠️ Нет свободного рабочего воркера, которому написать: нужен ещё один воркер проекта — не занятый "
+               "задачей, без ограничений по SpamBot и на связи.")
 
 
 def back_to_list(project: int) -> list[list[tuple[str, str]]]:
@@ -80,11 +86,18 @@ async def _account_at(state: FSMContext, pool: WorkerPool, personal, key: str):
 def _card(pool: WorkerPool, personal, account, key: str):
     """(text, keyboard) of an account's card: from what is stored, at once — never connected for it."""
     storage = personal if account.personal else pool.storage
-    lines = card_lines(storage, account, html=True)
+    lines = card_lines(storage, account)
     lines[0] = f"<b>{lines[0]}</b>"
     if pool.scraped(account.path):
         lines.append("⏳ занят скрапом")
     actions = [(CODES, f"codes.{key}")]
+    if not account.personal and storage.jsessions_paths.get(account.path) is not None:  # its id known: a .jsession
+        actions.append((AGE, f"age.{key}"))
+    pause = None if account.personal else paused_workers.paused(storage.home).get(os.path.basename(account.path))
+    if pause:
+        lines.append(f"⏸ на паузе рассылки с {pause['at'][:16]}: {html.escape(pause['why'])} — {RESUME}: снова "
+                     "пишет, цифры считаются заново")
+        actions.append((RESUME, f"resume.{key}"))
     if account.personal:
         actions.append((DELETE, f"rm.{key}"))
     actions.append(("⬅️ Назад", f"list.{key}"))  # to the list it was opened from, in its place
@@ -119,6 +132,56 @@ async def _codes(pool: WorkerPool, account, key: str) -> tuple[str, object]:
     return _codes_text(account, codes, datetime.now(timezone.utc)), keyboard
 
 
+def _receivers(pool: WorkerPool, path: str) -> list:
+    """The workers that may get the age check's message: free (no job, auto-reply, code read or scrape uses them),
+    working by the last @SpamBot check, not the account checked."""
+    forever, status = set(restricted_workers.load()), restricted_workers.load_status()
+    return [client for client in pool.workers if (other := pool.storage.get_session_path(client)) != path
+            and not pool.busy(other) and not pool.scraped(other)
+            and restricted_workers.classify(other, forever, status)[0] == 0]
+
+
+async def _ask_month(pool: WorkerPool, account, user_id: int) -> str | None:
+    """Telegram's registration month of a worker (account_age.ask_month), through the first free worker that
+    answers (_receivers); LookupError if none does. Both stay connected if a job uses them (borrow)."""
+    for receiver in _receivers(pool, account.path):
+        path = pool.storage.get_session_path(receiver)
+        try:
+            me = await borrow(pool, receiver, path, receiver.get_me, sign_in.FETCH_TIMEOUT)  # one dead: the next soon
+        except Exception:  # a dead proxy, a dropped key: the next one
+            continue
+        if me is None:  # banned or logged out (Telethon's None)
+            continue
+        return await borrow(pool, account.client, account.path, lambda: borrow(
+            pool, receiver, path, lambda: account_age.ask_month(account.client, user_id, receiver, me), AGE_TIMEOUT),
+            2 * AGE_TIMEOUT)
+    raise LookupError(NO_RECEIVER)
+
+
+async def _age(pool: WorkerPool, account, key: str) -> tuple[str, object]:
+    """(text, keyboard) of a worker's age by Telegram, asked now and kept in its file, in its card's place."""
+    keyboard = choice_kb("acc_act", [("⬅️ Назад", f"card.{key}")])
+    label = html.escape(account.label)
+    if pool.scraped(account.path):  # its key is in use by the scrape's own client (see _codes)
+        return f"⏳ {label} занят скрапом — возраст после его окончания.", keyboard
+    try:
+        month = await _ask_month(pool, account, pool.storage.jsessions_paths[account.path].account.account.user_id)
+    except LookupError as err:
+        return str(err), keyboard
+    except Exception as err:  # a dead proxy, a restricted sender (PEER_FLOOD): a timeout has no text
+        why = html.escape(str(err) or type(err).__name__)
+        return f"⚠️ {label}: не удалось узнать возраст ({why}).", keyboard
+    except asyncio.CancelledError:
+        if asyncio.current_task().cancelling():  # the bot is stopping
+            raise
+        return f"⚠️ {label}: соединение прервано — попробуйте ещё раз.", keyboard
+    if account_age.month_date(month) is None:
+        return f"⚠️ {label}: Telegram не показал месяц регистрации.", keyboard
+    pool.storage.remember_registration_month(account.client, month)
+    return (f"{head(AGE)} — {label}: {html.escape(account_age.label(None, None, month=month))} "
+            f"(зарегистрирован в {html.escape(month)}, по данным Telegram). Сохранено в карточке."), keyboard
+
+
 @router.callback_query(ChoiceCB.filter(F.scope == "acc"))
 async def account_card(callback: CallbackQuery, callback_data: ChoiceCB, state: FSMContext, pool: WorkerPool,
                        personal):
@@ -144,21 +207,34 @@ async def account_card(callback: CallbackQuery, callback_data: ChoiceCB, state: 
 @router.callback_query(ChoiceCB.filter(F.scope == "acc_act"))
 async def account_action(callback: CallbackQuery, callback_data: ChoiceCB, state: FSMContext, pool: WorkerPool,
                          personal):
-    """A card's button, in the card's place: 🔑 (and its 🔄, its ⬅️), 🗑 asks first, ⬅️ the list."""
+    """A card's button, in the card's place: 🔑 (and its 🔄, its ⬅️), 🎂, 🗑 asks first, ⬅️ the list."""
     action, key = callback_data.value.split(".", 1)
     account = await _account_at(state, pool, personal, key)
-    if account is None or (action == "rm" and not account.personal):
+    if account is None or (action == "rm" and not account.personal) or (action == "age" and (
+            account.personal or account.path not in pool.storage.jsessions_paths)):
         await callback.answer(STALE_LIST, show_alert=True)
         return
     await callback.answer()
     if action == "rm":
         await _confirm_removal(callback.message, state, account, key)
         return
+    if action == "resume":
+        if not account.personal:
+            await asyncio.to_thread(paused_workers.resume, pool.storage.home, os.path.basename(account.path))
+        text, markup = _card(pool, personal, account, key)
+        await callback.message.edit_text(text, parse_mode="HTML", reply_markup=markup)
+        return
     if action == "list":
         data = await state.get_data()
         await callback.message.edit_text(data["acc_text"], parse_mode="HTML",
                                          reply_markup=_cards_kb(data["acc_labels"], data["acc_token"], 0,
                                                                 data["acc_tail"]))
+        return
+    if action == "age":
+        await callback.message.edit_text(f"⏳ {account.label}: пишу другому воркеру, чтобы узнать "
+                                         "возраст у Telegram…", reply_markup=None)
+        text, markup = await _age(pool, account, key)
+        await callback.message.edit_text(text, parse_mode="HTML", reply_markup=markup)
         return
     text, markup = _card(pool, personal, account, key) if action == "card" else await _codes(pool, account, key)
     await callback.message.edit_text(text, parse_mode="HTML", reply_markup=markup)  # 🔄 with nothing new: SafeEdit
@@ -184,8 +260,7 @@ def _removal_blocked(pool: WorkerPool, path: str) -> str | None:
     if pool.scraped(path):
         return "⛔ На этом аккаунте идёт скрап — уберите его после окончания."
     if pool.busy(path):
-        return ("⛔ Бот сейчас читает коды входа или проверяет названия чатов на этом аккаунте — "
-                "повторите через несколько секунд.")
+        return PERSONAL_BUSY
     if scraped_files.unfinished_scrape(path):
         return "⛔ На этом аккаунте есть незавершённый скрап — продолжить его можно только на нём."
     return None

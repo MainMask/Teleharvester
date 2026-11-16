@@ -24,6 +24,16 @@ def _isolated_id_dates(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _no_scraper_pauses(monkeypatch):
+    """No test waits out the scraper's politeness pauses, nor a whole second for a stop to be noticed."""
+    from scraper import scrape
+
+    monkeypatch.setattr(scrape, "CHANNEL_PAUSE", 0)
+    monkeypatch.setattr(scrape, "REACTOR_CALL_DELAY", 0)
+    monkeypatch.setattr(scrape, "STOP_POLL", 0.01)
+
+
+@pytest.fixture(autouse=True)
 def _no_proxy_geo_lookups(monkeypatch):
     """No test may ask the geo service through a proxy (modules/proxy_geo.lookup): no country known, at once."""
     from modules import proxy_geo
@@ -47,11 +57,37 @@ def _isolated_restricted_workers(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _isolated_batches(monkeypatch, tmp_path):
+    """No test may read or write the real stats/batches.json (🏷 Партии)."""
+    from modules import batches
+
+    monkeypatch.setattr(batches, "PATH", str(tmp_path / "batches.json"))
+
+
+@pytest.fixture(autouse=True)
+def _isolated_digest(monkeypatch, tmp_path):
+    """No test may read or write the real stats/digest.json (the day the evening's summary went)."""
+    from bot.services import digest
+
+    monkeypatch.setattr(digest, "PATH", str(tmp_path / "digest.json"))
+
+
+@pytest.fixture(autouse=True)
+def _isolated_stop_list(monkeypatch, tmp_path):
+    """No test may read or write the real stats/stop_list.json."""
+    from modules import stop_list
+
+    monkeypatch.setattr(stop_list, "PATH", str(tmp_path / "stop_list.json"))
+
+
+@pytest.fixture(autouse=True)
 def _isolated_replies_ledger(monkeypatch, tmp_path):
     """No test may write the real stats/auto_replies.json (who answered a mailing): a worker's move rewrites it."""
     from bot.services import autoreply
 
     monkeypatch.setattr(autoreply, "REPLIED_PATH", str(tmp_path / "auto_replies.json"))
+    monkeypatch.setattr(autoreply, "_due", {})  # not another test's timers nor live dialogs (heat)
+    monkeypatch.setattr(autoreply, "_hot", {})
 
 
 @pytest.fixture(autouse=True)
@@ -73,14 +109,12 @@ def _isolated_broadcast_temp(monkeypatch, tmp_path):
 @pytest.fixture(autouse=True)
 def _isolated_projects(monkeypatch, tmp_path):
     """No test may read or write the real stats/projects.json, projects/ (the projects' workers, stats,
-    proxies), the free workers in sessions/ or the shared stats a migration copies."""
+    proxies) or the free workers in sessions/."""
     from modules import projects
 
     monkeypatch.setattr(projects, "PATH", str(tmp_path / "projects.json"))
     monkeypatch.setattr(projects, "PROJECTS_DIR", str(tmp_path / "projects"))
     monkeypatch.setattr(projects, "FREE_DIR", str(tmp_path / "free_sessions"))
-    monkeypatch.setattr(projects, "LEGACY_STATS", {"pm_mailing.json": str(tmp_path / "legacy_pm_mailing.json"),
-                                                   "contacts.json": str(tmp_path / "legacy_contacts.json")})
 
 
 @pytest.fixture(autouse=True)
@@ -221,3 +255,11 @@ class Workspaces:
 
     def slot(self, key):
         return next((slot for slot in self.workspace.slots if slot.key == key), None)
+
+
+@pytest.fixture(autouse=True)
+def _isolated_backup(monkeypatch, tmp_path):
+    """No test may read or write the real stats/backup.json (the day the backup went), nor zip the real data."""
+    from bot.services import backup
+
+    monkeypatch.setattr(backup, "PATH", str(tmp_path / "backup.json"))

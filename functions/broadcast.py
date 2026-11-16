@@ -74,7 +74,7 @@ class Broadcast(TelethonFunction):
 
         self.choice = None
         self.content = None
-        self.mention_all, self.mention_mode, self.sticker_set = False, None, None  # set by ask() or configure()
+        self.mention_all, self.mention_mode, self.sticker_set = False, None, None  # set by configure()
         self._stickers = {}  # id(session) -> the sticker set's documents, fetched once per worker
 
 

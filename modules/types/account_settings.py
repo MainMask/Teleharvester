@@ -21,6 +21,9 @@ class AccountSettings:
     # an older bot reads `account` strictly (Account(**…)) but leaves the keys out here unread — a rollback keeps
     # every worker
     registered_at: float | None = None
+    # Telegram's own registration month ("10.2026"), once asked (modules/account_age.ask_month): kept here for the
+    # same reason
+    registration_month: str | None = None
 
     @staticmethod
     def from_dict(session_dict: dict) -> "AccountSettings":
@@ -33,6 +36,7 @@ class AccountSettings:
             proxy=Proxy(**proxy) if proxy else None,
             password=session_dict.get("password"),
             registered_at=session_dict.get("registered_at"),
+            registration_month=session_dict.get("registration_month"),
         )
 
     @staticmethod

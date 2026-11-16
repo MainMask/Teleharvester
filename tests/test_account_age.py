@@ -1,8 +1,10 @@
 """An account's age (modules/account_age.py): the seller's date or an estimate from its id; the seller's date read
 from a .json and kept (modules/session_import.py); the warmup's setup spread over its days (modules/warmup.py)."""
+import asyncio
 import datetime
 import json
 import os
+from types import SimpleNamespace as ns
 
 import pytest
 
@@ -28,6 +30,14 @@ def test_an_id_s_date_is_interpolated_between_its_neighbours_and_past_the_ends_i
 def test_the_dataset_loads_and_grows_with_the_id():
     assert account_age.estimate(1) < D(2014, 1, 1) < account_age.estimate(1_000_000_000) < account_age.estimate(
         8_000_000_000)
+    days = account_age._points()[1]
+    assert days == sorted(days)  # its points out of order (since 2022) smoothed: a higher id is never older
+
+
+def test_points_going_back_in_time_take_their_mean_date():
+    ids = [1, 2, 3, 4]
+    assert account_age._monotone((ids, [10, 40, 20, 50])) == (ids, [10, 30, 30, 50])
+    assert account_age._monotone((ids, [10, 20, 30, 40])) == (ids, [10, 20, 30, 40])  # in order: unchanged
 
 
 def test_the_seller_s_date_wins_over_the_estimate(points):
@@ -66,11 +76,12 @@ def test_the_seller_s_register_time_is_read_in_any_usual_form(value, expected):
 
 
 def test_the_seller_s_date_goes_into_the_export_and_reads_back(tmp_path):
+    from telethon.crypto import AuthKey
+    from telethon.sessions import StringSession
+
     from modules.types.account import Account
     from modules.types.account_settings import AccountSettings
     from modules.types.application import Application
-    from telethon.crypto import AuthKey
-    from telethon.sessions import StringSession
 
     session = StringSession()
     session.set_dc(2, "149.154.167.51", 443)
@@ -108,6 +119,14 @@ def test_the_setup_is_the_security_first_then_the_profile_spread_over_the_days()
         days.append(today)
         done += [step for step in today if step != "2fa"]
     assert all(today[0] == "2fa" for today in days) and set(done) == set(warmup.SETUP) - {"2fa"}
+    # so does a profile step failing every day: tried again along with the share, the others go on at their pace
+    done, failed, days = list(warmup.SECURITY_KEYS), [], []
+    for day in range(1, 4):
+        today = warmup.setup_today(settings, done, day, failed)
+        days.append(today)
+        failed = [step for step in today if step == "name"]
+        done += [step for step in today if step != "name"]
+    assert days == [["name", "username"], ["name", "photo", "bio"], ["name", "music", "stickers"]]
     # past the days, all that is left
     assert warmup.setup_today(settings, list(warmup.SECURITY_KEYS), 6) == \
         ["name", "username", "photo", "bio", "music", "stickers"]
@@ -135,6 +154,7 @@ def _newer() -> list:
     ([{"id": "1", "date": "2020-01-01"}] * 10, "не список"),  # too few
     ([{"id": "x", "date": "2020-01-01"}] * 200, "неверная запись"),
     ([{"id": "1"}] * 200, "неверная запись"),
+    ([{"id": float("inf"), "date": "2020-01-01"}] * 200, "неверная запись"),  # JSON's Infinity
     ([{"id": "-1", "date": "2020-01-01"}] * 200, "невозможная запись"),
     ([{"id": "1", "date": "2012-01-01"}] * 200, "невозможная запись"),
     ([{"id": "1", "date": "2999-01-01"}] * 200, "невозможная запись"),
@@ -167,7 +187,7 @@ def test_a_newer_table_is_kept_and_used_at_once_the_same_one_changes_nothing():
 
 
 def test_a_broken_or_older_kept_table_falls_back_to_the_bundled_one():
-    bundled = account_age.validate(_bundled())
+    bundled = account_age._monotone(account_age.validate(_bundled()))
     os.makedirs(os.path.dirname(account_age.UPDATED_PATH), exist_ok=True)
     for text in ("{not json", json.dumps(_bundled()[:-5])):
         with open(account_age.UPDATED_PATH, "w", encoding="utf-8") as fileobj:
@@ -222,3 +242,135 @@ def test_a_session_file_written_now_is_read_by_the_bot_before_this_change_too(tm
     # and a file of before (no date) reads as ever
     del saved["registered_at"]
     assert AccountSettings.from_dict(saved).registered_at is None
+
+
+def test_an_unforeseen_failure_does_not_end_the_weekly_check(monkeypatch):
+    from bot.services import id_dates_update
+
+    calls, slept = [], []
+
+    async def check_once():
+        calls.append(1)
+        raise RuntimeError("unforeseen")
+
+    async def sleep(seconds):
+        slept.append(seconds)
+        if len(slept) == 3:  # the first wait, then two retries: still running
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(id_dates_update, "check_once", check_once)
+    monkeypatch.setattr(id_dates_update.asyncio, "sleep", sleep)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(id_dates_update._loop())
+    assert len(calls) == 2 and slept[1:] == [id_dates_update.RETRY] * 2
+
+
+# --- Telegram's own registration month (account_age.ask_month, 🎂 Возраст in a worker's card) ---
+
+def test_telegram_s_month_wins_over_the_seller_s_date_and_the_estimate(points):
+    sold = datetime.datetime(2019, 3, 5).timestamp()
+    assert account_age.month_date("10.2026") == D(2026, 10, 1)
+    for wrong in (None, "", "13.2026", "10/2026", "2026-10"):
+        assert account_age.month_date(wrong) is None
+    assert account_age.registered(sold, 1500, "10.2026") == (D(2026, 10, 1), True)
+    assert account_age.registered(sold, 1500, "garbage") == (D(2019, 3, 5), True)  # not Telegram's form: ignored
+    assert account_age.label(None, 5000, D(2026, 11, 14), month="10.2026") == "1 мес."  # exact: no tilde, not "новый"
+
+
+class _Sender:
+    """The account checked: what it does, in `calls`."""
+
+    def __init__(self, calls, found=True):
+        self.calls, self.found = calls, found
+
+    async def get_input_entity(self, peer):
+        self.calls.append(("sender resolves", peer))
+        return "receiver"
+
+    async def __call__(self, request):
+        name = type(request).__name__
+        self.calls.append(("sender", name))
+        if name == "ImportContactsRequest":
+            assert request.contacts[0].phone == "79990000000"
+            return ns(users=["receiver contact"] if self.found else [])
+
+    async def send_message(self, peer, text):
+        self.calls.append(("sender writes", peer, text))
+
+
+class _Receiver:
+    def __init__(self, calls, month="10.2026", fail=None):
+        self.calls, self.month, self.fail = calls, month, fail
+
+    async def get_dialogs(self, limit):
+        self.calls.append(("receiver dialogs", limit))
+
+    async def get_input_entity(self, peer):
+        self.calls.append(("receiver resolves", peer))
+        return "stranger"
+
+    async def __call__(self, request):
+        name = type(request).__name__
+        self.calls.append(("receiver", name))
+        if name == "GetPeerSettingsRequest":
+            if self.fail:
+                raise self.fail
+            return ns(settings=ns(registration_month=self.month))
+        assert request.revoke  # the chat deleted for both
+
+
+
+def test_the_sender_writes_the_receiver_reads_the_month_and_deletes_the_chat_for_both():
+    calls = []
+    month = asyncio.run(account_age.ask_month(_Sender(calls), 7, _Receiver(calls), ns(username="rec", phone="1")))
+    assert month == "10.2026"
+    assert calls == [("sender resolves", "rec"), ("sender writes", "receiver", account_age.GREETING),
+                     ("receiver dialogs", 10), ("receiver resolves", 7), ("receiver", "GetPeerSettingsRequest"),
+                     ("receiver", "DeleteHistoryRequest")]
+
+
+def test_a_receiver_without_a_username_is_found_by_its_number_and_no_contact_is_left():
+    calls = []
+    me = ns(username=None, phone="79990000000", first_name="Rec")
+    assert asyncio.run(account_age.ask_month(_Sender(calls), 7, _Receiver(calls, month=None), me)) is None
+    assert calls[0] == ("sender", "ImportContactsRequest") and calls[-1] == ("sender", "DeleteContactsRequest")
+
+    calls = []  # the settings not read: the chat and the contact go all the same
+    with pytest.raises(RuntimeError):
+        asyncio.run(account_age.ask_month(_Sender(calls), 7, _Receiver(calls, fail=RuntimeError("x")), me))
+    assert calls[-2:] == [("receiver", "DeleteHistoryRequest"), ("sender", "DeleteContactsRequest")]
+
+    with pytest.raises(ValueError, match="не находится по номеру"):  # its privacy hides its number
+        asyncio.run(account_age.ask_month(_Sender([], found=False), 7, _Receiver([]), me))
+
+
+def test_a_receiver_that_can_t_find_the_sender_leaves_no_greeting_behind():
+    """The greeting is sent but the receiver doesn't see who wrote (a dropped connection, its dialogs not loaded): the
+    sender deletes the chat for both."""
+    class _Lost(_Receiver):
+        async def get_input_entity(self, peer):
+            self.calls.append(("receiver resolves", peer))
+            raise ValueError("Could not find the input entity")
+
+    calls = []
+    with pytest.raises(ValueError):
+        asyncio.run(account_age.ask_month(_Sender(calls), 7, _Lost(calls), ns(username="rec", phone="1")))
+    assert calls[-1] == ("sender", "DeleteHistoryRequest")
+
+
+def test_the_month_is_kept_beside_the_account_and_a_file_without_it_reads_as_ever(tmp_path):
+    from modules.types.account import Account
+    from modules.types.account_settings import AccountSettings
+    from modules.types.application import Application
+
+    path = str(tmp_path / "79991234567.jsession")
+    settings = AccountSettings("key", Account("Ann", None, 7, 0.0, "79991234567", "ann"),
+                               Application(2040, "hash", "PC 64bit", "5.1", "Windows 10", "tdesktop", "ru"), None)
+    settings.registration_month = "10.2026"
+    settings.save(path)
+    with open(path, encoding="utf-8") as fileobj:
+        saved = json.load(fileobj)
+    assert saved["registration_month"] == "10.2026" and "registration_month" not in saved["account"]
+    assert AccountSettings.from_dict(saved).registration_month == "10.2026"
+    del saved["registration_month"]
+    assert AccountSettings.from_dict(saved).registration_month is None

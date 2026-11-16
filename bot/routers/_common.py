@@ -2,22 +2,25 @@ import asyncio
 import datetime
 
 from aiohttp import ClientError
-from aiogram.exceptions import TelegramAPIError
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError
 from aiogram.types import InaccessibleMessage
 
-from bot.keyboards.common import PAGE_SIZE, cancel_kb
+from bot.keyboards.common import PAGE_SIZE, cancel_kb, choice_kb
 from bot.keyboards.menu import back_kb, main_menu
 from bot.services import login as logins
 from bot.services.capture import capture
 from bot.services.jobs import busy
+from modules import batches, project_base
 from modules.registry import BOT_FUNCTIONS_BY_KEY, NO_WORKERS
 from functions.base.base import POST_LINK_HINT, BaseFunction
-from scraper.scrape import CHAT_FORMAT, bad_channels, bad_channels_text, parse_channels  # noqa: F401 — CHAT_FORMAT: the
-# routers' prompts take it from here
+from scraper.channels import bad_channels, bad_channels_text, parse_channels
 
 # a stale tap: a button of an old message (stale_tap); a stale step: text sent to a step whose flow is gone
 STALE_BUTTON = "Кнопка устарела — откройте раздел заново."
 STALE_STEP = "Действие устарело — откройте раздел заново."
+# a personal account is in a short use (a login code read, chat names checked): a scrape or a removal waits
+PERSONAL_BUSY = ("⛔ Бот сейчас читает коды входа или проверяет названия чатов на этом аккаунте — "
+                 "повторите через несколько секунд.")
 MAX_MESSAGE = 4000  # send_chunked keeps each chunk under Telegram's 4096-char limit
 
 SEND_MESSAGE_PROMPT = (
@@ -45,6 +48,18 @@ async def build_content(message, album):
     return content
 
 
+async def refetch(bot, chat: int, source: dict):
+    """(the forwarded messages, their content): a mailing's message once sent to the bot (`source`: {chat, ids}, its
+    album's every message) forwarded into `chat` — it is seen there — and captured as if sent (build_content: None,
+    said why in the chat). (None, None) if it is gone from where it was sent (or that chat is closed to the bot); a
+    network error, a flood wait, Telegram's 5xx are raised: the message is there still."""
+    try:
+        sent = [await bot.forward_message(chat, source["chat"], i) for i in source["ids"]]
+    except (TelegramBadRequest, TelegramForbiddenError):
+        return None, None
+    return sent, await build_content(sent[0], sent if len(sent) > 1 else None)
+
+
 def marks_step(value: str, picked: list[int], page: int, total: int, presets: dict) -> tuple[list[int], int]:
     """A tap on a marks_kb list: (the ticked indexes, the page) after it — an index ticks or unticks, ⬅️ / ➡️
     turn the page round, a preset's value (☑️ Все…) ticks its own list."""
@@ -64,6 +79,30 @@ def pick_from(items: list, value: str):
     """The item a button names by its index into `items` (its value); None for a stale one."""
     index = int(value) if value.isdigit() else -1
     return items[index] if 0 <= index < len(items) else None
+
+
+async def offer_bases(message, state, step, scope: str, prompt: str, project: str, whole: int,
+                      bases: list[tuple[str, str]], default: str):
+    """A flow's base, from a project's 📣 Рассылки (bot/routers/projects/card.py): 📚 its whole base (`whole`
+    people, each once: project_base) or one of its files (`bases`) by button (`scope`), or `default`; the step
+    (`step`) waits for typed input too. Its message is a new one: 📣 Рассылки stays (start_form)."""
+    await state.clear()  # an abandoned flow's data must not reach this one
+    await state.set_state(step)
+    await state.update_data(bases=[path for path, _ in bases], project=project)  # buttons carry an index into this
+    await message.answer(prompt, parse_mode="HTML", reply_markup=cancel_kb(step, choice_kb(
+        scope, [*([(f"📚 Вся база · {whole}", project_base.WHOLE)] if bases else []),
+                *((f"📄 {label}", str(i)) for i, (_, label) in enumerate(bases)),
+                (f"📄 {default}", "default")])))
+
+
+def picked_base(data: dict, value: str, default: str) -> str | None:
+    """The base an offer_bases button names: project_base.WHOLE (📚), `default` or a file's path; None for a button of
+    an older list, or a 📚 of a flow gone."""
+    if value == project_base.WHOLE:
+        return project_base.WHOLE if data.get("project") else None
+    if value == "default":
+        return default
+    return pick_from(data.get("bases", []), value)
 
 
 def resolve(functions: dict, key: str):
@@ -182,6 +221,7 @@ def confirm_expired(message, ttl: datetime.timedelta = CONFIRM_TTL) -> bool:
     return datetime.datetime.now(datetime.timezone.utc) - asked > ttl
 
 
+MAX_RECIPIENTS_FILE_SIZE = 5 * 1024 * 1024  # a recipients list is text: the mailing's, a project's list
 DOWNLOAD_TIMEOUT = 300  # seconds: the Bot API fetches a big file from Telegram first, often past its usual 60
 
 
@@ -231,8 +271,12 @@ async def require_post_link(message) -> str | None:
     return link
 
 
-async def typed_channels(message, raw: str) -> list[str] | None:
-    """The typed channels or groups; None after asking for them again (none, or one that can't be a chat)."""
+async def typed_channels(message) -> list[str] | None:
+    """The typed channels or groups; None after asking for them again (no text, none, or one that can't be a
+    chat)."""
+    raw = await require_text(message)
+    if raw is None:
+        return None
     channels = parse_channels(raw)
     if not channels:
         await message.answer("Не вижу ни одного канала или группы. Пришлите ещё раз:")
@@ -259,3 +303,14 @@ async def require_text(message) -> str | None:
         await message.answer("Нужен текст. Пришлите ещё раз:")
         return None
     return text
+
+
+async def typed_batch(message, step) -> tuple[str, float | None] | None:
+    """🏷 партия typed (modules/batches.parse): (name, price); None after asking again (no text, a negative price) —
+    `step` stays."""
+    text = await require_text(message)
+    if text is None:
+        return None
+    if (parsed := batches.parse(text)) is None:
+        await message.answer(batches.NEGATIVE, reply_markup=cancel_kb(step))
+    return parsed

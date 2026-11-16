@@ -17,7 +17,7 @@ from bot.services import screens
 from bot.services.screens import head
 from bot.services.workspaces import Workspaces
 from bot.states import Projects
-from modules import projects, scraped_files
+from modules import project_card, projects, scraped_files
 from modules.registry import CARD, PROJECTS
 
 router = Router()
@@ -74,7 +74,7 @@ async def _offer_import(message: Message, state: FSMContext):
     await message.edit_text(  # in the list's place, as a card
         f"{head(views.FROM_SCRAPE)} — готовые скрапы из {scraped_files.BASES_DIR}: проект получит имя и каналы "
         "скрапа, его файлы — сразу в проекте.", parse_mode="HTML",
-        reply_markup=choice_kb("prj_imp", [*[(projects.label(projects.Project(name, channels)), str(i))
+        reply_markup=choice_kb("prj_imp", [*[(project_card.label(projects.Project(name, channels)), str(i))
                                              for i, (name, channels) in enumerate(found)],
                                            ("⬅️ Назад", "back")]))
 
@@ -118,10 +118,7 @@ async def project_name(message: Message, state: FSMContext):
 
 @router.message(Projects.channels)
 async def project_channels(message: Message, state: FSMContext, workspaces: Workspaces):
-    raw = await require_text(message)
-    if raw is None:
-        return
-    channels = await typed_channels(message, raw)
+    channels = await typed_channels(message)
     if channels is not None:
         await _create(message, state, workspaces, channels)
 

@@ -70,17 +70,10 @@ def yes_no_kb(scope: str) -> InlineKeyboardMarkup:
     return choice_kb(scope, [("✅ Да", "yes"), ("❌ Нет", "no")])  # ✖️: the form's Отмена under it (cancel_kb)
 
 
-def stop_kb(slot: int) -> InlineKeyboardMarkup:
-    """📊 and ⏹ of the job in the slot (JobManager.key)."""
+def stop_kb(slot: int, stop: str = "job_stop") -> InlineKeyboardMarkup:
+    """📊 and ⏹ of the job in the slot (JobManager.key); `stop` "scrape_stop": a scraper's job (a scrape,
+    members, a verify), whose ⏹ keeps what is collected."""
     builder = InlineKeyboardBuilder()
     builder.button(text="📊 Прогресс", callback_data=ChoiceCB(scope="job_progress", value=str(slot)))
-    builder.button(text="⏹ Стоп", callback_data=ChoiceCB(scope="job_stop", value=str(slot)))
-    return builder.as_markup()
-
-
-def scrape_kb(slot: int) -> InlineKeyboardMarkup:
-    """📊 and ⏹ of a scraper's job (a scrape, members, a verify): its ⏹ keeps what is collected."""
-    builder = InlineKeyboardBuilder()
-    builder.button(text="📊 Прогресс", callback_data=ChoiceCB(scope="job_progress", value=str(slot)))
-    builder.button(text="⏹ Стоп", callback_data=ChoiceCB(scope="scrape_stop", value=str(slot)))
+    builder.button(text="⏹ Стоп", callback_data=ChoiceCB(scope=stop, value=str(slot)))
     return builder.as_markup()

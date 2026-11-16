@@ -11,9 +11,12 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable
 
+import pandas as pd
 import pytest
 
 from bot.services import scraping
+
+import conftest
 
 
 @dataclass
@@ -84,7 +87,8 @@ def test_the_bot_s_stop_reaches_the_child():
     assert _run(_waits_for_stop, _Params(stop=stop)) == "stopped"
 
 
-def test_a_killed_child_is_reported_not_waited_for():
+def test_a_killed_child_is_reported_not_waited_for(monkeypatch):
+    monkeypatch.setattr(scraping, "LAST_MESSAGE_WAIT", 0.1)
     with pytest.raises(RuntimeError, match="код -9 — вероятно, не хватило памяти"):
         _run(_killed, _Params())
 
@@ -142,8 +146,6 @@ def test_the_real_job_params_cross_to_the_child():
 def _posts_file(tmp_path, rows):
     import json
 
-    import pandas as pd
-
     path = tmp_path / "x_posts.parquet"
     comment = {"Type": "comment", "Comment Author ID": 7, "Comment Content": "hi"}
     pd.DataFrame({"Group": ["@g"] * rows, "Message ID": [str(i) for i in range(rows)],
@@ -153,7 +155,6 @@ def _posts_file(tmp_path, rows):
 
 
 def test_an_analysis_tool_runs_in_a_child_process(tmp_path):
-    import conftest
 
     path = _posts_file(tmp_path, 25)
     text, out = asyncio.run(conftest.REAL_DO_ANALYSIS("comments", path, {}))
@@ -164,7 +165,6 @@ def test_an_analysis_tool_runs_in_a_child_process(tmp_path):
 
 
 def test_an_analysis_input_error_comes_back_as_system_exit(tmp_path):
-    import conftest
 
     with pytest.raises(SystemExit):
         asyncio.run(conftest.REAL_DO_ANALYSIS("combine", str(tmp_path / "nothing_*.parquet"),
@@ -180,3 +180,33 @@ def test_progress_is_throttled_but_the_latest_value_arrives(monkeypatch):
     assert sent == [(1, 100)]  # the first goes out at once, the rest is held
     throttle.flush()
     assert sent == [(1, 100), (100, 100)]
+
+
+class TestNewFilesOverwritten:
+    def test_rewritten_file_is_new(self, tmp_path):
+        from bot.services.scraping import dir_snapshot, new_files
+
+        f = tmp_path / "x_posts.parquet"
+        f.write_text("old")
+        before = dir_snapshot(str(tmp_path))
+        os.utime(f, ns=(1, before["x_posts.parquet"] + 10**9))  # overwritten later
+        assert new_files(str(tmp_path), before, ("x_",)) == [str(f)]
+
+    def test_another_slot_s_file_is_not_the_job_s(self, tmp_path):
+        # the analysis and a scrape write to the same folder at once: each sends only its own files
+        from bot.services.scraping import dir_snapshot, new_files
+
+        before = dir_snapshot(str(tmp_path))
+        (tmp_path / "Green_posts_01.01.2024-31.01.2024.parquet").write_text("scrape")
+        (tmp_path / "Green_links_01.01.2024-31.01.2024.xlsx").write_text("analysis")
+        assert new_files(str(tmp_path), before, ("Green_posts", "Green_reactors", "Green_participants")) == \
+            [str(tmp_path / "Green_posts_01.01.2024-31.01.2024.parquet")]
+
+
+class TestSnapshotDanglingSymlink:
+    def test_skipped(self, tmp_path):
+        from bot.services.scraping import dir_snapshot
+
+        (tmp_path / "real.parquet").write_text("x")
+        os.symlink(tmp_path / "gone.parquet", tmp_path / "latest.parquet")
+        assert list(dir_snapshot(str(tmp_path))) == ["real.parquet"]

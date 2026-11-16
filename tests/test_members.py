@@ -1,18 +1,25 @@
 """Offline tests for scraper.members: a group's member list into a participants base."""
 
+import asyncio
 import types
-import conftest
+from types import SimpleNamespace as ns
 
 import pytest
 from telethon.errors import ChatAdminRequiredError, FloodWaitError
+from telethon.sessions import StringSession
+from telethon.sync import TelegramClient
 from telethon.tl.types import InputPeerUser, User
 
 import scraper.members as members
 import scraper.scrape as scrape
 from bot.services.delegation import WorkerPool
+from bot.services.jobs import JobManager
 from modules import parquet_db, scraped_files
 from scraper.config import Credentials
 from scraper.members import MembersParams
+
+import conftest
+from fakes import Bot, Message, State, button_texts
 
 _HASH = 2**60 + 3  # beyond float64's exact range
 
@@ -143,51 +150,6 @@ def test_the_base_is_offered_to_the_mailing(fake, tmp_path, monkeypatch):
 
 # --- the bot flow -------------------------------------------------------------------------
 
-class _State:
-    def __init__(self):
-        self.data, self.state = {}, None
-
-    async def set_state(self, state):
-        self.state = state
-
-    async def update_data(self, **kw):
-        self.data.update(kw)
-
-    async def get_data(self):
-        return dict(self.data)
-
-    async def clear(self):
-        self.data, self.state = {}, None
-
-
-class _Status:
-    def __init__(self):
-        self.markup_dropped = False
-
-    async def edit_reply_markup(self, reply_markup=None):
-        self.markup_dropped = reply_markup is None
-
-
-class _Bot:
-    def __init__(self):
-        self.documents = []
-
-    async def send_document(self, chat_id, document):
-        self.documents.append(document.path)
-
-
-class _Msg:
-    def __init__(self, text, bot):
-        self.text, self.bot, self.chat = text, bot, types.SimpleNamespace(id=1)
-        self.answers, self.status = [], _Status()
-
-    async def answer(self, text, reply_markup=None, **kw):
-        self.answers.append((text, reply_markup))
-        return self.status
-
-    async def edit_text(self, text, reply_markup=None, **kw):  # the screen the flow was started from
-        self.edited = (text, reply_markup)
-
 
 def test_bot_flow_runs_with_progress_and_sends_the_base(monkeypatch, tmp_path):
     import asyncio
@@ -210,17 +172,17 @@ def test_bot_flow_runs_with_progress_and_sends_the_base(monkeypatch, tmp_path):
     pool = WorkerPool(types.SimpleNamespace(  # one worker: the account
         sessions=[object()], jsessions_paths={}, get_session_path=lambda c: "sessions/w.jsession"))
 
-    bot, state = _Bot(), _State()
+    bot, state = Bot(), State()
     state.data.update(account="sessions/w.jsession", only_project="grp")
-    msg = _Msg("@grp, @chan", bot)
+    msg = Message("@grp, @chan", bot=bot)
     asyncio.run(router.members.members_chats(msg, state, pool, None, manager))  # manager: the scraper slot
 
     [(chats, name, popup)] = seen
     assert chats == ["@grp", "@chan"] and name == "grp" and "1 / 2" in popup
     button = msg.answers[0][1].inline_keyboard[0][0]
     assert button.text == "📊 Прогресс" and button.callback_data.endswith(f":{manager.key}")  # this slot's
-    assert msg.status.markup_dropped and not manager.active and manager.progress is None
-    assert bot.documents == [str(base)]
+    assert msg.sent[0].markups[-1] is None and not manager.active and manager.progress is None
+    assert [document.path for document in bot.documents] == [str(base)]
     assert any("@chan" in text for text, _ in msg.answers)  # the problem is shown
 
 
@@ -245,15 +207,15 @@ def test_a_project_s_members_are_its_base(monkeypatch, tmp_path):
     pool = WorkerPool(types.SimpleNamespace(  # one worker: the account, taken at once
         sessions=[object()], jsessions_paths={}, get_session_path=lambda c: "sessions/w.jsession"))
 
-    bot, state = _Bot(), _State()
-    card = _Msg("", bot)
+    bot, state = Bot(), State()
+    card = Message("", bot=bot)
     project = types.SimpleNamespace(name="Green")
     asyncio.run(router.members.members_project(card, state, project, dict(pool=pool, personal=None, scrapes=manager)))
     # collected before: the new members are added to it
     assert "База ляжет в проект «Green» — новые участники добавятся к его базе, повторы не дублируются." \
         in card.answers[-1][0]
 
-    msg = _Msg("@grp", bot)
+    msg = Message("@grp", bot=bot)
     asyncio.run(router.members.members_chats(msg, state, pool, None, manager))
     assert seen == ["Green"]  # no name asked: the project's
     assert "База — в проекте «Green»" in msg.answers[-1][0]
@@ -265,13 +227,13 @@ def test_bot_rejects_an_empty_group_list():
     from bot.routers import scraping as router
     from bot.states import Members
 
-    state = _State()
+    state = State()
     state.state = Members.chats
-    msg = _Msg(" , ", None)
+    msg = Message(" , ")
     asyncio.run(router.members.members_chats(msg, state, None, None, None))
     assert state.state == Members.chats and "Не вижу ни одного канала или группы" in msg.answers[0][0]
 
-    junk = _Msg("@grp, —", None)  # never asked on an account: typed again
+    junk = Message("@grp, —")  # never asked on an account: typed again
     asyncio.run(router.members.members_chats(junk, state, None, None, None))
     assert junk.answers[0][0].startswith("Не похоже на канал: «—»") and "chats" not in state.data
 
@@ -309,7 +271,8 @@ def test_bot_members_stop_says_the_base_is_saved(monkeypatch, tmp_path):
     import asyncio
 
     from bot.callbacks import ChoiceCB
-    from bot.routers import menu, scraping as router
+    from bot.routers import menu
+    from bot.routers import scraping as router
     from bot.services import scraping
     from bot.services.jobs import JobManager
 
@@ -329,23 +292,20 @@ def test_bot_members_stop_says_the_base_is_saved(monkeypatch, tmp_path):
     monkeypatch.setattr(router.members, "build_credentials", lambda client: None)
     pool = WorkerPool(types.SimpleNamespace(
         sessions=[object()], jsessions_paths={}, get_session_path=lambda c: "sessions/w.jsession"))
-    bot, state = _Bot(), _State()
+    bot, state = Bot(), State()
     state.data.update(account="sessions/w.jsession", chats="@grp")
-    msg = _Msg("grp", bot)
+    msg = Message("grp", bot=bot)
     state.data["only_project"] = "grp"
     asyncio.run(router.members._members_go(msg, state, "grp", pool, None, scrapes))
 
-    assert _buttons_of(msg.answers[0][1]) == ["📊 Прогресс", "⏹ Стоп"]
-    assert bot.documents == [str(base)] and msg.answers[-1][0].startswith("⏹ Сбор участников остановлен")
+    assert button_texts(msg.answers[0][1]) == ["📊 Прогресс", "⏹ Стоп"]
+    assert [document.path for document in bot.documents] == [str(base)]
+    assert msg.answers[-1][0].startswith("⏹ Сбор участников остановлен")
     assert not scrapes.active  # the slot (and its ⏹) is free
 
 
 async def _noop(*a, **k):
     pass
-
-
-def _buttons_of(markup):
-    return [b.text for row in markup.inline_keyboard for b in row]
 
 
 def test_bot_members_on_a_logged_out_account_reports_instead_of_exiting(monkeypatch):
@@ -364,9 +324,9 @@ def test_bot_members_on_a_logged_out_account_reports_instead_of_exiting(monkeypa
     monkeypatch.setattr(router.members, "build_credentials", lambda client: None)
     pool = WorkerPool(types.SimpleNamespace(
         sessions=[object()], jsessions_paths={}, get_session_path=lambda c: "sessions/w.jsession"))
-    bot, state, manager = _Bot(), _State(), JobManager()
+    bot, state, manager = Bot(), State(), JobManager()
     state.data.update(account="sessions/w.jsession", chats="@grp")
-    msg = _Msg("grp", bot)
+    msg = Message("grp", bot=bot)
     state.data["only_project"] = "grp"
     asyncio.run(router.members._members_go(msg, state, "grp", pool, None, manager))
 
@@ -392,9 +352,9 @@ def test_bot_members_wont_run_on_a_worker_in_a_bot_job(monkeypatch):
     pool = WorkerPool(types.SimpleNamespace(
         sessions=[object()], jsessions_paths={}, get_session_path=lambda c: "sessions/w.jsession"))
     pool.in_job = pool.workers  # a mailing runs on it
-    bot, state, scrapes = _Bot(), _State(), JobManager()
+    bot, state, scrapes = Bot(), State(), JobManager()
     state.data.update(account="sessions/w.jsession", chats="@grp")
-    msg = _Msg("grp", bot)
+    msg = Message("grp", bot=bot)
     state.data["only_project"] = "grp"
     asyncio.run(router.members._members_go(msg, state, "grp", pool, None, scrapes))
 
@@ -454,13 +414,13 @@ def test_bot_report_names_the_chats_by_their_titles(monkeypatch, tmp_path):
     pool = WorkerPool(types.SimpleNamespace(
         sessions=[object()], jsessions_paths={}, get_session_path=lambda c: "sessions/w.jsession"))
     from modules import projects
-    from scraper.scrape import ChatInfo
+    from scraper.channels import ChatInfo
 
     projects.add("grp", [])  # the groups' check named them on the project
     projects.remember("grp", [ChatInfo("@grp", "«Группа»", None), ChatInfo("@chan", "«Канал»", None, -1007, "chan")])
-    state = _State()
+    state = State()
     state.data.update(account="sessions/w.jsession", chats="@grp, @chan", only_project="grp")
-    msg = _Msg("grp", _Bot())
+    msg = Message("grp", bot=Bot())
     asyncio.run(router.members._members_go(msg, state, "grp", pool, None, JobManager()))
     # one block each, as on the project's card, with why
     assert ("⚠️ Не всё удалось собрать:\n\n1. «Канал»\n👤 @chan · 🆔 <code>-1007</code>\n⚠️ список участников скрыт"
@@ -511,3 +471,54 @@ def test_a_write_that_dies_midway_leaves_the_base_as_it_was(fake, tmp_path, monk
     except MemoryError:
         pass
     assert path.read_bytes() == before  # the members collected before are still there
+
+
+class TestMembersStopLabel:
+    def test_stopped_label_survives_next_job(self, monkeypatch):
+        from bot.routers import scraping
+        from bot.services import scraping as svc
+
+        client = TelegramClient(StringSession(), 1, "x")
+        path = "sessions/a.jsession"
+        pool = WorkerPool(ns(sessions=[client], jsessions_paths={}, get_session_path=lambda c: path))
+
+        scrapes = JobManager()
+
+        async def stopped_members(creds, params):  # the operator pressed ⏹ mid-run
+            await scrapes.stop()
+            return "out/n_participants_members.parquet", []
+
+        async def upload_while_next_job_starts(bot, chat_id, paths):
+            # another scraper job takes the free slot meanwhile, with a ⏹ of its own
+            assert scrapes.acquire("next", cancelable=False, timeout=0)
+            scrapes.soft_stop()
+
+        monkeypatch.setattr(svc, "do_members", stopped_members)
+        monkeypatch.setattr(scraping.common, "send_files", upload_while_next_job_starts)
+
+        m = Message()
+        state = State({"account": path, "chats": "@g", "only_project": "n"})
+        asyncio.run(scraping.members._members_go(m, state, "n", pool, None, scrapes))
+
+        assert "остановлен" in m.texts[-1]
+
+
+def test_a_member_s_last_online_as_far_as_their_privacy_shows_it():
+    from datetime import datetime, timezone
+
+    from telethon.tl.types import (UserStatusEmpty, UserStatusLastMonth, UserStatusLastWeek, UserStatusOffline,
+                                   UserStatusRecently)
+
+    from scraper.members import last_active
+
+    now = datetime(2026, 11, 16, 12, 0, 0)
+    was = datetime(2026, 11, 10, 8, 30, tzinfo=timezone.utc)
+    # in UTC, as the scrape writes its dates: «📚 Вся база» sorts both kinds of base by them together
+    assert last_active(types.SimpleNamespace(status=UserStatusOffline(was)), now) == "2026-11-10 08:30:00"
+    assert last_active(types.SimpleNamespace(status=UserStatusOffline(was.astimezone())), now) == \
+        "2026-11-10 08:30:00"
+    assert last_active(types.SimpleNamespace(status=UserStatusRecently()), now) == "2026-11-16 12:00:00"
+    assert last_active(types.SimpleNamespace(status=UserStatusLastWeek()), now) == "2026-11-09 12:00:00"
+    assert last_active(types.SimpleNamespace(status=UserStatusLastMonth()), now) == "2026-10-17 12:00:00"
+    assert last_active(types.SimpleNamespace(status=UserStatusEmpty()), now) is None  # hidden for long
+    assert last_active(types.SimpleNamespace(status=None), now) is None

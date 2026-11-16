@@ -1,7 +1,6 @@
 """Offline tests for the auto-reply to PM-mailing replies (bot/services/autoreply.py)."""
 
 import asyncio
-import conftest
 import json
 import os
 import types as pytypes
@@ -13,6 +12,8 @@ from telethon import types
 
 from bot.services import autoreply
 
+import conftest
+from fakes import Callback, Message, State, button_texts
 
 TEXT = "Для связи пишите @MainMask"
 real_sleep = asyncio.sleep  # the loop's tests replace asyncio.sleep: theirs still lets the started rounds run
@@ -106,7 +107,7 @@ class FakePool:
 def run_poll(pool, replied=None):
     notes = []
 
-    async def notify(text, url, reply=None):
+    async def notify(text, url, reply=None, refused=False):
         notes.append((text, url))
         return True
 
@@ -128,6 +129,67 @@ def test_answers_mailing_reply_saves_and_notifies():
     text, url = notes[0]
     assert "автоответ отправлен" in text and "Ann (@ann)" in text and "w0.jsession" in text
     assert "а что за предложение?" in text and url == "https://t.me/ann"
+
+
+def test_a_reply_asking_to_stop_puts_them_on_the_stop_list_without_the_auto_reply():
+    from modules import stop_list
+
+    client = FakeClient([dialog(user(5), text="Не пишите мне больше", msg_id=42)])
+    replied, notes = run_poll(FakePool([client]))
+
+    assert client.sent == []  # no pitch for them
+    assert list(replied) == ["sessions/w0.jsession:5"]  # their answer counted all the same
+    assert stop_list.load()["5"]["reason"] == "auto" and stop_list.load()["5"]["username"] == "ann"
+    assert autoreply.STOPPED in notes[0][0] and "автоответ отправлен" not in notes[0][0]
+
+
+def test_a_soft_no_is_a_refusal_without_the_auto_reply(tmp_path):
+    from modules import outreach
+
+    notes = []
+
+    async def notify(text, url, reply=None, refused=False):
+        notes.append((text, refused))
+        return True
+
+    client = FakeClient([dialog(user(5), text="Спасибо, не интересно", msg_id=42)])
+    asyncio.run(autoreply.poll_once(FakePool([client], home=str(tmp_path)), TEXT, {}, notify, 1, [client]))
+    assert client.sent == []  # no pitch for them
+    assert outreach.refused_pairs(str(tmp_path)) == {("w0.jsession", 5)}
+    assert autoreply.REFUSED in notes[0][0] and notes[0][1] is True
+
+
+def test_asking_to_stop_is_a_refusal_too(tmp_path):
+    from modules import outreach
+
+    client = FakeClient([dialog(user(5), text="спам, отстаньте", msg_id=42)])
+    asyncio.run(autoreply.poll_once(FakePool([client], home=str(tmp_path)), TEXT, {}, _notify_ok, 1, [client]))
+    assert outreach.refused_pairs(str(tmp_path)) == {("w0.jsession", 5)}
+
+
+async def _notify_ok(text, url, reply=None, refused=False):
+    return True
+
+
+def test_a_refused_answer_s_notice_offers_to_take_the_mark_off():
+    from bot.callbacks import ReplyCB
+
+    bot = FakeBot()
+    asyncio.run(autoreply.make_notify(bot, {1})("hi", "https://t.me/ann", ReplyCB(project=2, worker="w", user=5),
+                                                True))
+    (_, _, markup), = bot.sent
+    assert [b.text for b in markup.inline_keyboard[-1]] == [autoreply.STOP, autoreply.UNREFUSE, autoreply.LEAD]
+
+
+def test_a_stopped_person_s_notice_offers_to_take_them_off():
+    from bot.callbacks import ReplyCB
+    from modules import stop_list
+
+    stop_list.add(5, "ann", stop_list.AUTO)
+    bot = FakeBot()
+    asyncio.run(autoreply.make_notify(bot, {1})("hi", "https://t.me/ann", ReplyCB(project=2, worker="w", user=5)))
+    (_, _, markup), = bot.sent
+    assert markup.inline_keyboard[-1][0].text == autoreply.UNSTOP
 
 
 def test_reply_text_goes_as_typed_not_parsed_as_markdown():
@@ -469,7 +531,7 @@ def test_bot_stopping_still_cancels_the_round():
             await asyncio.sleep(3600)
             yield
 
-    async def notify(text, url, reply=None):
+    async def notify(text, url, reply=None, refused=False):
         return True
 
     async def main():
@@ -587,11 +649,10 @@ def test_a_project_s_slow_round_holds_up_no_other_project(monkeypatch, tmp_path)
 import toml  # noqa: E402
 
 from bot.callbacks import AutoreplyCB, NavCB  # noqa: E402
-from bot.states import origin  # noqa: E402
 from bot.keyboards.menu import screen_kb  # noqa: E402
-from modules.registry import AUTOREPLY, BASE, SETTINGS  # noqa: E402
 from bot.routers import autoreply as screen  # noqa: E402
-
+from bot.states import origin  # noqa: E402
+from modules.registry import AUTOREPLY, INBOX, SETTINGS  # noqa: E402
 
 CONFIG = (
     "[bot]\n"
@@ -653,38 +714,6 @@ def test_set_delay_still_rewrites_its_line(tmp_path, monkeypatch):
     assert "delay = [2, 4]\n" in text and "# keep me" in text
 
 
-class _State:
-    def __init__(self):
-        self.state = None
-
-    async def set_state(self, state):
-        self.state = state
-
-    async def clear(self):
-        self.state = None
-
-
-class _Msg:
-    def __init__(self, text=None):
-        self.text, self.chat = text, pytypes.SimpleNamespace(id=1)
-        self.answers, self.edits = [], []
-
-    async def answer(self, text, **kwargs):
-        self.answers.append(text)
-
-    async def edit_text(self, text, **kwargs):
-        self.edits.append((text, kwargs.get("reply_markup")))
-
-
-class _Callback:
-    def __init__(self):
-        self.message = _Msg()
-        self.alerts = []
-
-    async def answer(self, text=None, **kwargs):
-        self.alerts.append(text)
-
-
 def _workspaces():
     """Every project's workers, as the screen names them (Workspaces.username)."""
     return pytypes.SimpleNamespace(username={"sessions/a.jsession": "worker_a"}.get)
@@ -700,17 +729,18 @@ def _own(home=None) -> dict:
 
 
 def _screen(settings, pool=None):
-    callback = _Callback()
-    asyncio.run(screen.autoreply_screen(callback.message, _State(), True, settings, pool or FakePool([]), PROJECT,
+    callback = Callback()
+    asyncio.run(screen.autoreply_screen(callback.message, State(), True, settings, pool or FakePool([]), PROJECT,
                                         _workspaces()))
     return callback.message.edits[0]
 
 
-def test_the_autoreply_is_a_screen_of_the_project_s_base_and_leads_back_there(tmp_path, monkeypatch):
-    from bot.routers import menu, settings as settings_screen  # noqa: F401 — its view registered
+def test_the_autoreply_is_a_screen_of_the_project_s_inbox_and_leads_back_there(tmp_path, monkeypatch):
+    from bot.routers import menu  # noqa: F401 — its view registered
+    from bot.routers import settings as settings_screen  # noqa: F401 — its view registered
 
-    # a screen of 🎯 База и рассылка (its ✖️ of the text comes back to it: bot/states.origin), not of ⚙️ Настройки
-    opened = [NavCB.unpack(b.callback_data).screen for row in screen_kb(BASE, 3).inline_keyboard
+    # a screen of 📮 Входящие (its ✖️ of the text comes back to it: bot/states.origin), not of ⚙️ Настройки
+    opened = [NavCB.unpack(b.callback_data).screen for row in screen_kb(INBOX, 3).inline_keyboard
               for b in row if b.callback_data.startswith("nav:")]
     assert AUTOREPLY in opened and origin("SetAutoreplyText:input", {}) == AUTOREPLY
     assert AUTOREPLY not in [NavCB.unpack(b.callback_data).screen for row in screen_kb(SETTINGS).inline_keyboard
@@ -718,7 +748,7 @@ def test_the_autoreply_is_a_screen_of_the_project_s_base_and_leads_back_there(tm
     settings = settings_with(tmp_path, monkeypatch)
     text, markup = _screen(settings)
     back = markup.inline_keyboard[-1][-1]
-    assert back.text == "⬅️ Назад" and NavCB.unpack(back.callback_data) == NavCB(screen=BASE, project=3)
+    assert back.text == "⬅️ Назад" and NavCB.unpack(back.callback_data) == NavCB(screen=INBOX, project=3)
     # its buttons act on their project, whichever the chat is in by then
     assert {(NavCB if b.callback_data.startswith("nav:") else AutoreplyCB).unpack(b.callback_data).project
             for row in markup.inline_keyboard for b in row} == {3}
@@ -726,8 +756,8 @@ def test_the_autoreply_is_a_screen_of_the_project_s_base_and_leads_back_there(tm
     refresh = next(b for row in markup.inline_keyboard for b in row if b.text == "🔄 Обновить")
     assert NavCB.unpack(refresh.callback_data) == NavCB(screen=AUTOREPLY, project=3)
 
-    callback = _Callback()
-    asyncio.run(menu.open_by_button(callback, NavCB(screen=SETTINGS), _State(), settings=settings))
+    callback = Callback()
+    asyncio.run(menu.open_by_button(callback, NavCB(screen=SETTINGS), State(), settings=settings))
     assert "автоответ" not in callback.message.edits[0][0]  # each project's own: not a ⚙️ setting
 
 
@@ -745,7 +775,7 @@ def test_a_long_save_error_fits_the_alert(tmp_path, monkeypatch):
         raise OSError("x" * 500)
 
     monkeypatch.setattr(autoreply, "save_project_settings", broken)
-    callback = _Callback()
+    callback = Callback()
     asyncio.run(screen.autoreply_toggle(callback, settings, FakePool([]), PROJECT, _workspaces()))
     assert len(callback.alerts[0]) <= 200  # Telegram refuses a longer one: the tap would get no answer
 
@@ -769,10 +799,6 @@ def _replied_by(workers: int) -> dict:
     return {f"sessions/w{i}.jsession:{n}": now for i in range(workers) for n in range(i + 1)}
 
 
-def _buttons(markup):
-    return [b.text for row in markup.inline_keyboard for b in row]
-
-
 def test_screen_shows_the_top_workers_and_a_button_for_all(tmp_path, monkeypatch):
     settings = settings_with(tmp_path, monkeypatch)
     autoreply.save_replied(_replied_by(screen.TOP_WORKERS + 3))  # w12 13 answers ... w0 1
@@ -780,23 +806,23 @@ def test_screen_shows_the_top_workers_and_a_button_for_all(tmp_path, monkeypatch
     shown = [line for line in text.splitlines() if line.startswith("• ")]
     assert len(shown) == screen.TOP_WORKERS and shown[0] == "• w12.jsession — 13"
     assert "…и ещё воркеров: 3, ответов у них: 6" in text  # w2, w1, w0: 3 + 2 + 1
-    assert "📋 Все воркеры" in _buttons(markup)
+    assert "📃 Все воркеры" in button_texts(markup)
 
 
 def test_few_workers_no_button(tmp_path, monkeypatch):
     settings = settings_with(tmp_path, monkeypatch)
     autoreply.save_replied(_replied_by(screen.TOP_WORKERS))
     text, markup = _screen(settings)
-    assert "и ещё воркеров" not in text and "📋 Все воркеры" not in _buttons(markup)
+    assert "и ещё воркеров" not in text and "📃 Все воркеры" not in button_texts(markup)
 
 
 def test_all_workers_button_sends_every_worker_in_chunks(tmp_path, monkeypatch):
     settings_with(tmp_path, monkeypatch)
     autoreply.save_replied(_replied_by(300))  # ~6 000 characters: more than one message
-    callback = _Callback()
+    callback = Callback()
     asyncio.run(screen.autoreply_workers(callback, FakePool([]), PROJECT, _workspaces()))
 
-    answers = callback.message.answers
+    answers = [text for text, _ in callback.message.answers]
     assert len(answers) > 1 and all(len(chunk) <= 4096 for chunk in answers)
     lines = [line for chunk in answers for line in chunk.splitlines() if line.startswith("• ")]
     assert len(lines) == 300 and lines[0] == "• w299.jsession — 300"
@@ -805,7 +831,7 @@ def test_all_workers_button_sends_every_worker_in_chunks(tmp_path, monkeypatch):
 def test_toggle_off_and_on_in_the_project_only(tmp_path, monkeypatch):
     settings = settings_with(tmp_path, monkeypatch, CONFIG + '\n[autoreply]\ntext = "hi"\n')
     config = (tmp_path / "config.toml").read_text(encoding="utf-8")
-    callback = _Callback()
+    callback = Callback()
 
     asyncio.run(screen.autoreply_toggle(callback, settings, FakePool([]), PROJECT, _workspaces()))
     assert _own() == {"enabled": False, "text": "hi"} and "⭕ выключен" in callback.message.edits[-1][0]
@@ -819,7 +845,7 @@ def test_toggle_off_and_on_in_the_project_only(tmp_path, monkeypatch):
 
 def test_cannot_turn_on_without_text(tmp_path, monkeypatch):
     settings = settings_with(tmp_path, monkeypatch, CONFIG + "\n[autoreply]\nenabled = false\n")
-    callback = _Callback()
+    callback = Callback()
 
     asyncio.run(screen.autoreply_toggle(callback, settings, FakePool([]), PROJECT, _workspaces()))
     assert _own() == {} and "Сначала задайте текст" in callback.alerts[0]
@@ -828,21 +854,21 @@ def test_cannot_turn_on_without_text(tmp_path, monkeypatch):
 
 def test_new_text_is_saved_in_the_project(tmp_path, monkeypatch):
     settings = settings_with(tmp_path, monkeypatch)
-    state, callback = _State(), _Callback()
+    state, callback = State(), Callback()
     asyncio.run(screen.autoreply_text_start(callback, state))
     assert state.state == screen.SetAutoreplyText.input
 
-    empty = _Msg(text=None)  # a sticker / photo
+    empty = Message(text=None)  # a sticker / photo
     asyncio.run(screen.autoreply_text_apply(empty, state, settings, FakePool([]), PROJECT, _workspaces()))
     assert _own() == {} and state.state is not None
 
-    msg = _Msg(text="  Пишите @MainMask  ")
+    msg = Message(text="  Пишите @MainMask  ")
     asyncio.run(screen.autoreply_text_apply(msg, state, settings, FakePool([]), PROJECT, _workspaces()))
     assert _own() == {"enabled": True, "text": "Пишите @MainMask"} and state.state is None
     assert settings.autoreply_text == ""  # config.toml's default unchanged
     # the screen again under the confirmation, with the new text
-    assert msg.answers[0].startswith("✅ Текст автоответа сохранён") and "<b>📬 Автоответ</b>" in msg.answers[0]
-    assert "<blockquote>Пишите @MainMask</blockquote>" in msg.answers[0]
+    assert msg.answers[0][0].startswith("✅ Текст автоответа сохранён") and "<b>📬 Автоответ</b>" in msg.answers[0][0]
+    assert "<blockquote>Пишите @MainMask</blockquote>" in msg.answers[0][0]
 
 
 def test_the_notification_escapes_what_came_from_telegram_and_fits_after_escaping():
@@ -870,7 +896,7 @@ def test_with_the_auto_reply_off_a_reply_is_recorded_logged_and_forwarded_unansw
     client = FakeClient([dialog(user(5), text="интересно, расскажите", msg_id=42)])
     notes, replied = [], {}
 
-    async def notify(text, url, reply=None):
+    async def notify(text, url, reply=None, refused=False):
         notes.append((text, reply))
         return True
 
@@ -941,7 +967,8 @@ def test_a_profile_link_privacy_forbids_keeps_the_answer_button():
     bot = Bot()
     asyncio.run(autoreply.make_notify(bot, {1})("hi", "tg://user?id=5", ReplyCB(project=2, worker="w", user=5)))
     (_, _, markup), = bot.sent
-    assert [b.text for row in markup.inline_keyboard for b in row] == ["✍️ Ответить"]
+    assert [b.text for row in markup.inline_keyboard for b in row] == ["✍️ Ответить", "💰 Оплатил", "🚫 Не писать",
+                                                                       "🙅 Отказ", "🔖 Лид"]
 
 
 # --- each worker on a random timer of its own ---------------------------------------
@@ -960,6 +987,38 @@ def test_each_worker_is_checked_at_random_10_to_20_minutes_apart_never_in_a_pack
     assert len(set(gaps)) > len(gaps) // 2  # no fixed period
     firsts = sorted(times[0] for times in checks.values())
     assert firsts[-1] - firsts[0] > 300 and len(set(firsts)) == 5  # not one after another at start
+
+
+def test_a_worker_in_a_live_dialog_is_checked_every_minute_or_two_for_an_hour_then_as_before():
+    pool = FakePool([FakeClient([])])
+    path = pool.storage.get_session_path(pool.workers[0])
+    due = {path: 900}  # its next check in 15 min
+    autoreply._due = due
+    autoreply.heat(path, now=0)
+    assert 60 <= due[path] <= 120  # brought forward
+    checks = [second for second in range(0, 2 * 3600, 5) if autoreply.due_workers(pool, due, second, [600, 1200])]
+    hot = [b - a for a, b in zip(checks, checks[1:]) if b <= autoreply.HOT_WINDOW]
+    assert hot and all(60 <= gap <= 125 for gap in hot)
+    cold = [b - a for a, b in zip(checks, checks[1:]) if a > autoreply.HOT_WINDOW]
+    assert cold and all(gap >= 600 for gap in cold) and path not in autoreply._hot
+
+
+def test_heat_never_puts_a_nearer_check_off():
+    autoreply._due = {"w": 10}
+    autoreply.heat("w", now=0)
+    assert autoreply._due["w"] == 10
+
+
+def test_an_answer_makes_its_worker_hot_one_asking_to_stop_does_not():
+    run_poll(FakePool([FakeClient([dialog(user(5), text="а сколько стоит?")])]))
+    assert list(autoreply._hot) == ["sessions/w0.jsession"]
+
+    autoreply._hot.clear()
+    run_poll(FakePool([FakeClient([dialog(user(6), text="Не пишите мне больше")])]))
+    assert autoreply._hot == {}
+
+    run_poll(FakePool([FakeClient([dialog(user(7))], wrote_first=False)]))  # not a mailing reply
+    assert autoreply._hot == {}
 
 
 def test_a_worker_gone_or_its_project_off_gets_a_new_first_check_when_back(monkeypatch):
@@ -994,4 +1053,23 @@ def test_a_worker_whose_file_name_is_too_long_for_the_answer_button_is_still_for
     reply = ReplyCB(project=2, worker="x" * 60 + ".session", user=5)
     assert asyncio.run(autoreply.make_notify(bot, {1})("hi", "https://t.me/ann", reply)) is True
     (_, _, markup), = bot.sent
-    assert [b.text for row in markup.inline_keyboard for b in row] == ["👤 Открыть профиль"]
+    # 🚫 needs no worker: it stays
+    assert [b.text for row in markup.inline_keyboard for b in row] == ["👤 Открыть профиль", "🚫 Не писать"]
+
+
+def test_a_chat_whose_last_message_is_the_worker_s_and_read_is_logged_once(monkeypatch, tmp_path):
+    """The mailing's reads (outreach.log_read), from the dialog's read_outbox_max_id: no request of its own."""
+    from modules import outreach
+
+    monkeypatch.setattr(autoreply, "_reads_seen", set())
+    read = dialog(user(5), unread=0, out=True, msg_id=12)
+    read.dialog = pytypes.SimpleNamespace(read_outbox_max_id=12)
+    unread = dialog(user(6), unread=0, out=True, msg_id=13)
+    unread.dialog = pytypes.SimpleNamespace(read_outbox_max_id=9)  # an older message read, not this one
+    theirs = dialog(user(7), unread=0, out=False, msg_id=14)  # their answer: a read already
+    theirs.dialog = pytypes.SimpleNamespace(read_outbox_max_id=14)
+    client = FakeClient([read, unread, theirs])
+    for _ in range(2):  # the next round: the same read isn't logged again
+        asyncio.run(autoreply.poll_worker(client, "sessions/w1.jsession", "w1", None, {}, None, str(tmp_path), 1))
+    lines = (tmp_path / outreach.READS_NAME).read_text().splitlines()
+    assert [(e["worker"], e["user"], e["max_id"]) for e in map(json.loads, lines)] == [("w1.jsession", 5, 12)]

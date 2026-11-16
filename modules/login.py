@@ -1,4 +1,4 @@
-"""Sign-in, for the bot (bot/routers/login.py) and the session scripts (functions/sign_in.py)
+"""Sign-in, for the bot (bot/routers/login.py) and the session scripts (sessions/cli.py)
 alike: an account's login codes from Telegram, adding an account by phone, removing a personal one.
 
 Login codes: Telegram (777000) sends them to the account's own chats; they are read on request.
@@ -22,6 +22,7 @@ from modules.generators.linux import LinuxAPI
 from modules.generators.telegram_android import TelegramAppAPI
 from modules.storages.sessions_storage import connect_client
 from modules.types.account_settings import AccountSettings
+from modules.types.proxy import choose_pool_proxy
 
 SERVICE_ID = 777000           # Telegram's service account: it sends the login codes
 CODE_RE = re.compile(r"(?<!\d)\d{5,6}(?!\d)")
@@ -137,7 +138,7 @@ def role_proxy(role: str, workers, phone: str | None = None):
         return None
     used = [js.account.proxy for js in workers.jsessions_paths.values()]
     pool = tdata_import.load_proxies(projects.proxies_path(workers.home))
-    return tdata_import.choose_pool_proxy(used, proxy_geo.first_of(workers.home, pool,
+    return choose_pool_proxy(used, proxy_geo.first_of(workers.home, pool,
                                                                   phone_countries.country_of(phone)))
 
 
@@ -164,7 +165,8 @@ def send_error(err: Exception) -> str:
 def already_known(me, workers, personal) -> bool:
     """The signed-in account turned out to be loaded already (under another number format), or to be a
     worker elsewhere."""
-    personal_ids = {js.account.account.user_id for js in personal.json_sessions} if personal is not None else set()
+    personal_ids = ({js.account.account.user_id for js in personal.jsessions_paths.values()}
+                    if personal is not None else set())
     return me.id in personal_ids or known(workers, me.phone) or projects.find_account(user_id=me.id) is not None
 
 
@@ -196,6 +198,15 @@ def store(login, me, role: str, workers, personal) -> str:
     return path
 
 
+async def set_up_worker(login, me) -> list[str]:
+    """A worker just signed in gets what an imported one does (tdata_import.set_up_new_worker), within
+    FETCH_TIMEOUT: it is saved already, its summary must not wait on a dead proxy. What it missed, for the summary."""
+    try:
+        return await asyncio.wait_for(tdata_import.set_up_new_worker(login.client, me.phone), FETCH_TIMEOUT)
+    except TimeoutError:
+        return [f"Telegram не ответил за {FETCH_TIMEOUT} с — канал, номер и визит не настроены"]
+
+
 def added_text(login, me, role: str, workers_count: int) -> str:
     """The summary of an account just added."""
     if role == PERSONAL:
@@ -225,7 +236,7 @@ async def remove_personal(personal, account) -> bool:
 def save_account(login, me, sessions_dir: str, keep_password: bool = True) -> str:
     """Write the signed-in account to <sessions_dir>/<phone>.jsession; returns its path."""
     path = os.path.join(sessions_dir, f"{me.phone}.jsession")
-    # an account not loaded (e.g. its connect failed at the menu's start) may still be on disk:
+    # an account not loaded (e.g. its connect failed at the start) may still be on disk:
     # its file holds a live key, its proxy and 2FA password; as the tdata import, it is kept
     if os.path.exists(path):
         raise FileExistsError(f"{path} уже есть на диске (аккаунт не загружен — проверьте прокси)")

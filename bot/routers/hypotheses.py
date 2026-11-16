@@ -1,29 +1,28 @@
-"""🧪 Гипотезы (🎯 База и рассылка → 🧪 Гипотезы, its view): the project's mailing hypotheses (modules/outreach.py) with
-their numbers, each closed with its verdict and insight; the whole as a .md report, for a person or an AI to read.
+"""🧪 Гипотезы (📈 Итоги → 🧪 Гипотезы, its view): the project's mailing hypotheses (modules/outreach.py) with
+their numbers and A/B tests, each closed with its verdict and insight. The economy, the payments and the report:
+📈 Итоги (bot/routers/results.py).
 
 A hypothesis is made where it is acted on: the 📨 Рассылка's step (bot/routers/mailing.py)."""
 import asyncio
 import html
-import os
-from datetime import datetime
 
 from aiogram import F, Router
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import ExceptionTypeFilter
 from aiogram.fsm.context import FSMContext
-from aiogram.types import BufferedInputFile, CallbackQuery, ErrorEvent, InlineKeyboardMarkup, Message
+from aiogram.types import CallbackQuery, ErrorEvent, InlineKeyboardMarkup, Message
 
 from bot.callbacks import ChoiceCB, HypothesisCB
 from bot.keyboards.common import button, cancel_kb, choice_kb
 from bot.keyboards.menu import nav_button, screen_kb
-from bot.routers._common import confirm_expired, fit_lines, require_text, start_form
+from bot.routers._common import MAX_MESSAGE, confirm_expired, fit_lines, require_text, start_form
 from bot.services import screens
 from bot.services.screens import head
 from bot.services.delegation import WorkerPool
 from bot.services.workspaces import Workspace
 from bot.states import Hypotheses
-from modules import outreach, projects
-from modules.registry import HYPOTHESES
+from modules import autopilot, outreach
+from modules.registry import AUTOPILOT, HYPOTHESES, title
 
 router = Router()
 
@@ -33,6 +32,16 @@ GONE = "Такой гипотезы больше нет."
 CLOSED = "Гипотеза уже закрыта."
 CLOSE, EDIT, DELETE = "🏁 Закрыть с итогом", "✏️ Изменить текст", "🗑 Удалить"  # a card's buttons
 HAS_RUNS = "Под этой гипотезой уже шла рассылка — её цифры нужны в отчёте. Закройте её вместо удаления."
+CARD_TESTS = 3  # the latest A/B tests on a card (~800 characters each: a message holds 4096); the rest in the report
+KIND_KEYS = {autopilot.MAILING: "pmmailing", autopilot.FOLLOWUP: "followup"}  # how a kind is named: its button
+NOTE_ROOM = 300  # of the screen's message, for the line on what was just done over it (noted)
+CARD_TEXT = 800  # of a hypothesis's text and of its insight, on its card; whole in the 📄 report
+EARLIER_ROOM = 60  # the card's line on the tests left out
+
+
+def _cut(text: str) -> str:
+    """A hypothesis's text or insight as its card shows it: CARD_TEXT at most."""
+    return text if len(text) <= CARD_TEXT else text[:CARD_TEXT] + "… (целиком — в 📄 Отчёте)"
 
 
 def _numbers_line(numbers: dict | None) -> str:
@@ -58,21 +67,23 @@ def _view(home: str, project: int):
     lines = [_line(h, numbers.get(h["id"])) for h in hypotheses]
     if None in numbers:
         lines.append(_line(None, numbers[None]))
-    intro = ("Гипотеза задаётся на шаге «🧪» при запуске 📨 Рассылки. "
-             f"Метрика — доля ответивших в течение {outreach.REPLY_HOURS} ч. "
-             "Откройте гипотезу кнопкой с её номером: закрыть с итогом и выводом, исправить, удалить. "
-             "📄 Отчёт .md — все гипотезы с диалогами, для разбора, в том числе с AI.")
-    body = fit_lines(lines, limit=3000) if lines else "Гипотез пока нет."
-    text = f"{screens.title_line(HYPOTHESES, screens.project_name(project))}\n\n{intro}\n\n{body}"
+    hints = [("#N", "карточка гипотезы: закрыть с итогом и выводом, исправить, удалить")] if hypotheses else []
+    top = screens.screen_text(HYPOTHESES, screens.title_line(HYPOTHESES, screens.project_name(project)), own=hints)
+    note = (f"<i>Гипотеза задаётся на шаге «🧪» при запуске «{html.escape(title('pmmailing'))}»; там же «🆎» — "
+            "A/B-тест двух текстов. Воронка: прочитали → ответили в течение "
+            f"{outreach.REPLY_HOURS} ч → 💰 оплатили.</i>")
+    # the hypotheses get what the rest leaves of a message, a line on what was just done (noted) too
+    room = MAX_MESSAGE - len(top) - len(note) - NOTE_ROOM
+    body = fit_lines(lines, limit=room) if lines else "Гипотез пока нет."
+    text = f"{top}\n\n{body}\n\n{note}"
 
     shown = hypotheses[:CARD_BUTTONS]
     own = [[button(f"#{h['id']}", HypothesisCB(action="card", id=h["id"], project=project)) for h in shown[i:i + 4]]
            for i in range(0, len(shown), 4)]
-    own.append([button("📄 Отчёт .md", HypothesisCB(action="report", project=project))])
     return text, screen_kb(HYPOTHESES, project, own=own)
 
 
-def _noted(note: str, text: str) -> str:
+def noted(note: str, text: str) -> str:
     """The screen's text under a line on what was just done, if any."""
     return f"{html.escape(note)}\n\n{text}" if note else text
 
@@ -84,7 +95,7 @@ async def _show(message: Message, edit: bool, pool: WorkerPool, project: int, no
         text = (f"{screens.title_line(HYPOTHESES, screens.project_name(project))}\n\n⚠️ {outreach.STATE_NAME} не "
                 f"читается ({html.escape(str(err))}) — исправьте или удалите его.")
         markup = screen_kb(HYPOTHESES, project)
-    await screens.send(message, edit)(_noted(note, text), parse_mode="HTML", reply_markup=markup)
+    await screens.send(message, edit)(noted(note, text), parse_mode="HTML", reply_markup=markup)
 
 
 @screens.view(HYPOTHESES)
@@ -99,11 +110,22 @@ def _card_view(home: str, number: int, project: int):
     hypothesis = outreach.find_hypothesis(home, number)
     if hypothesis is None:
         return None
+    numbers = outreach.stats(home).get(number)
     lines = [f"{head(f'🧪 Гипотеза #{number}')} — {outreach.status(hypothesis)}",
-             f"<blockquote>{html.escape(hypothesis['text'])}</blockquote>",
-             _numbers_line(outreach.stats(home).get(number))]
-    if hypothesis.get("insight"):
-        lines.append(f"<b>Вывод:</b> {html.escape(hypothesis['insight'])}")
+             f"<blockquote>{html.escape(_cut(hypothesis['text']))}</blockquote>",
+             _numbers_line(numbers)]
+    insight = [f"<b>Вывод:</b> {html.escape(_cut(hypothesis['insight']))}"] if hypothesis.get("insight") else []
+    tests = list(enumerate(numbers.get("ab", []) if numbers else [], 1))
+    blocks = [f"<b>{html.escape(outreach.test_title(test_number, test))}</b>\n"
+              + "\n".join(html.escape(line) for line in outreach.ab_lines(test))
+              for test_number, test in tests[-CARD_TESTS:]]
+    # the latest tests the message holds (a line on what was just done over it too: noted), the older ones dropped
+    room = MAX_MESSAGE - NOTE_ROOM - EARLIER_ROOM - len("\n\n".join(lines + insight))
+    while blocks and sum(len(block) + 2 for block in blocks) > room:
+        blocks.pop(0)
+    if len(tests) > len(blocks):
+        lines.append(f"…и ещё тестов раньше: {len(tests) - len(blocks)} — в 📄 Отчёте.")
+    lines += blocks + insight
 
     def act(label: str, action: str):
         return [button(label, HypothesisCB(action=action, id=number, project=project))]
@@ -122,7 +144,7 @@ async def _show_card(message: Message, edit: bool, pool: WorkerPool, number: int
     if view is None:
         return False
     text, markup = view
-    await screens.send(message, edit)(_noted(note, text), parse_mode="HTML", reply_markup=markup)
+    await screens.send(message, edit)(noted(note, text), parse_mode="HTML", reply_markup=markup)
     return True
 
 
@@ -175,6 +197,8 @@ async def _close(message: Message, state: FSMContext, pool: WorkerPool, project:
                                      insight)
     note = (f"🏁 Гипотеза #{number} закрыта." if closed else
             GONE if outreach.find_hypothesis(pool.storage.home, number) is None else CLOSED)
+    if closed and (kinds := await asyncio.to_thread(autopilot.turn_off_hypothesis, pool.storage.home, number)):
+        note += f" {AUTOPILOT} выключен: {', '.join(title(KIND_KEYS[kind]) for kind in kinds)}."
     await _show(message, edit, pool, project, note)
 
 
@@ -243,8 +267,9 @@ async def delete(callback: CallbackQuery, callback_data: HypothesisCB, pool: Wor
 
 @router.error(ExceptionTypeFilter(outreach.Unreadable))
 async def unreadable(event: ErrorEvent):
-    """A card's button or a step (🏁, ✏️, 🗑) on the project's outreach file edited by hand: said, as on the screen
-    (_show), not a tap left unanswered; the file is never rewritten."""
+    """A card's button or a step (🏁, ✏️, 🗑; 📈 Итоги' too: the errors go through every router) on the project's
+    outreach file edited by hand: said, as on the screen (_show), not a tap left unanswered; the file is never
+    rewritten."""
     text = f"⚠️ {outreach.STATE_NAME} не читается ({event.exception}) — исправьте или удалите его."
     message = event.update.message
     if (callback := event.update.callback_query) is not None:
@@ -255,32 +280,3 @@ async def unreadable(event: ErrorEvent):
             message = callback.message
     if message is not None:
         await message.answer(text)
-
-
-def _earlier(home: str) -> int:
-    """How many people the mailing wrote to before the project's first outreach run: not in the logs."""
-    first = min((run["started"] for run in outreach.load(home)["runs"]), default=None)
-    return projects.mailed(home, first)
-
-
-def _report(pool: WorkerPool, name: str) -> bytes:
-    home = pool.storage.home
-    workers = {os.path.basename(path): f"@{username}" for path, username in pool.storage.usernames.items()
-               if username}
-    return outreach.report_md(home, name, _earlier(home), workers).encode("utf-8")
-
-
-@router.callback_query(HypothesisCB.filter(F.action == "report"))
-async def report(callback: CallbackQuery, pool: WorkerPool, workspace: Workspace):
-    """📄: the report as a document under the screen (it stays, as 📦 Скачать базу's)."""
-    await callback.answer()
-    name = screens.project_name(workspace.project_id) or str(workspace.project_id)
-    try:
-        data = await asyncio.to_thread(_report, pool, name)
-    except ValueError as err:  # a file of the project's edited by hand: said, not a tap that does nothing
-        await callback.message.answer(f"⚠️ Отчёт не собран: {projects.MAILING_STATS} или {outreach.STATE_NAME} не "
-                                      f"читается ({err}).")
-        return
-    await callback.message.answer_document(
-        BufferedInputFile(data, filename=f"{name}_outreach_{datetime.now():%Y-%m-%d}.md"),
-        caption=f"📄 Отчёт по гипотезам проекта «{name}»: таблица, тексты, цифры по воркерам, ответы людей.")

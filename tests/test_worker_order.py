@@ -1,43 +1,27 @@
 """Workers go by username (Curator1, Curator2, … Curator10) in the pool and in reports."""
 
 import asyncio
-import conftest
 import contextlib
 import json
 import types
+from types import SimpleNamespace as ns
 
-from telethon.crypto import AuthKey
+import pytest
 from telethon.sessions import StringSession
+from telethon.sync import TelegramClient
 
+from bot.services.delegation import HostActionBlocked, WorkerPool
+from modules.registry import BOT_FUNCTIONS_BY_KEY, RISKY, SAFE
 from modules.storages.sessions_storage import SessionsStorage
 from modules.types.account_settings import AccountSettings
 
-
-def ns(**kw):
-    return types.SimpleNamespace(**kw)
-
-
-def _auth_key():
-    session = StringSession()
-    session.set_dc(2, "149.154.167.51", 443)
-    session.auth_key = AuthKey(bytes(256))
-    return session.save()
-
-
-def _write_jsession(directory, phone, username):
-    AccountSettings.from_dict({
-        "auth_key": _auth_key(),
-        "account": {"first_name": "W", "last_name": "", "user_id": int(phone),
-                    "added_at": 0.0, "phone_number": phone, "username": username},
-        "application": {"api_id": 6, "api_hash": "h", "device_name": "PC", "app_version": "1",
-                        "sdk": "Linux", "lang_pack": "tdesktop", "system_lang_code": "en"},
-        "proxy": None,
-    }).save(str(directory / f"{phone}.jsession"))
+import conftest
+from fakes import write_jsession
 
 
 def _storage(tmp_path, accounts):
     for phone, username in accounts:
-        _write_jsession(tmp_path, phone, username)
+        write_jsession(tmp_path, phone, username)
     return SessionsStorage(str(tmp_path), 1, "x", home=conftest.home())
 
 
@@ -265,3 +249,109 @@ def test_gather_in_order_keeps_a_worker_s_lines_while_flushing():
     asyncio.run(_fn([0, 1]).gather_in_order(work, report))
 
     assert msgs == ["w1 held", "w1 next"]
+
+
+def _client():
+    """A real but unconnected Telethon client (a valid worker instance)."""
+    return TelegramClient(StringSession(), 1, "x")
+
+
+class _Pool(WorkerPool):
+    def __init__(self, workers):
+        super().__init__(None)
+        self._workers = list(workers)
+
+    @property
+    def workers(self):
+        return list(self._workers)
+
+
+class TestWorkerPool:
+    def test_risky_without_workers_refuses(self):
+        pool = _Pool([])
+        bf = BOT_FUNCTIONS_BY_KEY["pm"]
+        assert bf.risk == RISKY
+
+        messages = []
+        ran = []
+
+        async def report(text):
+            messages.append(text)
+
+        async def factory(f):
+            ran.append(True)
+
+        asyncio.run(pool.run(types.SimpleNamespace(), bf, factory, report))
+
+        assert ran == []
+        assert any("воркер" in m.lower() for m in messages)
+
+    def test_assert_workers_rejects_non_client(self):
+        with pytest.raises(HostActionBlocked):
+            WorkerPool._assert_workers([object()])
+
+    @staticmethod
+    def _pool_of(*paths):
+        clients = [_client() for _ in paths]
+        by_id = dict(zip(map(id, clients), paths))
+        storage = types.SimpleNamespace(sessions=clients, get_session_path=lambda c: by_id.get(id(c)))
+        return WorkerPool(storage), clients
+
+    def test_a_scraping_worker_is_left_out_of_jobs(self):
+        pool, (scraping, other) = self._pool_of("sessions/a.jsession", "sessions/b.jsession")
+        pool.scraping = types.SimpleNamespace(path="sessions/a.jsession", label="Ann (@a)")
+        instance, messages, seen = types.SimpleNamespace(sessions=None), [], []
+
+        async def report(text):
+            messages.append(text)
+
+        async def factory(f):
+            seen.append((f.sessions, list(pool.in_job)))
+
+        assert asyncio.run(pool.run(instance, BOT_FUNCTIONS_BY_KEY["pm"], factory, report)) is True
+        assert seen == [([other], [other])] and pool.in_job == []
+        assert instance.on_hold == [scraping]  # on hold, not gone: a mailing keeps its people for it
+        assert messages == ["ℹ️ Воркер Ann (@a) занят скрапом — задача идёт без него."]
+
+    def test_a_risky_job_waits_when_the_only_worker_is_scraping(self):
+        pool, _ = self._pool_of("sessions/a.jsession")
+        pool.scraping = types.SimpleNamespace(path="sessions/a.jsession", label="Ann (@a)")
+        messages, ran = [], []
+
+        async def report(text):
+            messages.append(text)
+
+        async def factory(f):
+            ran.append(True)
+
+        assert asyncio.run(pool.run(types.SimpleNamespace(), BOT_FUNCTIONS_BY_KEY["pm"], factory, report)) is False
+        assert ran == [] and "занят скрапом" in messages[0]
+
+    def test_a_worker_is_busy_while_its_job_runs_and_not_after(self):
+        pool, _ = self._pool_of("sessions/a.jsession")
+        during = []
+
+        async def factory(f):
+            during.append(pool.busy("sessions/a.jsession"))
+            raise RuntimeError("boom")
+
+        with pytest.raises(RuntimeError):
+            asyncio.run(pool.run(types.SimpleNamespace(), BOT_FUNCTIONS_BY_KEY["status"], factory, report=None))
+        assert during == [True] and not pool.busy("sessions/a.jsession")
+
+    def test_delegates_workers_to_instance(self):
+        workers = [_client()]
+        pool = _Pool(workers)
+        bf = BOT_FUNCTIONS_BY_KEY["status"]
+        assert bf.risk == SAFE
+
+        instance = types.SimpleNamespace(sessions=None)
+        ran = []
+
+        async def factory(f):
+            ran.append(f.sessions)
+
+        asyncio.run(pool.run(instance, bf, factory, report=None))
+
+        assert instance.sessions == workers
+        assert ran == [workers]

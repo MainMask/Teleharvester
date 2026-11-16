@@ -6,19 +6,19 @@ from aiogram import Router
 from aiogram.fsm.context import FSMContext
 from aiogram.types import Message
 
-from bot.keyboards.common import cancel_kb, scrape_kb
-from bot.routers._common import CHAT_FORMAT, require_text, typed_channels
+from bot.keyboards.common import cancel_kb, stop_kb
+from bot.routers._common import typed_channels
 from bot.routers.scraping import common
 from bot.services import scraping
 from bot.services.delegation import WorkerPool
 from bot.services.jobs import JobManager
 from bot.services.screens import head
 from bot.states import Members
-from modules import projects, scraped_files
-from modules.registry import BASE, title
+from modules import project_card, projects, scraped_files
+from modules.registry import MAILING, title
 from modules.scraper_creds import build_credentials
 from scraper.members import MembersParams
-from scraper.scrape import parse_channels
+from scraper.channels import CHAT_FORMAT, parse_channels, started
 
 router = Router()
 
@@ -46,13 +46,10 @@ async def _ask_groups(message: Message, state: FSMContext, deps: dict):
 
 @router.message(Members.chats)
 async def members_chats(message: Message, state: FSMContext, pool: WorkerPool, personal, scrapes: JobManager):
-    raw = await require_text(message)
-    if raw is None:
-        return
-    chats = await typed_channels(message, raw)
+    chats = await typed_channels(message)
     if chats is None:
         return
-    await state.update_data(chats=raw)
+    await state.update_data(chats=message.text.strip())
     # the groups get named on the project too: its messages show them by name
     if await common.check_chats(message, state, pool, personal, chats, (await state.get_data()).get("only_project")):
         await _members_ready(message, state, dict(pool=pool, personal=personal, scrapes=scrapes))
@@ -83,8 +80,8 @@ async def _members_go(message: Message, state: FSMContext, name: str, pool: Work
     stop = params.stop = scrapes.soft_stop()  # the job's own ⏹: a later job's can't relabel this one
     status = None
     try:
-        status = await message.answer(common.started(head(title("members")), html.escape(account.label)),
-                                      parse_mode="HTML", reply_markup=scrape_kb(scrapes.key))
+        status = await message.answer(started(head(title("members")), html.escape(account.label)),
+                                      parse_mode="HTML", reply_markup=stop_kb(scrapes.key, "scrape_stop"))
         path, problems = await scraping.do_members(build_credentials(account.client), params)
     except (Exception, SystemExit) as err:  # connect() raises SystemExit on a logged-out session
         await common.to_collect(message, f"⚠️ Ошибка: {err}", scrapes)
@@ -94,7 +91,7 @@ async def _members_go(message: Message, state: FSMContext, name: str, pool: Work
 
     if problems:
         why = {chat: str(problem) for chat, problem in problems}
-        named = projects.chat_list(projects.find(data["only_project"]), list(why), html=True, problems=why)
+        named = project_card.chat_list(projects.find(data["only_project"]), list(why), problems=why)
         await message.answer(f"⚠️ Не всё удалось собрать:\n\n{named}", parse_mode="HTML")
     if path is None:
         await common.to_collect(message, "Ни одного участника не собрано.", scrapes)
@@ -102,7 +99,7 @@ async def _members_go(message: Message, state: FSMContext, name: str, pool: Work
     await common.send_files(message.bot, message.chat.id, [str(path)])
     total = scraped_files.row_count(path)
     where = (f"в проекте «{data['only_project']}» (новых: {total - before}, всего: {total}): "
-             f"«{title('addcontacts')}» и «{title('pmmailing')}» — в «{BASE}»")
+             f"«{title('addcontacts')}» и «{title('pmmailing')}» — в «{MAILING}»")
     await common.to_collect(message, f"⏹ Сбор участников остановлен. Собранные участники сохранены — база {where}."
                             if stop.is_set() and not common.shutting_down else
                             f"✅ Участники собраны. База — {where}.", scrapes)

@@ -11,7 +11,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from bot.callbacks import FunctionCB, WarmupCB
 from bot.keyboards.common import button
 from bot.keyboards.menu import back_kb, nav_button, screen_kb
-from bot.routers._common import (STALE_BUTTON, busy_tap, confirm_expired, ensure_workers, require_text, resolve,
+from bot.routers._common import (busy_tap, confirm_expired, ensure_workers, require_text, resolve, stale_tap,
                                  start_form)
 from bot.services import screens, warmup_daily
 from bot.services.screens import head
@@ -33,7 +33,7 @@ RESET = "♻️ Сбросить прогрев"
 # 🔥 Прогрев's own buttons, each with what it does (screens.screen_text's `own`)
 OWN_BUTTONS = ((NUMBERS["days"][0], "сколько дней греть аккаунт, раз в день; прогрет — когда пройдены все"),
                (NUMBERS["threads"][0], "сколько аккаунтов греются одновременно — с одного прокси всегда по одному"),
-               ("🔁 Ежедневно", "автозапуск раз в день в случайное время"),
+               ("🗓 Ежедневно", "автозапуск раз в день в случайное время"),
                (RESET, "все аккаунты проекта начнут прогрев с первого дня"))
 
 
@@ -57,14 +57,14 @@ def _state_line(manager: JobManager, settings: dict, project: int) -> str:
         now = f"⏳ Слот проекта занят: «{html.escape(manager.label)}»"
     today = datetime.datetime.now()
     if not settings["daily"]:
-        daily = "выкл"
+        daily = "⭕ выкл"
     elif settings["auto_day"] == today.date().isoformat():
         daily = "сегодня уже был"
     elif today.hour >= warmup_daily.LAST_HOUR:  # past its window: it waits for tomorrow
         daily = "завтра"
     else:
         daily = f"сегодня ~{warmup_daily.planned(project, today):%H:%M}"
-    return f"{now} · 🔁 Автозапуск: {daily}"
+    return f"{now} · 🗓 Автозапуск: {daily}"
 
 
 def _warmup_view(pool: WorkerPool, manager: JobManager, project: int) -> tuple[str, InlineKeyboardMarkup]:
@@ -79,7 +79,7 @@ def _warmup_view(pool: WorkerPool, manager: JobManager, project: int) -> tuple[s
     # its settings under ▶️ Прогреть, before 🧩 Шаги › (screen_kb's `own`)
     own = [
         [_button(f"{name}: {settings[field]}", "number", field, project) for field, (name, _) in NUMBERS.items()],
-        [_button(f"🔁 Ежедневно: {'вкл' if settings['daily'] else 'выкл'}", "set", "daily", project)],
+        [_button(f"🗓 Ежедневно: {'✅ вкл' if settings['daily'] else '⭕ выкл'}", "set", "daily", project)],
         [_button(RESET, "reset", "", project)],
     ]
     return screens.screen_text(WARMUP, header, own=OWN_BUTTONS), screen_kb(WARMUP, project, own=own)
@@ -216,7 +216,7 @@ async def setting_next(callback: CallbackQuery, callback_data: WarmupCB, pool: W
                        workspace: Workspace):
     field = callback_data.value
     if field not in warmup.STEPS and field not in warmup.CYCLES:  # an older message's (📅 Дней cycled once)
-        await callback.answer(STALE_BUTTON, show_alert=True)
+        await stale_tap(callback)
         return
     settings = warmup.cycle(warmup.load_settings(pool.storage.home), field)
     if field == "daily" and settings["daily"]:
