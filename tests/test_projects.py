@@ -67,7 +67,7 @@ def test_add_change_remove_round_trip():
     projects.remove("GreenBase")
     assert projects.load() == [projects.Project("Neo", ["@x", "@y"], id=2)]
     with open(projects.PATH, encoding="utf-8") as file:
-        assert json.load(file) == [{"name": "Neo", "channels": ["@x", "@y"], "chats": {}, "id": 2}]
+        assert json.load(file) == [{"name": "Neo", "channels": ["@x", "@y"], "chats": {}, "id": 2, "icon": "📁"}]
 
 
 def test_a_new_project_never_takes_a_deleted_one_s_folder():
@@ -498,12 +498,14 @@ def test_bot_card_s_manage_screen_takes_its_place_and_goes_back_to_it():
     text, markup = card.message.edits[1]  # in the card's place
     # each button with what it does, as on the other screens; 🧹 neither shown nor described: nothing to clear
     assert text == ("📁 <b>A</b> › <b>🛠 Управление</b>\n\n"
-                    "<b>🌍 Регион: СНГ (RU)</b> — язык и страна имён, username, bio, фото и контента прогрева\n"
+                    "<b>🇷🇺 Регион: СНГ (RU)</b> — язык и страна имён, username, bio, фото и контента прогрева\n"
+                    "<b>🎨 Значок: 📁</b> — эмодзи проекта вместо 📁 в списке, заголовках и уведомлениях\n"
                     "<b>✏️ Переименовать</b> — новое имя проекта, его файлы переименуются вместе с ним\n"
                     "<b>🗑 Удалить</b> — проект удаляется, файлы скрапа остаются; воркеров сначала перенесите") \
         and card.message.answers == []
-    assert button_texts(markup) == ["🌍 Регион: СНГ (RU)", "✏️ Переименовать", "🗑 Удалить", "⬅️ Назад"]
-    assert [len(row) for row in markup.inline_keyboard] == [1, 2, 1]
+    assert button_texts(markup) == ["🇷🇺 Регион: СНГ (RU)", "🎨 Значок: 📁", "✏️ Переименовать", "🗑 Удалить",
+                                    "⬅️ Назад"]
+    assert [len(row) for row in markup.inline_keyboard] == [1, 2, 1, 1]
     *own, back = [button.callback_data for row in markup.inline_keyboard for button in row]
     assert {MenuCB.unpack(data).project for data in own} == {a.id}  # they act on A
     assert NavCB.unpack(back) == NavCB(screen=CARD, project=a.id)  # ⬅️: A's card
@@ -1102,6 +1104,51 @@ def test_bot_renames_a_project_from_its_card(tmp_path):
     assert screen.startswith(f"✅ Проект «Green» теперь «Blue». Переименовано файлов и папок: {len(GREEN) + 2}."
                              f"\n\n📁 <b>Blue</b> › <b>{MANAGE}</b>")
     assert state.data["project_names"] == ["Blue", "Green_x"]  # the list's buttons follow the rename
+
+
+@pytest.mark.parametrize("text, ok", [("🦊", True), (" 🦊 ", True), ("👍🏽", True), ("🇮🇩", True), ("👨‍👩‍👧", True),
+                                      ("📁", True),  # the default: back as it was
+                                      ("🔥", False), ("⚙", False), ("⚙️", False),  # the bot's sections'
+                                      ("⚠️", False), ("⏸", False), ("⏸️", False),  # the bot's markers
+                                      ("🦊🦊", False), ("🇮🇩🇷🇺", False), ("ab", False), ("🦊 a", False), ("", False),
+                                      ("🇷", False), ("🇷🦊", False),  # half a flag
+                                      ("1️⃣", False)])
+def test_a_project_s_icon_is_one_emoji_not_a_section_s(text, ok):
+    assert (projects.icon_problem(text) is None) == ok
+
+
+def test_a_project_without_an_icon_has_the_folder_and_keeps_one_set():
+    with open(projects.PATH, "w", encoding="utf-8") as file:  # as written before icons
+        json.dump([{"name": "Green", "channels": [], "chats": {}, "id": 1}], file)
+    assert projects.load()[0].icon == "📁"
+    assert projects.set_icon("Green", " 🦊 ").icon == "🦊" and projects.load()[0].icon == "🦊"
+    assert os.path.exists(projects.PATH + ".bak")  # the operator's change: undone once
+    with pytest.raises(ValueError):
+        projects.set_icon("Gone", "🦊")
+
+
+def test_bot_sets_a_project_s_icon_from_its_card(tmp_path):
+    from bot.states import Projects
+    from bot.services import screens
+
+    router = _router()
+    _green_on_disk(tmp_path)
+    state = State({"project_name": "Green"})
+    _card_action("icon", state)
+    assert state.state == Projects.icon
+
+    bad = Message(text="🔥")
+    asyncio.run(router.project_icon(bad, state, _in("Green")))
+    assert "Не подходит: 🔥 — эмодзи раздела бота" in bad.shown[0][0] and state.state == Projects.icon
+
+    done = Message(text="🦊")
+    asyncio.run(router.project_icon(done, state, _in("Green")))
+    [(screen, markup)] = done.shown  # 🛠 Управление, the result above it
+    assert screen.startswith(f"✅ Значок проекта «Green»: 🦊\n\n🦊 <b>Green</b> › <b>{MANAGE}</b>")
+    assert "🎨 Значок: 🦊" in button_texts(markup)
+    green = projects.load()[0]
+    assert project_card.label(green).startswith("🦊 Green · ") and screens.project_label(green.id) == "🦊 Green"
+    assert screens.project_label(99) == "📁 99"  # a project gone: still named
 
 
 @pytest.mark.parametrize("slot", ["scrapes", "analyses"])

@@ -39,12 +39,31 @@ def send(message, edit: bool):
     return message.edit_text if edit else message.answer
 
 
+def _project(matches) -> projects.Project | None:
+    """The first project `matches(project)`; None if there is none or its file can't be read."""
+    try:
+        return next((project for project in projects.load() if matches(project)), None)
+    except ValueError:
+        return None
+
+
 def project_name(project_id: int) -> str:
     """The project's name; "" if it is gone or its file can't be read (the screen then goes without it)."""
-    try:
-        return next((project.name for project in projects.load() if project.id == project_id), "")
-    except ValueError:
-        return ""
+    project = _project(lambda p: p.id == project_id)
+    return project.name if project else ""
+
+
+def project_label(project_id: int) -> str:
+    """The project as notifications name it, its icon and its name — "🦊 GreenBase" —; "📁 <its id>" if it is gone or
+    its file can't be read."""
+    project = _project(lambda p: p.id == project_id)
+    return f"{project.icon} {project.name}" if project else f"{projects.DEFAULT_ICON} {project_id}"
+
+
+def _icon(name: str) -> str:
+    """The icon of the project named so; 📁 if it is gone or its file can't be read."""
+    project = _project(lambda p: p.name == name)
+    return project.icon if project else projects.DEFAULT_ICON
 
 
 def head(title: str) -> str:
@@ -55,12 +74,13 @@ def head(title: str) -> str:
 
 def title_line(title: str, name: str = "") -> str:
     """A screen's title (HTML): a project's (its `name`) as the path from its card — 📁 GreenBase › 🤖 Аккаунты ›
-    🪪 Профиль —; ⚠️ once on it when every button there is risky (registry.all_risky)."""
+    🪪 Профиль, the project's own icon in place of 📁 —; ⚠️ once on it when every button there is risky
+    (registry.all_risky)."""
     risky = " ⚠️" if all_risky(title) else ""
     if not name:
         return head(title) + risky
     below = [part for part in trail(title) if part not in (PROJECTS, CARD)]
-    return " › ".join([f"📁 {head(name)}", *(head(part) for part in below)]) + risky
+    return " › ".join([f"{_icon(name)} {head(name)}", *(head(part) for part in below)]) + risky
 
 
 async def show(message, title: str, edit: bool, header: str = "", project: int = 0, hidden=(),

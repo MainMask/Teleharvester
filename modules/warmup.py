@@ -108,8 +108,10 @@ def proxy_count(storage) -> int:
 
 
 def region_title(home: str) -> str:
-    """🛠 Управление's 🌍 with the project's region on it: "🌍 Регион: СНГ (RU)"."""
-    return f"{title('region')}: {content.REGIONS[region(home)].split(' ', 1)[1]}"
+    """🛠 Управление's 🌍 with the project's region on it, the region's own emoji in place of 🌍: "🇷🇺 Регион: СНГ (RU)",
+    "🌍 Регион: Global (EN)"."""
+    emoji, name = content.REGIONS[region(home)].split(" ", 1)
+    return f"{emoji} {title('region').split(' ', 1)[1]}: {name}"
 
 
 def save_settings(home: str, settings: dict):

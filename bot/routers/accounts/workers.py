@@ -48,7 +48,7 @@ def _countries(storage, workers, profiles) -> str:
     """The workers' countries, a line under the list's header; "" with no number known."""
     countries = phone_countries.summary(phone_countries.phone_of(storage, client, me)
                                         for client, me in zip(workers, profiles))
-    return f"\n🌍 {html.escape(countries)}" if countries else ""
+    return f"\n{html.escape(countries)}" if countries else ""
 
 
 async def accounts(message: Message, pool: WorkerPool, manager: JobManager):

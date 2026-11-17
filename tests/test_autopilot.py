@@ -407,7 +407,7 @@ def test_a_guard_s_reason_switches_the_autopilot_off_and_says_why(tmp_path, mail
     _read_all(home, range(100))
     for user in range(2):
         stop_list.add(user, None, stop_list.MANUAL)
-    monkeypatch.setattr(daily.screens, "project_name", lambda project: "Green")
+    monkeypatch.setattr(daily.screens, "project_label", lambda project: "📁 Green")
     bot = _round(_workspace(tmp_path), admins={7, 8})  # 7: the autopilot's chat
     assert mailing_run == [] and autopilot.MAILING not in autopilot.load(home)
     assert autopilot.stopped_on(home, datetime.date.today().isoformat())[autopilot.MAILING].startswith(

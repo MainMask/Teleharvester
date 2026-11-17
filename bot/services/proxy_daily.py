@@ -11,7 +11,7 @@ import os
 
 from bot.services import periodic
 from bot.services.admins import tell
-from bot.services.screens import head, project_name
+from bot.services.screens import head, project_label
 from modules import json_file, projects, proxy6, proxy_geo, proxy_status, tdata_import
 from modules.registry import menu_path
 
@@ -104,9 +104,8 @@ async def run_due(bot, workspaces, admins, now: datetime.datetime):
         moved = geo not in ("", proxy_geo.ALL_MATCH)
         now_wrong = problems(home, proxies, now.date(), note)
         if now_wrong - _told(home) or moved:
-            name = project_name(workspace.project_id) or str(workspace.project_id)
             text = alert(home, proxies, now.date()) or "✅ все в порядке"
-            message = (f"🌐 {head('📁 ' + name)}: прокси — {text}"
+            message = (f"🌐 {head(project_label(workspace.project_id))}: прокси — {text}"
                        + "".join(f"\n{html.escape(part)}" for part in (note, geo if moved else "") if part)
                        + f"\n\nПодробнее: {html.escape(menu_path('proxycheck'))}")
             await tell(bot, admins, message, parse_mode="HTML")

@@ -153,8 +153,9 @@ SCREENS = {screen.title: screen for screen in (
            RESULTS, own_buttons=True, refresh=True),
     Screen(ACTIVITY, "все воркеры проекта по одной цели: ЛС, комментарии, чаты, вступления, реакции, опросы, "
                      "инвайтинг, жалобы", CARD),
-    Screen(MANAGE, "регион, имя, удаление проекта", CARD, buttons=(
+    Screen(MANAGE, "регион, значок, имя, удаление проекта", CARD, buttons=(
         Button("region", "🌍 Регион", "язык и страна имён, username, bio, фото и контента прогрева"),
+        Button("icon", "🎨 Значок", "эмодзи проекта вместо 📁 в списке, заголовках и уведомлениях"),
         Button("rename", "✏️ Переименовать", "новое имя проекта, его файлы переименуются вместе с ним"),
         Button("delete", "🗑 Удалить", "проект удаляется, файлы скрапа остаются; воркеров сначала перенесите"),
     )),
@@ -282,6 +283,13 @@ BOT_FUNCTIONS = [
 ]
 
 BOT_FUNCTIONS_BY_KEY = {function.key: function for function in BOT_FUNCTIONS}
+
+
+def emojis() -> set[str]:
+    """The emoji the bot's screens, buttons and functions start with (U+FE0F dropped: ⚙️ is ⚙)."""
+    titles = [*SCREENS, *(button.title for screen in SCREENS.values() for button in screen.buttons),
+              *(function.title for function in BOT_FUNCTIONS)]
+    return {title.split(" ", 1)[0].replace("\ufe0f", "") for title in titles}
 
 
 RISK_NOTE = "⚠️ — действия от имени воркеров: при частом использовании Telegram может ограничить аккаунт."

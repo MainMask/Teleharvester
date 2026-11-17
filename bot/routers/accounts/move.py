@@ -123,7 +123,7 @@ async def move_start(callback: CallbackQuery, state: FSMContext, pool: WorkerPoo
 def _targets_kb(others: list, page: int):
     """Where the ticked workers go: the other projects, a page of them (keyboards.paged_kb: Telegram takes at most
     100 buttons under a message), then the free ones."""
-    markup = paged_kb("mv_to", [(f"📁 {project.name}", str(project.id)) for project in others], page)
+    markup = paged_kb("mv_to", [(f"{project.icon} {project.name}", str(project.id)) for project in others], page)
     markup.inline_keyboard.append(choice_kb("mv_to", [("🆓 В свободные", "free")]).inline_keyboard[0])
     return cancel_kb(MoveWorkers.target, markup)
 

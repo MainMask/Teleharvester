@@ -103,6 +103,18 @@ def test_the_export_is_the_whole_base_as_a_csv(tmp_path, monkeypatch):
                                                                                      ("", "+79990000000")]
 
 
+def test_the_export_opens_a_name_like_a_formula_as_text(tmp_path, monkeypatch):
+    """A person's name is theirs to type: «=HYPERLINK(…)» must not run in Excel (CSV injection)."""
+    monkeypatch.setattr(scraped_files, "BASES_DIR", str(tmp_path))
+    path = _base(tmp_path, "Red_participants_members", [(1, 11, None, "a"), (2, 21, None, "b")], 1_000)
+    pd.read_parquet(path).assign(Name=['=HYPERLINK("http://x")', "Ann-Mari"]).to_parquet(path)
+    out = tmp_path / "out.csv"
+    project_base.export("Red", str(out))
+    with open(out, encoding="utf-8-sig") as fileobj:
+        names = sorted(row["name"] for row in csv.DictReader(fileobj))
+    assert names == ["'=HYPERLINK(\"http://x\")", "Ann-Mari"]
+
+
 # --- the bot ---
 
 

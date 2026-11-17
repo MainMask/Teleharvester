@@ -10,6 +10,7 @@ class MenuAction(str, Enum):
     UPLOAD = "upload"          # add to the project's list of @usernames / links / numbers
     CHANNELS = "channels"      # the project's channels
     REGION = "region"          # the project's region: its content's (modules/content.py), cycled
+    ICON = "icon"              # the project's emoji in place of 📁, typed in
     RENAME = "rename"          # the project's name, its files renamed with it
     CLEAR_BASE = "clearbase"   # its group members' base or its list, to <name>_previous/
     EXPORT_BASE = "exportbase"  # 📚 its whole base, each person once, as a file

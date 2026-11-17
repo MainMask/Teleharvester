@@ -178,8 +178,8 @@ async def run_due(bot, workspaces, now: datetime.datetime, admins=()):
                 if why:  # its people say no: no more of it until switched on again
                     autopilot.brake(home, kind, why)
                     # in its chat and to the other admins alike, the project named: one chat may run several
-                    name = screens.project_name(workspace.project_id) or str(workspace.project_id)
-                    text = (f"🛑 {screens.head('📁 ' + name)}: автопилот «{title(KIND_KEYS[kind])}» выключен — "
+                    text = (f"🛑 {screens.head(screens.project_label(workspace.project_id))}: "
+                            f"автопилот «{title(KIND_KEYS[kind])}» выключен — "
                             f"{html.escape(why)}. Включить снова — «🗓 Каждый день» в конце «{title(KIND_KEYS[kind])}».")
                     await say(text, parse_mode="HTML")
                     await tell(bot, set(admins) - {entry["chat"]}, text, parse_mode="HTML")

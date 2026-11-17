@@ -272,7 +272,7 @@ def report(result: dict, unknown: int) -> str:
         return ALL_MATCH
     lines = [f"🌍 Прокси по странам: пересажено аккаунтов — {len(result['moves'])}."]
     if result["unmatched"]:
-        countries_ = ", ".join(f"{phone_countries.flag(code)} {code} — {count}"
+        countries_ = ", ".join(f"{phone_countries.label(code)} — {count}"
                                for code, count in result["unmatched"].most_common())
         lines.append(f"⚠️ Нет свободного прокси своей страны: {countries_}. Эти аккаунты остались без прокси своей "
                      f"страны — добавьте прокси этих стран: «{PROXIES}».")

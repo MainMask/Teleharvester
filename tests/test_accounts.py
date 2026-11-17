@@ -502,7 +502,7 @@ def test_the_list_says_the_numbers_countries(tmp_path, monkeypatch):
     msg = Message()
     asyncio.run(accounts.workers.accounts(msg, _Pool(workers, _Storage({silent.path: stored})),
                                           _Manager(free=True)))
-    assert "\n🌍 +7 Россия — 2 · +7 Казахстан — 1\n" in msg.texts[0]
+    assert "\n🇷🇺 +7 Россия — 2 · 🇰🇿 +7 Казахстан — 1\n" in msg.texts[0]
 
 
 def _workers_and_me(tmp_path):
@@ -526,7 +526,7 @@ def test_the_poll_waiting_for_a_task_says_the_stored_countries_and_goes_back_to_
     asyncio.run(accounts.workers.accounts(msg, pool, _Manager(free=False)))
     [(text, markup)] = msg.shown
     assert "Занято: идёт" in text
-    assert "\n🌍 +7 Россия — 1\n" in text  # its stored number: none is polled now
+    assert "\n🇷🇺 +7 Россия — 1\n" in text  # its stored number: none is polled now
     assert [b.text for row in markup.inline_keyboard for b in row] == ["⬅️ 📋 Список"]
 
 
@@ -671,7 +671,7 @@ def test_statistics_one_code_several_countries():
     # +1 is the USA and Canada, +7 Russia and Kazakhstan: a row per country, not per code, the most first
     from modules.phone_countries import summary
     assert summary(["12025550123", "14165550123", "79991234567", "+77011234567", "79161234567", None, "x"]) == \
-        "+7 Россия — 2 · +1 Канада — 1 · +1 Соединенные Штаты — 1 · +7 Казахстан — 1"
+        "🇷🇺 +7 Россия — 2 · 🇨🇦 +1 Канада — 1 · 🇺🇸 +1 Соединенные Штаты — 1 · 🇰🇿 +7 Казахстан — 1"
     assert summary([None]) == ""
 
 

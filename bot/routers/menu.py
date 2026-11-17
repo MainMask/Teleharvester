@@ -89,9 +89,9 @@ async def _tasks(message: Message, workspaces: Workspaces, edit: bool):
     """What runs now in every project, in one message: each job's progress (▶️ for a dialog holding the slot,
     or a job with nothing to count), a ⏹ for each that can be stopped, 🔄; a form under way stays where it is."""
     try:
-        names = {project.id: project.name for project in projects.load()}
+        labels = {project.id: f"{project.icon} {project.name}" for project in projects.load()}
     except ValueError:  # the projects' file can't be read: the jobs are shown all the same
-        names = {}
+        labels = {}
     blocks, stops = [], []
     for workspace in workspaces.all():
         # a scrape's, a members list's or a verify's ⏹ keeps what it collected (stop_job)
@@ -99,7 +99,7 @@ async def _tasks(message: Message, workspaces: Workspaces, edit: bool):
                             (workspace.analyses, "job_stop")):
             if not slot.active:
                 continue
-            label = f"📁 {names.get(workspace.project_id, '?')} · {slot.label}"
+            label = f"{labels.get(workspace.project_id, f'{projects.DEFAULT_ICON} ?')} · {slot.label}"
             blocks.append(f"▶️ {html.escape(label)}" if slot.progress is None else
                           html.escape(slot.progress.render(label)))
             if slot.stoppable:

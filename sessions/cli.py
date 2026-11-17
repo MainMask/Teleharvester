@@ -45,7 +45,7 @@ def pick_project(path: str | None = None) -> "projects.Project | None":
     if len(found) == 1:
         return found[0]
     for index, project in enumerate(found, 1):
-        say(f"  [{index}] 📁 {project.name}")
+        say(f"  [{index}] {project.icon} {project.name}")
     choice = console.input("[bold white]Проект (номер) >> [/]").strip()
     if choice.isdigit() and 0 < int(choice) <= len(found):
         return found[int(choice) - 1]

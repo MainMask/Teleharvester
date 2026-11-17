@@ -140,6 +140,52 @@ def test_a_person_whose_worker_is_gone_is_written_to_by_no_one_else(tmp_path, mo
     assert w1.sent == []
 
 
+def test_a_worker_dead_mid_run_hands_its_people_to_no_one(tmp_path, monkeypatch):
+    """The follow-up has no shared queue: a worker gone mid-run leaves its people unsent, said so — not «handed to
+    the other workers» —, and out of the progress's total."""
+    w1 = _Worker(101, [_dialog(5), _dialog(6)])
+
+    async def dead(peer, text, **kwargs):
+        raise followup_func.AccountLimited("deactivated")
+
+    async def gone(self, session, report):
+        return True  # @SpamBot: dead
+
+    w1.send_message = dead
+    fn = _func(tmp_path, monkeypatch, [w1])
+    monkeypatch.setattr(FollowupFunc, "worker_gone", gone)
+    fn.progress = ns(prepare=lambda: None, start=lambda total: None, step=lambda: None, ok=0, failed=0,
+                     dropped=[], drop=lambda n: fn.progress.dropped.append(n))
+    lines, report = collect()
+    people = [{"user_id": 5, "username": None}, {"user_id": 6, "username": None}]
+    asyncio.run(fn.run(people, RichContent(text="?"), report, None, assigned={"5": "w1.session", "6": "w1.session"}))
+    assert "Воркер выбыл: 2 его получателей в этом запуске не отправлены." in lines
+    assert not any("переданы другим воркерам" in line or "аккаунты исчерпаны" in line for line in lines)
+    assert fn.progress.dropped == [2]
+
+
+def test_one_worker_s_chats_not_listed_stops_that_worker_only(tmp_path, monkeypatch):
+    from telethon.errors import FloodWaitError
+
+    w1, w2 = _Worker(101, [_dialog(5)]), _Worker(102, [_dialog(6)])
+
+    async def flood():
+        raise FloodWaitError(request=None, capture=600)
+        yield
+
+    async def alive(self, session, report):
+        return False
+
+    w1.iter_dialogs = flood
+    fn = _func(tmp_path, monkeypatch, [w1, w2])
+    monkeypatch.setattr(FollowupFunc, "worker_gone", alive)
+    lines, report = collect()
+    people = [{"user_id": 5, "username": None}, {"user_id": 6, "username": None}]
+    asyncio.run(fn.run(people, RichContent(text="?"), report, None, assigned={"5": "w1.session", "6": "w2.session"}))
+    assert w1.sent == [] and w2.sent == [("peer6", "?")]
+    assert "1 получателей ждут своего воркера до следующего запуска." in lines
+
+
 def test_its_own_cap_leaves_the_rest_of_the_day_to_the_new_people(tmp_path, monkeypatch):
     w1 = _Worker(101, [_dialog(5), _dialog(6), _dialog(7)])
     fn = _func(tmp_path, monkeypatch, [w1], own_cap=2)

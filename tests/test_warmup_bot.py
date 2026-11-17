@@ -428,7 +428,7 @@ def test_the_warmup_s_run_comes_first_marked_risky_in_the_text_and_its_region_is
     assert [b.text for b in markup.inline_keyboard[-1]] == ["🔄 Обновить", "⬅️ Назад"]
     assert text.index("▶️ Прогреть") < text.index("<b>📅 Дней</b>") < text.index("<b>🧩 Шаги</b>")
     # 🌍 is 🛠 Управление's: here only said
-    assert "🌍 Регион: СНГ (RU) — меняется в «🛠 Управление»" in text
+    assert "🇷🇺 Регион: СНГ (RU) — меняется в «🛠 Управление»" in text
 
 
 def test_the_list_s_categories_open_their_accounts_cards_and_a_card_goes_back_to_its_category():

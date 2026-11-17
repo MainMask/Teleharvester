@@ -21,7 +21,7 @@ cross_project_days = 30         # days a person another project wrote to is left
 [autoreply]
 # Bot only: answer once anyone who replies to a PM mailing, and forward their messages to the admins.
 # Off when enabled = false or the text is empty. enabled and text are the default of every project: each one
-# can set its own in the bot (🎯 База и рассылка → 📬 Автоответ, kept in projects/<id>/autoreply.json).
+# can set its own in the bot (📁 Проекты → проект → 📮 Входящие → 📬 Автоответ, kept in projects/<id>/autoreply.json).
 # Example: text = "Спасибо за ответ! Для дальнейшей связи напишите @MainMask"
 enabled = true
 text = ""

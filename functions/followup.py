@@ -52,9 +52,14 @@ class FollowupFunc(pmmailing.PmMailingFunc):
         return [([worker], worker_rows) for worker, worker_rows in own.values()] + [([], [])]
 
     async def _dialogs(self, session) -> dict:
+        """The worker's private chats; AccountLimited if they can't be listed (a long flood wait, a dropped
+        connection): this worker stops, the others still run."""
         if id(session) not in self._chats:
-            self._chats[id(session)] = {dialog.entity.id: dialog async for dialog in session.iter_dialogs()
-                                        if isinstance(dialog.entity, types.User)}
+            try:
+                self._chats[id(session)] = {dialog.entity.id: dialog async for dialog in session.iter_dialogs()
+                                            if isinstance(dialog.entity, types.User)}
+            except Exception as err:
+                raise AccountLimited(f"список чатов не получен: {err}") from err
         return self._chats[id(session)]
 
     def _why_not(self, dialog) -> str | None:

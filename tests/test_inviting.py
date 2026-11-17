@@ -271,3 +271,18 @@ def test_inviting_run_reports_when_no_targets():
     asyncio.run(fn.run("@src", "@dst", report))
 
     assert any("исходного чата" in m for m in messages)
+
+
+def test_a_source_read_with_no_one_to_invite_is_not_called_unread(monkeypatch):
+    """Its members read, but only bots and the stop list's people: nobody to invite — not «not read»."""
+    fn = InvitingFunc(Storage(), ns(delay=[0], invite_per_account_daily=0))
+    fn.sessions = [object()]
+
+    async def nobody(source_link, report):
+        return []
+
+    monkeypatch.setattr(fn, "parse_targets", nobody)
+    lines, report = collect()
+    asyncio.run(fn.run("@src", "@dst", report))
+    assert any("Приглашать некого" in line for line in lines)
+    assert not any("ни одним аккаунтом" in line for line in lines)

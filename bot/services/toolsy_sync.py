@@ -11,7 +11,7 @@ from datetime import datetime
 
 from bot.services import periodic
 from bot.services.admins import tell
-from bot.services.screens import head, project_name
+from bot.services.screens import head, project_label
 from modules import outreach, toolsy
 
 log = logging.getLogger(__name__)
@@ -115,9 +115,8 @@ async def notify(bot, admins, workspaces, results: dict, skip: str = ""):
     for workspace in workspaces.all():
         home = workspace.pool.storage.home
         if home != skip and home in results and (changes := results[home][2]):
-            name = project_name(workspace.project_id) or str(workspace.project_id)
-            await tell(bot, admins, f"💰 {head('📁 ' + name)}: оплаты Toolsy\n" + html.escape(changes_text(changes)),
-                       parse_mode="HTML")
+            await tell(bot, admins, f"💰 {head(project_label(workspace.project_id))}: оплаты Toolsy\n"
+                       + html.escape(changes_text(changes)), parse_mode="HTML")
 
 
 async def run_round(bot, workspaces, admins):

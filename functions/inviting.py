@@ -186,9 +186,12 @@ class InvitingFunc(TelethonFunction):
 
         target_ids = await self.parse_targets(source_link, report)
 
-        if not target_ids:
+        if target_ids is None:
             self.progress_failed()
             await report("Не удалось получить участников исходного чата ни одним аккаунтом")
+            return
+        if not target_ids:  # read, but only bots and the stop list's people in it
+            await report("Приглашать некого: в исходном чате нет участников, кроме ботов и тех, кто в стоп-листе.")
             return
 
         await report(f"[*] Получено пользователей: {len(target_ids)}")

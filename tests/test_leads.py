@@ -67,6 +67,15 @@ def test_the_funnel_counts_how_far_the_answered_went_a_payer_through_every_step(
     assert outreach.stage_moves(home, NOW.date().isoformat()) == {"invoice": 1, "qualified": 1, "lost": 1}
 
 
+def test_a_typed_reason_in_the_funnel_is_escaped_on_the_hypotheses_screen(home):
+    """A reason is typed by an admin: «<» or «&» in it must not break the screen's HTML (Telegram refuses it)."""
+    from bot.routers import hypotheses
+
+    outreach.log_stage(home, W, 1, outreach.LOST, "дорого <1000р & без скидки")
+    text, _ = hypotheses._view(home, 3)
+    assert "дорого &lt;1000р &amp; без скидки 1" in text and "<1000р" not in text
+
+
 def test_the_leads_in_work_a_due_reminder_first_and_their_counts(home):
     outreach.log_stage(home, W, 1, outreach.INVOICE)
     outreach.log_stage(home, W, 2, outreach.LOST, "👻 пропал")

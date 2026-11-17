@@ -137,6 +137,9 @@ async def files_sent(message: Message, state: FSMContext, pool: WorkerPool, mana
                     shutil.rmtree(folder)
             except ValueError as err:
                 await message.answer(f"⚠️ {name}: {err}.")
+            except zipfile.BadZipFile:  # a ZIP by its header, broken inside (a bad CRC, cut short)
+                shutil.rmtree(folder, ignore_errors=True)  # its files unpacked so far are not imported
+                await message.answer(f"⚠️ {name}: архив повреждён — запакуйте его заново.")
         if session_import.collect(tmp_dir):
             await _import_sessions(message, pool, manager, tmp_dir, (await state.get_data()).get("batch"))
     finally:

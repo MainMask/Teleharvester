@@ -99,6 +99,7 @@ ACTIONS = {
     "followup": lambda tap: followup.ask(tap.message, tap.state),
     # 🛠 Управление
     "region": _region,
+    "icon": lambda tap: manage.ask_icon(tap.message, tap.state, tap.project),
     "rename": lambda tap: manage.ask_rename(tap.message, tap.state, tap.project),
     "delete": lambda tap: manage.confirm_delete(tap.message, tap.state, tap.project),
 }

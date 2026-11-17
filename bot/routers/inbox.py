@@ -45,7 +45,8 @@ def _view(pool: WorkerPool, project: int, queue: list[dict]) -> tuple[str, Inlin
     for number, entry in enumerate(queue[:SHOWN], 1):
         taken = f" · 🙋 {html.escape(entry['name'])}" if entry.get("name") else ""
         worker = html.escape(worker_label(pool, entry["worker"]))
-        lines += ["", f"{number}. {html.escape(outreach.who(entry))} · {worker} · ждёт {inbox.waiting(entry, now)}{taken}",
+        lines += ["", f"{number}. {html.escape(outreach.who(entry))} · {worker} · "
+                      f"ждёт {inbox.waiting(entry, now)}{taken}",
                   f"<i>«{html.escape(outreach.short(entry['text'], TEXT))}»</i>"]
         try:
             own.append([button(f"✍️ {number}", ReplyCB(project=project, worker=entry["worker"], user=entry["user"])),

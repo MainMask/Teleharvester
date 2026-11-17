@@ -117,7 +117,7 @@ class AddContactsFunc(TelethonFunction):
         self.progress_total(len(rows))
 
         processed = waiting = 0
-        stopped = set()  # workers that ran out on a queue: not tried again this run
+        spent = set()  # workers that ran out on a queue: not tried again this run
         try:
             for sessions, queue in self.split_queues(rows):
                 # on hold (scraping): its people wait for it
@@ -125,10 +125,10 @@ class AddContactsFunc(TelethonFunction):
                     waiting += len(queue)
                     self.progress_drop(len(queue))
                     continue
-                sessions = [s for s in sessions if id(s) not in stopped]
+                sessions = [s for s in sessions if id(s) not in spent]
                 done = await self.run_with_rotation(queue, self.add_one, sessions)
                 if done < len(queue):
-                    stopped.update(id(s) for s in sessions)
+                    spent.update(id(s) for s in sessions)
                 processed += done
                 self.progress_drop(len(queue) - done)  # its accounts ran out: the rest is skipped
         finally:

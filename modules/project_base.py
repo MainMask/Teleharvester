@@ -8,6 +8,7 @@ from modules import parquet_db, profile_done, scraped_files
 
 WHOLE = "whole"  # the mailing's and the contacts' choice of it, in place of a file's path
 EXPORT_COLUMNS = ("user_id", "access_hash", "owner_id", "username", "name", "phone")
+FORMULA_START = ("=", "+", "-", "@", "\t", "\r")  # what Excel takes a cell for a formula by
 
 
 def sources(name: str) -> list[tuple[str, str]]:
@@ -95,16 +96,20 @@ def people(name: str, with_id: bool = False) -> int:
 
 
 def export(name: str, path: str) -> int:
-    """The project's base, each person once, written to `path` as a CSV (Excel opens it: utf-8 with a BOM); a list's
-    line has its username or its phone only. Returns how many people."""
+    """The project's base, each person once, written to `path` as a CSV (Excel opens it: utf-8 with a BOM; a name
+    Excel would run as a formula gets a leading «'»); a list's line has its username or its phone only. Returns how
+    many people."""
     found = merged(name)
     with open(path, "w", encoding="utf-8-sig", newline="") as fileobj:
         writer = csv.DictWriter(fileobj, EXPORT_COLUMNS, extrasaction="ignore")
         writer.writeheader()
         for person in found:
             if isinstance(person, dict):
-                writer.writerow({column: "" if person.get(column) is None else person[column]
-                                 for column in EXPORT_COLUMNS})
+                row = {column: "" if person.get(column) is None else person[column] for column in EXPORT_COLUMNS}
+                # a name is anyone's own, typed in Telegram: «=HYPERLINK(…)» must open as text, not run (CSV injection)
+                if str(row["name"]).startswith(FORMULA_START):
+                    row["name"] = f"'{row['name']}"
+                writer.writerow(row)
             elif _username(person):
                 writer.writerow({"username": person})
             else:

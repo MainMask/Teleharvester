@@ -38,13 +38,13 @@ def chat_list(project: Project | None, raws: list[str], problems: dict | None = 
 def label(project: Project) -> str:
     """The project in a list (a bot button); ⏸ marks an interrupted scrape."""
     channels = f"каналов: {len(project.channels)}" if project.channels else "без каналов"
-    return f"📁 {project.name} · {channels}{' ⏸' if unfinished(project.name) else ''}"
+    return f"{project.icon} {project.name} · {channels}{' ⏸' if unfinished(project.name) else ''}"
 
 
 def _head(project: Project, workers: int, warmup: str = "") -> list[str]:
     """The card's first lines: its name, its workers (`warmup`: their warmup, modules/warmup.summary), its
     base, who waits for an answer (if anyone), its channels."""
-    return [f"📁 <b>{html_text.escape(project.name)}</b>",  # as screens.title_line
+    return [f"{project.icon} <b>{html_text.escape(project.name)}</b>",  # as screens.title_line
             f"🤖 Воркеров: {workers}" + (f" · {warmup}" if warmup else "") if workers else
             f"🤖 Воркеров нет — добавьте их: «{ACCOUNTS}» → «{ADD}» (по номеру, из файлов или из свободных).",
             # escaped, as base_text has it: a ledger's error text may hold anything

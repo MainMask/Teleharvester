@@ -97,7 +97,8 @@ def _view(pool: WorkerPool, project: int, leads: list[dict], counts: dict, now: 
     buttons = []
     for number, lead in enumerate(leads[:SHOWN], 1):
         remind = (" · ⏰ пора" if lead["remind"] <= at else f" · ⏰ {lead['remind'][:16]}") if lead["remind"] else ""
-        lines.append(f"{number}. {html.escape(outreach.who(lead))} · {html.escape(worker_label(pool, lead['worker']))} · "
+        lines.append(f"{number}. {html.escape(outreach.who(lead))} · "
+                     f"{html.escape(worker_label(pool, lead['worker']))} · "
                      f"{outreach.STAGES[lead['stage']]} с {lead['at'][:10]}{remind}")
         try:
             buttons.append(button(f"🔖 {number}", LeadCB(project=project, worker=lead["worker"], user=lead["user"],

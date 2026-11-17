@@ -166,6 +166,7 @@ class Projects(StatesGroup):
     channels = State()
     edit = State()
     rename = State()
+    icon = State()
     upload = State()
 
 

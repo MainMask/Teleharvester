@@ -16,7 +16,7 @@ from bot.keyboards.menu import nav_button
 from bot.services import periodic
 from bot.services.admins import tell
 from bot.services.autoreply import LEAD
-from bot.services.screens import head, project_name
+from bot.services.screens import head, project_label
 from modules import inbox, outreach
 from modules.registry import INBOX
 
@@ -47,7 +47,7 @@ async def _leads_due(bot, project: int, home: str, admins, now: datetime.datetim
         except ValueError:  # a hand-placed .session's long name: past a button's 64 bytes
             markup = None
         if await tell(bot, _whom(admins, lead["claimed"]),
-                      f"⏰ {head('📁 ' + (project_name(project) or str(project)))}: напоминание о лиде "
+                      f"⏰ {head(project_label(project))}: напоминание о лиде "
                       f"{html.escape(outreach.who(lead))}{stage}", parse_mode="HTML", reply_markup=markup):
             await asyncio.to_thread(inbox.reminded, home, lead["worker"], lead["user"], lead["remind"])
 
@@ -78,7 +78,7 @@ async def run_due(bot, workspaces, admins, now: datetime.datetime):
             if not any(mine(e) for e in new):
                 continue
             waiting = [e for e in late if mine(e)]
-            told |= await tell(bot, [admin], f"⏰ {head('📁 ' + (project_name(project) or str(project)))}: ждут "
+            told |= await tell(bot, [admin], f"⏰ {head(project_label(project))}: ждут "
                                              f"ответа {len(waiting)} дольше {REMIND_AFTER.seconds // 60} мин, дольше "
                                              f"всех — {html.escape(outreach.who(waiting[0]))}, "
                                              f"{inbox.waiting(waiting[0], now)}",

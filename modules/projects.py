@@ -9,12 +9,13 @@ project only; one in none is free (FREE_DIR) and works nowhere until moved into 
 import os
 import re
 import shutil
+import unicodedata
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from datetime import date, datetime, timedelta, timezone
 
 from modules import atomic_file, json_file, outreach, restricted_workers, scraped_files
-from modules.registry import ADD_CHANNELS, menu_path, title
+from modules.registry import ADD_CHANNELS, emojis, menu_path, title
 from modules.storages.sessions_storage import SessionsStorage
 from scraper.datafiles import read_attrs
 from scraper.channels import ChatInfo
@@ -26,6 +27,10 @@ PROJECTS_DIR = "projects"  # projects/<id>/: a project's own folder (home)
 FREE_DIR = "sessions"  # accounts in no project (the workers from before projects had their own)
 MAILING_STATS = "pm_mailing.json"  # the mailing's ledger, in a project's folder (functions/pmmailing.py)
 MAX_NAME = 40  # a project's name is a button label and a file name prefix
+DEFAULT_ICON = "📁"  # before a project's name, unless it has its own (🛠 Управление → 🎨 Значок)
+# what the bot marks a project's line with: ⚠️ a risky screen (screens.title_line), ⏸ an interrupted scrape
+# (project_card.label) — as an icon, it would read as one of them
+MARKERS = {"⚠": "так бот помечает рискованные экраны", "⏸": "так бот помечает незавершённый скрап"}
 TOPUP_OVERLAP = timedelta(days=7)  # a top-up re-reads its last week: late comments and reactions under it
 
 
@@ -40,6 +45,7 @@ class Project:
     # scrape, the groups of 👥, a verify's channel), so each is shown by name; one never checked is not here
     chats: dict[str, dict] = field(default_factory=dict)
     id: int = 0  # its folder's name (home): never changes, a rename keeps it
+    icon: str = DEFAULT_ICON  # before its name everywhere: in the list, the screens' titles, the notifications
 
     def chat(self, raw: str) -> ChatInfo:
         """The chat as last checked (no problem kept: it is the checking account's), else as typed."""
@@ -53,7 +59,7 @@ def load() -> list[Project]:
     try:
         data = json_file.load(PATH, [])
         return [Project(name=item["name"], channels=list(item["channels"]), chats=dict(item.get("chats", {})),
-                        id=item.get("id", 0)) for item in data]
+                        id=item.get("id", 0), icon=item.get("icon", DEFAULT_ICON)) for item in data]
     except (OSError, ValueError, TypeError, KeyError) as err:
         raise ValueError(f"{PATH} не читается ({type(err).__name__}: {err}) — исправьте или удалите его; "
                          f"предыдущая версия: {PATH}.bak") from err
@@ -98,6 +104,36 @@ def set_channels(name: str, channels: list[str]) -> Project:
     if project is None:
         raise ValueError(f"проекта «{name}» уже нет")
     project.channels = list(channels)  # the names checked stay: a channel dropped and added back is named
+    _save(projects)
+    return project
+
+
+def icon_problem(text: str) -> str | None:
+    """Why `text` can't be a project's icon, or None: one emoji — with its skin tone, a flag, a family (joined by
+    ZWJ) are one —, not one the bot's sections start with (registry.emojis), so a project is not taken for one
+    (but 📁, the projects' own: DEFAULT_ICON), nor one of the bot's MARKERS."""
+    bare = text.strip().replace("\ufe0f", "")
+    if not bare or any(unicodedata.category(char) not in ("So", "Sk", "Mn", "Cf") for char in bare):
+        return "нужно одно эмодзи"
+    bases = [char for index, char in enumerate(bare)
+             if unicodedata.category(char) == "So" and (index == 0 or bare[index - 1] != "\u200d")]
+    letters = sum(0x1F1E6 <= ord(char) <= 0x1F1FF for char in bases)  # a flag: two of them
+    if letters % 2 or len(bases) - letters // 2 != 1:  # a lone flag letter is half a flag
+        return "нужно одно эмодзи"
+    if bare in emojis() - {DEFAULT_ICON}:
+        return f"{text.strip()} — эмодзи раздела бота, проект с ним перепутается"
+    if bare in MARKERS:
+        return f"{text.strip()} — {MARKERS[bare]}"
+    return None
+
+
+def set_icon(name: str, icon: str) -> Project:
+    """The project's icon (icon_problem's checked first); ValueError if the project is gone."""
+    projects = load()
+    project = next((project for project in projects if project.name == name), None)
+    if project is None:
+        raise ValueError(f"проекта «{name}» уже нет")
+    project.icon = icon.strip()
     _save(projects)
     return project
 

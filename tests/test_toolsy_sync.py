@@ -24,7 +24,7 @@ class _Bot:
 def _fresh(monkeypatch):
     monkeypatch.setattr(toolsy_sync, "_failing", False)
     monkeypatch.setattr(toolsy_sync, "_last", {})
-    monkeypatch.setattr(toolsy_sync, "project_name", lambda project: "Проект")
+    monkeypatch.setattr(toolsy_sync, "project_label", lambda project: "📁 Проект")
 
 
 def _change(user, amount, was, username=None, hypothesis=3, variant="B"):

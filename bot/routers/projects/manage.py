@@ -50,6 +50,15 @@ async def ask_rename(message: Message, state: FSMContext, project: projects.Proj
                          reply_markup=cancel_kb(Projects.rename))
 
 
+async def ask_icon(message: Message, state: FSMContext, project: projects.Project):
+    await state.set_state(Projects.icon)
+    await message.answer(f"{head(title('icon'))} — пришлите одно эмодзи для проекта «{html.escape(project.name)}», оно "
+                         f"встанет вместо {projects.DEFAULT_ICON} в списке, заголовках и уведомлениях. Сейчас: "
+                         f"{project.icon}. Эмодзи разделов бота не подойдут; {projects.DEFAULT_ICON} — вернуть как "
+                         "было.",
+                         parse_mode="HTML", reply_markup=cancel_kb(Projects.icon))
+
+
 async def ask_upload(message: Message, state: FSMContext, project: projects.Project):
     await state.set_state(Projects.upload)
     await message.answer(
@@ -177,6 +186,26 @@ async def project_rename(message: Message, state: FSMContext, workspaces: Worksp
                                            for name in data.get("project_names") or []])
     await views.show_done(message, state, project, MANAGE,
                           f"✅ Проект «{old}» теперь «{project.name}». Переименовано файлов и папок: {moved}.")
+
+
+@router.message(Projects.icon)
+async def project_icon(message: Message, state: FSMContext, workspaces: Workspaces):
+    icon = await require_text(message)
+    if icon is None:
+        return
+    project = await views.current(message, state, workspaces)
+    if project is None:
+        return
+    if problem := projects.icon_problem(icon):
+        await message.answer(f"Не подходит: {html.escape(problem)}. Пришлите другое:")
+        return
+    try:
+        project = projects.set_icon(project.name, icon)
+    except ValueError as err:  # deleted meanwhile, or the file unreadable
+        await state.clear()
+        await back_answer(message, f"⚠️ Значок не сохранён: {err}", MANAGE, project.id)
+        return
+    await views.show_done(message, state, project, MANAGE, f"✅ Значок проекта «{project.name}»: {project.icon}")
 
 
 @router.callback_query(ChoiceCB.filter(F.scope == "prj_clr"))

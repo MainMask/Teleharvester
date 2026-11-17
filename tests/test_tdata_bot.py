@@ -78,6 +78,16 @@ def test_archive_step_rejects_non_zip():
     assert state.state != accounts.upload.ImportFiles.password  # nothing to ask a password for
 
 
+def test_a_zip_broken_inside_is_said_not_left_unanswered():
+    data = bytearray(_zip_bytes(extra={"acc.session": b"x" * 100}))
+    at = data.find(b"x" * 100)
+    data[at:at + 100] = b"y" * 100  # a bad CRC: still a ZIP by its header
+    msg = Message(document=ns(file_size=len(data), file_id="f", file_name="a.zip"), file=bytes(data))
+    state = State()
+    asyncio.run(accounts.upload.files_sent(msg, state, _Pool(_Storage()), _Manager()))
+    assert any("архив повреждён" in r for r in msg.texts) and not state.data.get("queue")
+
+
 def test_archive_step_accepts_zip_and_asks_password():
     data = _zip_bytes()
     msg = Message(document=ns(file_size=len(data), file_id="f", file_name="a.zip"), file=data)

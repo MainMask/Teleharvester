@@ -45,9 +45,10 @@ def _cut(text: str) -> str:
 
 
 def _numbers_line(numbers: dict | None) -> str:
+    """The numbers (HTML): escaped — a lost lead's reason in the funnel is an admin's own words."""
     if not numbers:
         return "отправок пока нет"
-    return outreach.with_flags(outreach.summary(numbers), numbers)
+    return html.escape(outreach.with_flags(outreach.summary(numbers), numbers))
 
 
 def _line(hypothesis: dict | None, numbers: dict | None) -> str:

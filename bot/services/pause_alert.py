@@ -7,7 +7,7 @@ import logging
 
 from bot.services import periodic
 from bot.services.admins import tell
-from bot.services.screens import head, project_name
+from bot.services.screens import head, project_label
 from modules import paused_workers
 from modules.registry import ACCOUNT_LIST, menu_path
 
@@ -27,8 +27,8 @@ async def run_due(bot, workspaces, admins):
             continue
         if not fresh:
             continue
-        name = project_name(workspace.project_id) or str(workspace.project_id)
-        lines = [f"⏸ {head('📁 ' + name)}: сняты с рассылки по своим цифрам — пишут только тем, кто им ответил:",
+        lines = [f"⏸ {head(project_label(workspace.project_id))}: сняты с рассылки по своим цифрам — пишут только "
+                 "тем, кто им ответил:",
                  *(f"• {html.escape(worker)} — {html.escape(entry['why'])}" for worker, entry in fresh.items()),
                  f"Вернуть — ▶️ в карточке воркера: {html.escape(menu_path(ACCOUNT_LIST))}."]
         if await tell(bot, admins, "\n".join(lines), parse_mode="HTML"):

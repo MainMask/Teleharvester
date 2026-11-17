@@ -16,7 +16,7 @@ from bot.routers._common import MAX_MESSAGE
 from bot.services import periodic
 from bot.services.admins import tell
 from bot.services.proxy_daily import alert, proxies_of
-from bot.services.screens import head, project_name
+from bot.services.screens import head, project_label
 from modules import autopilot, batches, inbox, outreach, paused_workers
 from modules.registry import AUTOPILOT
 
@@ -81,7 +81,7 @@ def text_blocks(workspaces, now: datetime.datetime) -> list[str]:
             log.warning("digest: %s: %s", storage.home, err)
             lines = [f"⚠️ не прочитано: {html.escape(str(err))}"]
         if lines:
-            blocks.append("\n".join([head(f"📁 {project_name(workspace.project_id) or workspace.project_id}"), *lines]))
+            blocks.append("\n".join([head(project_label(workspace.project_id)), *lines]))
     title = head(f"📋 Итоги дня — {now:%d.%m.%Y}")
     if not blocks:
         return [f"{title}\nЗа день ничего: ни отправок, ни ответов, ни выбывших воркеров, ни проблем с прокси."]

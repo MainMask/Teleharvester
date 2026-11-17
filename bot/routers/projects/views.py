@@ -16,7 +16,7 @@ from bot.services import screens
 from bot.services.workspaces import PROJECT_GONE, Workspaces
 from bot.states import Projects
 from modules import project_card, projects, scraped_files, warmup
-from modules.registry import ADD_CHANNELS, BASE, CARD, COLLECT, MAILING, MANAGE, PROJECTS
+from modules.registry import ADD_CHANNELS, BASE, CARD, COLLECT, MAILING, MANAGE, PROJECTS, title as action_title
 from scraper.channels import CHAT_FORMAT
 
 STALE_LIST = f"Кнопка устарела — откройте {PROJECTS} заново."
@@ -122,9 +122,9 @@ def _files_view(project: projects.Project, title: str) -> tuple[str, dict]:
         return project_card.base_text(project), dict(hidden=() if clear else ("clearbase",))
     if title == MAILING:
         return project_card.mailing_text(project), {}
-    if title == MANAGE:  # 🌍 with the project's region on it: its button cycles it
+    if title == MANAGE:  # 🌍 with the project's region on it (its button cycles it), 🎨 with its icon
         region = warmup.region_title(projects.home(project))
-        return "", dict(titles={"region": region})
+        return "", dict(titles={"region": region, "icon": f"{action_title('icon')}: {project.icon}"})
     return "", {}
 
 

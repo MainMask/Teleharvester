@@ -41,7 +41,7 @@ def label(code: str | None) -> str:
 
 
 def summary(phones) -> str:
-    """The accounts' countries, the most first: "+7 Россия — 3 · +1 Соединенные Штаты — 2"; a row per
+    """The accounts' countries, the most first: "🇷🇺 +7 Россия — 3 · 🇺🇸 +1 Соединенные Штаты — 2"; a row per
     country, not per code (+1: the USA and Canada, +7: Russia and Kazakhstan); "" with no number known."""
     countries = Counter()
     for phone in phones:
@@ -52,6 +52,8 @@ def summary(phones) -> str:
         except Exception:
             continue
         # the country, not description_for_number's region (a US number's is its city)
-        countries[parsed.country_code, geocoder.country_name_for_number(parsed, "ru") or "—"] += 1
+        country = country_of(phone)
+        countries[parsed.country_code, geocoder.country_name_for_number(parsed, "ru") or "—",
+                  flag(country) if country else "❔"] += 1
     rows = sorted(countries.items(), key=lambda row: (-row[1], row[0]))
-    return " · ".join(f"+{code} {name} — {count}" for (code, name), count in rows)
+    return " · ".join(f"{flag_} +{code} {name} — {count}" for (code, name, flag_), count in rows)

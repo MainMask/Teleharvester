@@ -464,13 +464,15 @@ class PmMailingFunc(TelethonFunction):
                 shared_sessions = [s for s in shared_sessions if s is not worker]
                 # a contact is that worker's own: another one would write to a stranger, so
                 # its people move only when it is out for good, not for a daily cap or a wait
-                if id(worker) not in self._capped and await self.worker_gone(worker, report):
+                gone = id(worker) not in self._capped and await self.worker_gone(worker, report)
+                if gone and shared_sessions:
                     shared = shared + rest
                     self._shared_ids.update(id(row) for row in rest)
                     await report(f"Воркер выбыл: {len(rest)} его получателей переданы другим воркерам.")
-                else:
+                else:  # waiting for it, or gone with no other worker to take them (the follow-up has none)
                     waiting += len(rest)
-                    await report(f"{len(rest)} получателей ждут своего воркера до следующего запуска.")
+                    await report(f"Воркер выбыл: {len(rest)} его получателей в этом запуске не отправлены." if gone
+                                 else f"{len(rest)} получателей ждут своего воркера до следующего запуска.")
                     self.progress_drop(len(rest))  # not this run: out of the total
             self._shared_sessions = shared_sessions
             processed += await self.run_with_rotation(shared, self.send_tracked, shared_sessions)
