@@ -13,6 +13,8 @@ from python_socks import ProxyError
 from telethon.sessions import StringSession
 from telethon.sync import TelegramClient
 
+from modules.generators.application import lang_code, present
+from modules.generators.update import updated
 from modules.types.json_session import JsonSession
 from modules.types.proxy import ACCOUNTS_PER_PROXY, Proxy, choose_pool_proxy
 
@@ -130,18 +132,18 @@ class SessionsStorage:
     @staticmethod
     def build_jsession_client(session: JsonSession) -> TelegramClient:
         """Create a Telethon client for a `.jsession` from its stored account/app/proxy."""
-        return TelegramClient(
+        return present(TelegramClient(
             session=StringSession(session.account.auth_key),
             api_id=session.account.application.api_id,
             api_hash=session.account.application.api_hash,
             device_model=session.account.application.device_name,
             app_version=session.account.application.app_version,
             system_version=session.account.application.sdk,
-            lang_code=session.account.application.system_lang_code,
+            lang_code=lang_code(session.account.application.system_lang_code),
             system_lang_code=session.account.application.system_lang_code,
             proxy=session.account.proxy.as_telethon()
             if session.account.proxy else None,
-        )
+        ), session.account.application.lang_pack)
 
     def add_jsession(self, path: str) -> JsonSession | None:
         """Register a freshly written `.jsession` into the live pool (so an account
@@ -157,6 +159,11 @@ class SessionsStorage:
         return session
 
     def _register(self, path: str, session: JsonSession):
+        app = session.account.application
+        version, system = updated(app.api_id, app.app_version, app.sdk)
+        if (version, system) != (app.app_version, app.sdk):  # its app "updated", once, in its file
+            app.app_version, app.sdk = version, system
+            session.account.save(path)
         self.full_sessions[path] = self.build_jsession_client(session)
         self.jsessions_paths[path] = session
         if session.account.account.username:
@@ -180,7 +187,7 @@ class SessionsStorage:
         if len(proxies) < required:
             raise ValueError(
                 f"мало прокси: {len(proxies)} на {len(paths)} аккаунтов "
-                f"(нужно {required} — по {ACCOUNTS_PER_PROXY} аккаунта на прокси)"
+                f"(нужно {required} — по {ACCOUNTS_PER_PROXY} аккаунтов на прокси)"
             )
 
         for index, path in enumerate(aside):
@@ -201,6 +208,42 @@ class SessionsStorage:
         session.account.proxy = proxy
         session.account.save(path)
         self.full_sessions[path] = self.build_jsession_client(session)
+
+    def set_auth_key(self, path: str, auth_key: str, keep_old: bool = True, application=None):
+        """Persist the account's new key (its session reissued) and rebuild its client, so it takes effect at once;
+        the key before kept with it, in one write, until it is logged out (forget_old_key) — one still waiting (a
+        seller's, from an earlier reissue) stays rather than the key between. Not `keep_old`: the key before is dead
+        (Telegram ended it: a restore from the reserve), nothing to log out. `application`: the app and device the
+        new key signed in with, if not the account's (written with it)."""
+        account = self.jsessions_paths[path].account
+        if application is not None:
+            account.application = application
+        if keep_old:
+            account.old_auth_key = account.old_auth_key or account.auth_key
+        account.auth_key, account.own_key = auth_key, True  # the bot signed in for it: no copy of it anywhere
+        account.save(path)
+        self.full_sessions[path] = self.build_jsession_client(self.jsessions_paths[path])
+
+    def set_reserve(self, path: str, working_key: str, reserve_hash: int):
+        """The account's key becomes its reserve (`reserve_hash`: its authorization's), `working_key` the one its
+        jobs use: in one write — neither key is ever lost —, its client rebuilt at once."""
+        account = self.jsessions_paths[path].account
+        account.reserve_auth_key, account.reserve_hash = account.auth_key, reserve_hash
+        account.auth_key = working_key
+        account.save(path)
+        self.full_sessions[path] = self.build_jsession_client(self.jsessions_paths[path])
+
+    def forget_reserve(self, path: str):
+        """The reserve is dead (Telegram ended it too): no longer kept."""
+        account = self.jsessions_paths[path].account
+        account.reserve_auth_key = account.reserve_hash = None
+        account.save(path)
+
+    def forget_old_key(self, path: str):
+        """The key before a reissue is logged out: no longer kept."""
+        account = self.jsessions_paths[path].account
+        account.old_auth_key = None
+        account.save(path)
 
     def rehome_restricted(self, restricted, main: List[Proxy], spare: List[Proxy], dry_run=False,
                           busy=()) -> dict:

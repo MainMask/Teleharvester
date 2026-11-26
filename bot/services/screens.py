@@ -66,10 +66,28 @@ def _icon(name: str) -> str:
     return project.icon if project else projects.DEFAULT_ICON
 
 
+SHOWN = 10  # the names a list in a message shows: a message holds 4096 characters, a list may hold the whole pool
+
+
+def listed(labels: list[str], sep: str = ", ") -> str:
+    """The first SHOWN of `labels` (plain text, escaped here for HTML), then "…и ещё N" for the rest: a message too
+    long is refused by Telegram, and what it told lost with it."""
+    shown = sep.join(html.escape(label) for label in labels[:SHOWN])
+    return shown + (f"{sep}…и ещё {len(labels) - SHOWN}" if len(labels) > SHOWN else "")
+
 def head(title: str) -> str:
     """A title in a message (HTML) — a screen's, a function's, a button's, a choice's —, its emoji too: bold, as
     the screens show theirs (title_line, screen_text). A form's prompt, question or confirmation starts with its own."""
     return f"<b>{html.escape(title)}</b>"
+
+
+def fold(*parts: str) -> str:
+    """A message's reference part (HTML) — what its buttons do, formats and examples, tips, legends — in one
+    collapsed quote Telegram opens by a tap: the empty parts left out, the rest a blank line apart; "" with none.
+    Its parts hold no quote of their own: Telegram nests none. What must be seen (the data, the question, a ⚠️) stays
+    out of it."""
+    body = "\n\n".join(part for part in parts if part)
+    return f"<blockquote expandable>{body}</blockquote>" if body else ""
 
 
 def title_line(title: str, name: str = "") -> str:
@@ -96,12 +114,13 @@ def _line(title: str, hint: str, marker: str = "") -> str:
     return f"{head(title)}{marker} — {html.escape(hint)}"
 
 
-def screen_text(title: str, header: str = "", hidden=(), titles: dict | None = None, own=()) -> str:
-    """A screen's message (HTML): `header` (its title_line by default), then each of its buttons with
-    what it does — its actions (`titles` in place of their own) and its functions, without the `hidden`, under
-    their subheadings (registry.entries), its view's `own` buttons ((title, hint), as screen_kb's `own`), the
-    screens opened from it; a blank line before each subheading and after the last subheading's buttons."""
-    blocks, block, group = [[header or title_line(title)]], [], ""
+def screen_text(title: str, header: str = "", hidden=(), titles: dict | None = None, own=(), notes=()) -> str:
+    """A screen's message (HTML): `header` (its title_line by default, with the view's data), then folded (fold)
+    each of its buttons with what it does — its actions (`titles` in place of their own) and its functions, without
+    the `hidden`, under their subheadings (registry.entries), its view's `own` buttons ((title, hint), as screen_kb's
+    `own`), the screens opened from it, a blank line before each subheading and after the last subheading's
+    buttons —, the view's `notes` (HTML) after them; the ⚠️ of its risky functions under the fold, never hidden."""
+    blocks, block, group = [], [], ""
     for entry in entries(title, hidden, titles):
         if entry.group != group:
             group = entry.group
@@ -112,6 +131,6 @@ def screen_text(title: str, header: str = "", hidden=(), titles: dict | None = N
     block += [_line(label, hint) for label, hint in own]
     block += [_line(child, SCREENS[child].hint) for child in children(title)]
     blocks.append(block)
-    if any(function.risk == RISKY for function in by_category(title)):
-        blocks.append([f"<i>{RISK_NOTE}</i>"])
-    return "\n\n".join("\n".join(block) for block in blocks if block)
+    risk = f"<i>{RISK_NOTE}</i>" if any(function.risk == RISKY for function in by_category(title)) else ""
+    folded = fold(*("\n".join(block) for block in blocks), *notes)
+    return "\n\n".join(part for part in (header or title_line(title), folded, risk) if part)

@@ -14,10 +14,12 @@ from telethon.errors import (
 
 
 from functions.base import TelethonFunction
-from functions.base.base import AccountLimited
+from functions.base.base import AccountLimited, pick_seconds
 from modules import stop_list
 from modules.account_limits import DailyCounter
 from scraper.channels import channel_slug
+
+LIMITS_PATH = "stats/invite_limits.json"  # each worker's invites today (invite_per_account_daily, RAMP)
 
 
 class InvitingFunc(TelethonFunction):
@@ -75,7 +77,9 @@ class InvitingFunc(TelethonFunction):
             pass
         return (await session(CheckChatInviteRequest(hash_))).chat  # ChatInviteAlready
 
-    async def invite(self, session, source_link, destination, target_ids, report):
+    async def invite(self, session, source_link, destination, target_ids, report, index=0):
+        """The worker invites its share (`target_ids`), worker_gap between its invites; the `index`-th worker of the
+        run starts `index` delays after the first — not all in one second."""
         if not target_ids:
             return
 
@@ -86,7 +90,7 @@ class InvitingFunc(TelethonFunction):
                 dest = await session.get_entity(destination)
             except Exception as err:
                 self.progress_failed()
-                await report(f"[!] аккаунт не подготовлен: {err}")
+                await report(f"[!] воркер не подготовлен: {err}")
                 self.progress_drop(len(target_ids))
                 return
 
@@ -100,6 +104,8 @@ class InvitingFunc(TelethonFunction):
             tried = 0
             wanted = set(target_ids)
             aid = getattr(me, "id", None)
+            if index:
+                await asyncio.sleep(index * pick_seconds(self.settings.delay))
 
             try:
                 async for user in session.iter_participants(source):
@@ -113,8 +119,8 @@ class InvitingFunc(TelethonFunction):
                             break
                         continue
 
-                    if self._limits.reached(aid):
-                        await report(f"[{me.first_name}] дневной лимит инвайтов достигнут, стоп")
+                    if limited := self.daily_limited(session, aid, self._limits, "инвайтов"):
+                        await report(f"[{me.first_name}] {limited}, стоп")
                         break
 
                     try:
@@ -149,7 +155,7 @@ class InvitingFunc(TelethonFunction):
                     self.progress_step()
                     if not wanted:  # the share's last: no trailing wait
                         break
-                    await self.delay()
+                    await self.gap()  # minutes, not seconds: invites are what Telegram limits hardest
             except Exception as err:
                 self.progress_failed()
                 await report(f"[{me.first_name}] не удалось прочитать участников: {err}")
@@ -179,8 +185,8 @@ class InvitingFunc(TelethonFunction):
         return None
 
     async def run(self, source_link, destination, report):
-        self._limits = DailyCounter(
-            "stats/invite_limits.json", self.settings.invite_per_account_daily
+        self._limits = DailyCounter(  # 0: no cap — counted all the same, for a new account's (RAMP)
+            LIMITS_PATH, self.settings.invite_per_account_daily, track=True
         )
         self.progress_prepare()
 
@@ -188,7 +194,7 @@ class InvitingFunc(TelethonFunction):
 
         if target_ids is None:
             self.progress_failed()
-            await report("Не удалось получить участников исходного чата ни одним аккаунтом")
+            await report("Не удалось получить участников исходного чата ни одним воркером")
             return
         if not target_ids:  # read, but only bots and the stop list's people in it
             await report("Приглашать некого: в исходном чате нет участников, кроме ботов и тех, кто в стоп-листе.")
@@ -200,6 +206,6 @@ class InvitingFunc(TelethonFunction):
         chunks = self.chunkify(target_ids, len(self.sessions))
 
         await asyncio.gather(*[
-            self.invite(session, source_link, destination, chunk, report)
-            for session, chunk in zip(self.sessions, chunks)
+            self.invite(session, source_link, destination, chunk, report, index)
+            for index, (session, chunk) in enumerate(zip(self.sessions, chunks))
         ])

@@ -168,7 +168,7 @@ async def delete_workers(pool: WorkerPool, paths: list[str]) -> tuple[list[str],
             failed.append((label, "его уже нет в проекте"))
             continue
         if pool.busy(path) or pool.scraped(path) or scraped_files.unfinished_scrape(path):
-            failed.append((label, "занят задачей или незавершённым скрапом — удалите после их окончания"))
+            failed.append((label, "занят задачей или незавершённым парсингом — удалите после их окончания"))
             continue
         account = warmup.key(pool.storage, path)
         try:  # no await from the check to here: nothing takes it meanwhile

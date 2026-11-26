@@ -1,4 +1,4 @@
-"""🆕 Под новые посты: the workers watch channels and comment each new post one by one
+"""🆕 Комменты к новым постам: the workers watch channels and comment each new post one by one
 (functions/broadcast_watch.py), and its steps in the bot (bot/routers/chat_broadcasts.py)."""
 import asyncio
 import contextlib
@@ -72,7 +72,7 @@ def _watch(monkeypatch, sessions, sent, fail=lambda session: None, cap=0, tmp_pa
 
     storage = ns(sessions=list(sessions), ainitialize_session=ainitialize_session, jsessions_paths={},
                  get_session_path=lambda session: f"/w/{session.name}.jsession")
-    function = CommentsWatchFunc(storage, ns(delay=[0], comments_per_account_daily=cap))
+    function = CommentsWatchFunc(storage, ns(delay=[0], worker_gap=[0], comments_per_account_daily=[cap]))
     function.released, function.texts = released, texts
     return function
 
@@ -184,7 +184,7 @@ def test_an_album_split_by_a_round_is_commented_once_and_only_the_last_read_s_al
 
 def test_a_capped_worker_is_said_once_a_day_and_only_its_last_day_is_kept(monkeypatch):
     function = _watch(monkeypatch, [], [])
-    function._limits = ns(cap=1, reached=lambda key: True)
+    function._limits = ns(cap=1, track=True, reached=lambda key: True)
     function._capped = {}
     today, reports = [datetime(2026, 1, 1).date()], []
 
@@ -291,7 +291,7 @@ def test_a_daily_cap_set_while_the_watch_runs_applies_from_the_next_round(monkey
     feed, sent = {"@ch": []}, []
     function = _watch(monkeypatch, [_Session("a", feed)], sent, cap=0, tmp_path=tmp_path)
     def cap_and_publish():  # set in ⚙️ after the start: 0 (none) when it began
-        function.settings.comments_per_account_daily = 1
+        function.settings.comments_per_account_daily = [1]
         feed["@ch"].append(_post(1))
 
     reports = _scenario(function, ["@ch"], 1, [
@@ -382,8 +382,8 @@ def test_the_variants_under_a_post_are_all_different(monkeypatch):
 def test_a_worker_at_its_daily_cap_is_skipped_and_the_cap_is_the_comments_one(monkeypatch, tmp_path):
     feed, sent = {"@ch": []}, []
     function = _watch(monkeypatch, [_Session("a", feed), _Session("b", feed)], sent, cap=1, tmp_path=tmp_path)
-    # a has written its comment today in 🗨 Под пост: the same counter
-    broadcast_comments.comments_cap(ns(comments_per_account_daily=1)).bump("/w/a.jsession")
+    # a has written its comment today in 🗨 Коммент к посту: the same counter
+    broadcast_comments.comments_cap(ns(comments_per_account_daily=[1])).bump("/w/a.jsession")
     reports = _scenario(function, ["@ch"], 2, [
         (lambda reports: any(r.startswith("Слежу") for r in reports), lambda: feed["@ch"].append(_post(1))),
         (lambda reports: sent, lambda: feed["@ch"].append(_post(2))),
@@ -410,11 +410,12 @@ def test_the_comments_stop_a_worker_at_its_daily_cap(monkeypatch, tmp_path):
 
     storage = ns(sessions=[], jsessions_paths={}, get_session_path=lambda session: "/w/a.jsession",
                  ainitialize_session=ainitialize_session)
-    function = CommentsBroadcastFunc(storage, ns(delay=[0], messages_count=0, comments_per_account_daily=3))
+    function = CommentsBroadcastFunc(storage, ns(delay=[0], worker_gap=[0],
+                                                 messages_count=0, comments_per_account_daily=[3]))
 
     async def no_delay():
         pass
-    function.delay = no_delay
+    function.gap = no_delay
     reports = []
 
     async def report(text):
@@ -444,7 +445,8 @@ def test_the_comments_workers_share_the_post_s_variants(monkeypatch):
     workers = [_S() for _ in range(3)]
     storage = ns(sessions=workers, jsessions_paths={}, get_session_path=lambda session: None,
                  ainitialize_session=ainitialize_session)
-    function = CommentsBroadcastFunc(storage, ns(delay=[0], messages_count=1, comments_per_account_daily=0))
+    function = CommentsBroadcastFunc(storage, ns(delay=[0], worker_gap=[0],
+                                                 messages_count=1, comments_per_account_daily=[0]))
 
     async def report(text):
         pass

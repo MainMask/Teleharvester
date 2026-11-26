@@ -351,3 +351,25 @@ def test_a_dead_session_s_unknown_cause_clears_the_one_kept_for_its_file_before(
     storage = case._storage(tmp_path, [case._S("sessions/d.jsession", me=None)])
     case._run(storage)
     assert restricted_workers.load_dead() == {"sessions/inactive/other.jsession": "logged_out"}
+
+
+def test_a_restriction_over_ramps_the_worker_again(monkeypatch, tmp_path):
+    """@SpamBot clean again after a restriction (until a date, or a permanent one): account_limits.restart; a worker
+    clean before, or never checked, is not ramped again."""
+    from functions.spamblock import SpamBlockFunc
+    from modules import account_limits
+
+    from fakes import SpamBotSession, spambot_storage
+
+    restarted = []
+    monkeypatch.setattr(account_limits, "restart", restarted.append)
+    workers = [SpamBotSession(uid, tmp_path) for uid in (1, 2, 3, 4)]  # every one clean now
+    storage = spambot_storage(monkeypatch, tmp_path, workers)
+    restricted_workers.save_status({workers[0].path: "12 Nov 2026", workers[1].path: "active"})
+    restricted_workers.save([workers[2].path])
+
+    fn = SpamBlockFunc(storage, ns(delay=[0]))
+    fn.sessions = workers
+    asyncio.run(fn.scan(collect()[1]))
+
+    assert sorted(restarted) == ["1", "3"]

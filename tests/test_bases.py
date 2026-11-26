@@ -14,8 +14,9 @@ from bot.keyboards.common import cancel_kb
 from bot.routers import audience, mailing
 from bot.routers import scraping as scraping_router
 from bot.services import scraping
-from bot.states import Analysis, Verify
+from bot.states import Verify
 from functions.base.base import BaseFunction
+from functions.pmmailing import SKIP_ASK
 from modules import analysis_tools, restricted_workers, scraped_files
 
 import conftest
@@ -29,6 +30,7 @@ from fakes import (
     Storage,
     buttons,
     collect,
+    go,
     spambot_storage,
 )
 
@@ -83,7 +85,7 @@ def test_mailing_offers_bases_and_takes_the_picked_one(tmp_path, monkeypatch):
     pick = Callback()
     asyncio.run(mailing.mail_base(pick, ChoiceCB(scope="mail_base", value="1"), state))
     assert state.data["path"] == old
-    assert pick.message.shown[0][0] == "Пропустить тех, кому уже писали раньше?"
+    assert pick.message.shown[0][0] == SKIP_ASK
 
 
 def test_mailing_without_bases_offers_the_default_list_and_cancel(tmp_path, monkeypatch):
@@ -91,8 +93,8 @@ def test_mailing_without_bases_offers_the_default_list_and_cancel(tmp_path, monk
     callback = Callback()
     asyncio.run(mailing.ask_recipients(callback.message, State(), "OmniBase", 0, []))  # a project with no base yet
     text, markup = callback.message.shown[0]
-    assert [b.text for b in buttons(markup)] == ["📄 assets/targets.txt", "✖️ Отмена"] and text.startswith(
-        "<b>📨 Рассылка</b> — выберите базу ниже")  # its default list, a button too
+    assert [b.text for b in buttons(markup)] == ["📄 targets.txt", "✖️ Отмена"] and text.startswith(
+        "<b>📨 Рассылка в ЛС</b> — выберите базу ниже")  # its default list, a button too
 
 
 def test_contacts_button_launches_with_the_picked_base(tmp_path, monkeypatch):
@@ -113,10 +115,14 @@ def test_contacts_button_launches_with_the_picked_base(tmp_path, monkeypatch):
             runs.append(calls[0])
 
     functions = {"AddContactsFunc": object}
-    asyncio.run(audience.run_base(
-        Callback(), ChoiceCB(scope="contacts_base", value="0"), state,
-        ns(), functions, _Manager(),
-    ))
+    tap = Callback()
+    asyncio.run(audience.run_base(tap, ChoiceCB(scope="contacts_base", value="0"), state, ns(count=lambda: 2),
+                                  functions, _Manager()))
+    # its summary first, in the bases' place: the base and the workers, ▶️ Запустить — nothing runs yet
+    text, markup = tap.message.edits[-1]
+    assert "👥 База: " in text and "🤖 Воркеров: <b>2</b>" in text and runs == []
+    assert [b.text for row in markup.inline_keyboard for b in row] == ["▶️ Запустить", "✖️ Отмена"]
+    go()
     assert runs == [new]
     assert state.data == {}  # flow finished
 
@@ -149,7 +155,8 @@ class _WorkerStorage:
         self.sessions = sessions
         self.jsessions_paths = {
             s.path: ns(account=ns(account=ns(user_id=s.uid, phone_number=str(s.uid), username=None,
-                                             first_name=f"w{s.uid}")))
+                                             first_name=f"w{s.uid}", added_at=0),  # 0: long with the bot
+                                   registered_at=None, registration_month=None))
             for s in sessions if s.path
         }
 
@@ -180,7 +187,7 @@ def _mailing(sessions, rows, monkeypatch, tmp_path, storage=None, on_hold=()):
 
     monkeypatch.chdir(tmp_path)
     fn = pmmailing.PmMailingFunc(storage or _WorkerStorage(sessions), ns(
-        delay=[0], per_account_daily=100, account_pause=[0]))
+        delay=[0], per_account_daily=[100], pm_gap=[0]))
     fn.sessions = list(sessions)
     fn.on_hold = list(on_hold)
     delays = []
@@ -302,7 +309,7 @@ def test_contacts_foreign_base(monkeypatch, tmp_path):
     pd.DataFrame({"ID": [1, 2], "Access Hash": [11, 22], "Username": ["alice", None],
                   "Owner ID": [OWNER, OWNER]}).to_parquet(path)
     other = _Session(OTHER)
-    fn = AddContactsFunc(_WorkerStorage([other]), ns(delay=[0], contacts_per_account_daily=0))
+    fn = AddContactsFunc(_WorkerStorage([other]), ns(delay=[0], worker_gap=[0], contacts_per_account_daily=[0]))
     fn.sessions = [other]
     msgs = []
 
@@ -321,7 +328,8 @@ def _contacts(sessions, rows, tmp_path, storage=None, progress=None, on_hold=())
 
     path = tmp_path / "base.parquet"
     pd.DataFrame(rows).to_parquet(path)
-    fn = AddContactsFunc(storage or _WorkerStorage(sessions), ns(delay=[0], contacts_per_account_daily=0))
+    settings = ns(delay=[0], worker_gap=[0], contacts_per_account_daily=[0])
+    fn = AddContactsFunc(storage or _WorkerStorage(sessions), settings)
     fn.sessions = list(sessions)
     fn.on_hold = list(on_hold)
     fn.progress = progress
@@ -392,7 +400,7 @@ def test_a_limited_worker_s_contacts_wait_for_it(monkeypatch, tmp_path):
 
     assert a.sent == [] and b.sent == []  # a doesn't take b's contact
     assert "1 получателей ждут своего воркера до следующего запуска." in msgs
-    assert not any("аккаунты исчерпаны" in m for m in msgs)  # waiting for tomorrow, not lost
+    assert not any("воркеры исчерпали лимиты" in m for m in msgs)  # waiting for tomorrow, not lost
 
 
 def test_a_permanently_restricted_worker_s_contacts_wait_for_the_admin(monkeypatch, tmp_path):
@@ -482,7 +490,7 @@ def test_preflight_excludes_a_permanently_restricted_worker(monkeypatch, tmp_pat
     assert "Пропущено бессрочно ограниченных воркеров: 1" in msgs
     assert any("его контакты (1) ждут решения" in m for m in msgs)
     assert ("Контакты бессрочно ограниченных воркеров ждут решения (1 чел.): "
-            "📁 Проекты → проект → 🤖 Аккаунты → 📋 Список → 🩺 SpamBot") in msgs
+            "📁 Проекты → проект → 🤖 Аккаунты → 📋 Все аккаунты → 🩺 Ограничения") in msgs
     assert not any(m.startswith("✅") for m in msgs)
 
 
@@ -590,7 +598,7 @@ def test_verify_offers_posts_files(tmp_path, monkeypatch):
 
     asyncio.run(scraping_router.verify.verify_project(msg, state, ns(name="Omni"), _deps()))
     # its one account, in the screen's place
-    assert msg.shown[0] == ("<b>🔍 Верификация</b> — аккаунт: 🤖 w1 (+1)", None)
+    assert msg.shown[0] == ("<b>🔍 Найти пропуски</b> — аккаунт: 🤖 w1 (+1)", None)
     _, markup = msg.shown[-1]
     assert [b.text for b in buttons(markup)] == ["📄 posts · 01.05.2022-27.09.2026 · 1", "✖️ Отмена"]
     assert state.data["files"] == [path]
@@ -796,7 +804,7 @@ def test_analysis_links_by_button(tmp_path, monkeypatch):
     asyncio.run(scraping_router.analysis.analysis_tool(tool, ChoiceCB(scope="an_tool", value=f"links.{token}"), state))
     text, markup = tool.message.shown[0]
     assert "Ссылки на другие каналы" in text and [b.text for b in buttons(markup)] == [
-        "📄 posts · 01.05.2022-27.09.2026 · 1", "✖️ Отмена"]
+        "📄 posts · 01.05.2022-27.09.2026 · 1", "⬅️ К утилитам", "✖️ Отмена"]
 
     pick = Callback()
     asyncio.run(scraping_router.analysis.analysis_file_pick(pick, ChoiceCB(scope="an_file", value="0"), state, manager))
@@ -855,7 +863,7 @@ def test_analysis_read_offers_every_file_of_the_project(tmp_path, monkeypatch):
     labels = [b.text for b in buttons(tool.message.shown[0][1])]
     # its posts and its base, not Old's
     assert labels == ["📄 posts · 01.05.2022-27.09.2026 · 5", "📄 participants · 01.05.2022-27.09.2026 · 1 234",
-                      "✖️ Отмена"]
+                      "⬅️ К утилитам", "✖️ Отмена"]
 
     manager, _ = _analysis_run(monkeypatch)
     pick = Callback()
@@ -879,7 +887,8 @@ def test_analysis_combine_all_posts_files(tmp_path, monkeypatch):
 
     asyncio.run(scraping_router.analysis.analysis_tool(tool, ChoiceCB(scope="an_tool", value=f"combine.{token}"),
                                                        state))
-    assert [x.text for x in buttons(tool.message.shown[0][1])] == ["🗂 Все файлы постов (2)", "✖️ Отмена"]
+    assert [x.text for x in buttons(tool.message.shown[0][1])] == ["🗂 Все файлы постов (2)", "⬅️ К утилитам",
+                                                                   "✖️ Отмена"]
 
     asyncio.run(scraping_router.analysis.analysis_file_pick(
         Callback(), ChoiceCB(scope="an_file", value="all"), state, manager))
@@ -902,7 +911,7 @@ def test_analysis_without_posts_files_explains(tmp_path, monkeypatch):
     (state, token), tool = _project_analysis(), Callback()
     asyncio.run(scraping_router.analysis.analysis_tool(tool, ChoiceCB(scope="an_tool", value=f"links.{token}"), state))
     text, markup = tool.message.shown[0]
-    assert markup == cancel_kb(Analysis.file) and "нет файлов с постами" in text
+    assert [b.text for b in buttons(markup)] == ["⬅️ К утилитам", "✖️ Отмена"] and "нет файлов с постами" in text
 
 
 def test_an_analysis_button_without_its_project_s_token_is_stale():
@@ -933,7 +942,7 @@ def _mailing_with_limit(sessions, rows, limited, monkeypatch, tmp_path, gone, pr
 
     monkeypatch.setattr(BaseFunction, "worker_gone", worker_gone)
     fn = pmmailing.PmMailingFunc(_WorkerStorage(sessions), ns(
-        delay=[0], per_account_daily=100, account_pause=[0]))
+        delay=[0], per_account_daily=[100], pm_gap=[0]))
     fn.sessions = list(sessions)
     fn.progress = progress
 
@@ -1205,10 +1214,10 @@ class TestAddContactsUsernameFallback:
             async def get_me(self):
                 return ns(id=7)
 
-        fn = AddContactsFunc(Storage(), ns(delay=[0]))
+        fn = AddContactsFunc(Storage(), ns(delay=[0], worker_gap=[0], contacts_per_account_daily=[0]))
         msgs, fn._report = collect()
         fn.added, fn.ledger, fn._unsaved, fn._me_cache = 0, {}, 0, {}
-        fn._limits = ns(reached=lambda k: False, bump=lambda k: None, cap=0)
+        fn._limits = ns(reached=lambda k: False, bump=lambda k: None, cap=0, cap_of=lambda k: 0)
         asyncio.run(fn.add_one(_S(), row))
         return fn.added, added_ids, msgs
 
@@ -1238,10 +1247,10 @@ class TestAddContactsName:
             async def get_me(self):
                 return ns(id=7)
 
-        fn = AddContactsFunc(Storage(), ns(delay=[0]))
+        fn = AddContactsFunc(Storage(), ns(delay=[0], worker_gap=[0], contacts_per_account_daily=[0]))
         msgs, fn._report = collect()
         fn.added, fn.ledger, fn._unsaved, fn._me_cache = 0, {}, 0, {}
-        fn._limits = ns(reached=lambda k: False, bump=lambda k: None, cap=0)
+        fn._limits = ns(reached=lambda k: False, bump=lambda k: None, cap=0, cap_of=lambda k: 0)
         asyncio.run(fn.add_one(_S(), {"user_id": 1, "access_hash": 2, **row}))
         return sent[0].first_name
 
@@ -1271,7 +1280,7 @@ class TestAddContactsDailyCap:
             async def __call__(self, request):
                 pass  # AddContactRequest succeeds
 
-        fn = AddContactsFunc(Storage(), ns(delay=[0]))
+        fn = AddContactsFunc(Storage(), ns(delay=[0], worker_gap=[0], contacts_per_account_daily=[0]))
         _msgs, fn._report = collect()
         fn.added, fn.ledger, fn._unsaved, fn._me_cache = 0, {}, 0, {}
         fn._limits = DailyCounter(str(tmp_path / "contacts_limits.json"), 1)

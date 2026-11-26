@@ -56,15 +56,37 @@ def test_the_funnel_counts_how_far_the_answered_went_a_payer_through_every_step(
     assert outreach.stats(home)[None]["funnel"] is None  # no stage marked yet: no funnel line
     outreach.log_stage(home, W, 1, outreach.INVOICE)
     outreach.log_stage(home, W, 2, outreach.QUALIFIED)
-    outreach.log_stage(home, W, 2, outreach.LOST, "💸 дорого")  # lost after 🏅: counted at 🔥 and 🏅
+    outreach.log_stage(home, W, 2, outreach.LOST, "💸 дорого")  # lost after 🏅: counted at 💡 and 🏅; marked
+    # before the reasons were English: read as the new one
     outreach.log_payment(home, W, 3, 500)  # paid with no stage marked: through every step
     numbers = outreach.stats(home)[None]
     assert numbers["funnel"] == {"answered": 3, "reached": [3, 3, 2], "paid": 1, "lost": 1,
-                                 "reasons": {"💸 дорого": 1}}
-    line = "ответили 3 → 💡 3 → 🏅 3 → 🧾 2 → 💰 1 · ❌ 1 (💸 дорого 1)"
+                                 "reasons": {"💸 Price": 1}}
+    line = ("💬 Leads 3 → 💡 Interested 3 (100%) → 🏅 Qualified 3 (100%) → 🧾 Offer sent 2 (67%) → 💰 Won 1 (50%) · "
+            "❌ Lost 1 (💸 Price 1)")
     assert outreach.funnel_line(numbers["funnel"]) == line
-    assert f"воронка: {line}" in outreach.summary(numbers)
+    assert f"Funnel: {line}" in outreach.summary(numbers)
     assert outreach.stage_moves(home, NOW.date().isoformat()) == {"invoice": 1, "qualified": 1, "lost": 1}
+
+
+def test_now_every_lead_is_at_one_stage_a_payer_won_with_or_without_a_mark(home):
+    """«Сейчас» counts the funnel's people: a payer with no stage marked is 💰 Won, not lost from every count."""
+    outreach.log_stage(home, W, 1, outreach.QUALIFIED)
+    outreach.log_payment(home, W, 2, 500)  # paid, no stage marked
+    outreach.log_refusal(home, W, 3)
+    assert outreach.stats(home)[None]["current"] == {
+        outreach.NEW: 0, outreach.INTEREST: 0, outreach.QUALIFIED: 1, outreach.INVOICE: 0, outreach.LOST: 0,
+        outreach.PAID_STAGE: 1, outreach.NOT_INTERESTED: 1}
+
+
+def test_new_marked_takes_a_mistaken_mark_back(home):
+    pool, callback = _pool(home), Callback()
+    asyncio.run(leads.lead_stage(callback, _cb("stage", value=outreach.INVOICE), pool))
+    asyncio.run(leads.lead_stage(callback, _cb("stage", value=outreach.NEW), pool))
+    assert outreach.lead_stages(home)[(W, 1)]["reached"] == 0  # not through 💡, 🏅, 🧾 any more
+    assert "✅ 🆕 New" in button_texts(callback.message.edits[-1][1])
+    assert outreach.stats(home)[None]["current"][outreach.NEW] == 3
+    assert inbox.leads(home) == []  # no more in work
 
 
 def test_a_typed_reason_in_the_funnel_is_escaped_on_the_hypotheses_screen(home):
@@ -85,8 +107,6 @@ def test_the_leads_in_work_a_due_reminder_first_and_their_counts(home):
     inbox.remind(home, W, 4, 1, now=NOW - timedelta(days=2))  # due a day ago
     assert [(lead["user"], lead["stage"]) for lead in inbox.leads(home)] == [(4, outreach.INTEREST),
                                                                             (1, outreach.INVOICE)]
-    assert inbox.counts(home) == {outreach.INTEREST: 1, outreach.QUALIFIED: 0, outreach.INVOICE: 1,
-                                  outreach.LOST: 1, outreach.PAID_STAGE: 1}
 
     [due] = inbox.due_reminders(home, NOW)
     assert (due["user"], due["stage"], due["username"]) == (4, outreach.STAGES[outreach.INTEREST], None)
@@ -100,24 +120,53 @@ def test_a_lead_s_card_marks_its_stage_its_loss_and_its_reminder(home):
     pool, callback = _pool(home), Callback()
     asyncio.run(leads.lead_card(callback, _cb("card"), pool))
     text, markup = callback.message.edits[-1]  # 🗂's: in its place
-    assert "@ann · воркер @worker1" in text and "Стадия: <b>не отмечена</b>" in text and "«ответ 1»" in text
-    assert button_texts(markup) == ["💡 Интерес", "🏅 Квалифицирован", "🧾 Ссылка/счёт", "❌ Потерян", "⏰ 1 дн.",
-                                    "⏰ 3 дн.", "⏰ 7 дн.", "✍️ Ответить", "⬅️ Назад"]
+    assert "@ann · воркер @worker1" in text and "Стадия: <b>🆕 New</b>" in text and "«ответ 1»" in text
+    assert button_texts(markup) == ["✅ 🆕 New", "💡 Interested", "🏅 Qualified", "🧾 Offer sent", "❌ Lost",
+                                    "⏰ 1 дн.", "⏰ 3 дн.", "⏰ 7 дн.", "✍️ Ответить", "💰 Оплата", "⬅️ Назад"]
 
     asyncio.run(leads.lead_stage(callback, _cb("stage", value=outreach.QUALIFIED), pool))
     assert outreach.lead_stages(home)[(W, 1)]["stage"] == outreach.QUALIFIED
-    assert "✅ 🏅 Квалифицирован" in button_texts(callback.message.edits[-1][1])
+    assert "✅ 🏅 Qualified" in button_texts(callback.message.edits[-1][1])
 
     asyncio.run(leads.lead_lost(callback, _cb("lost")))
-    assert button_texts(callback.message.edits[-1][1]) == [*outreach.LOST_REASONS, "✏️ Своя причина", "✖️ Отмена"]
+    assert button_texts(callback.message.edits[-1][1]) == [*outreach.LOST_REASONS, "✏️ Своя причина", "⬅️ Назад"]
     asyncio.run(leads.lead_why(callback, _cb("why", value="1"), State(), pool))
-    assert outreach.lead_stages(home)[(W, 1)]["reason"] == "⏳ не сейчас"
-    assert "❌ Потерян — ⏳ не сейчас" in callback.message.edits[-1][0]
+    assert outreach.lead_stages(home)[(W, 1)]["reason"] == "⏳ Timing"
+    assert "❌ Lost — ⏳ Timing" in callback.message.edits[-1][0]
 
     asyncio.run(leads.lead_remind(callback, _cb("remind", value="3"), pool))
     assert inbox.reminder(home, W, 1) and callback.answers[-1][0].startswith("⏰ Напомню")
     assert "⏰ Напомню:" in callback.message.edits[-1][0]
 
+
+def test_a_refusal_s_card_says_not_interested_not_new(home):
+    outreach.log_refusal(home, W, 1)
+    text, _ = leads.card(_pool(home), 7, W, 1, "fn")
+    assert "Стадия: <b>🙅 Not interested</b>" in text
+    outreach.log_refusal(home, W, 1, on=False)  # ↩️ Не отказ: a lead again
+    assert "Стадия: <b>🆕 New</b>" in leads.card(_pool(home), 7, W, 1, "fn")[0]
+
+
+def test_a_stage_on_the_way_takes_a_refusal_off_lost_keeps_it(home):
+    """A refusal marked 💡 Interested is a lead after all: the card, the funnel and «Сейчас» agree."""
+    outreach.log_refusal(home, W, 1)
+    outreach.log_refusal(home, W, 2)
+    outreach.log_stage(home, W, 2, outreach.LOST, "💸 Price")  # lost: still a refusal
+    outreach.log_stage(home, W, 1, outreach.INTEREST)
+    assert outreach.refused_pairs(home) == {(W, 2)}
+    assert "Стадия: <b>💡 Interested" in leads.card(_pool(home), 7, W, 1, "fn")[0]
+    current = outreach.stats(home)[None]["current"]
+    assert (current[outreach.INTEREST], current[outreach.NOT_INTERESTED]) == (1, 1)
+
+
+def test_new_takes_no_refusal_off(home):
+    """🆕 New takes a mistaken stage back, it is no step on the way: a refusal stays one."""
+    outreach.log_refusal(home, W, 1)
+    outreach.log_stage(home, W, 1, outreach.NEW)
+    assert outreach.refused_pairs(home) == {(W, 1)}
+    text, markup = leads.card(_pool(home), 7, W, 1, "fn")  # the card says so, as the funnel does
+    assert "Стадия: <b>🙅 Not interested</b>" in text
+    assert not any(b.text.startswith("✅") for row in markup.inline_keyboard for b in row)
 
 def test_a_long_session_name_opens_the_card_without_the_buttons_that_don_t_fit():
     """A hand-placed .session's long name: its 🔖 fits Telegram's 64 bytes, its stages' buttons not — the card opens
@@ -125,24 +174,35 @@ def test_a_long_session_name_opens_the_card_without_the_buttons_that_don_t_fit()
     long = "x" * 40 + ".session"
     LeadCB(project=7, worker=long, user=1, action="card", origin="fn").pack()  # its 🔖 fits
     text, markup = leads.card(_pool(conftest.home()), 7, long, 1, "fn")
-    assert leads.NO_BUTTONS in text and "💡 Интерес" not in button_texts(markup)
+    assert leads.NO_BUTTONS in text and "💡 Interested" not in button_texts(markup)
     assert button_texts(markup)[-1] == "⬅️ Назад"
 
 
 def test_a_reason_typed_and_a_card_under_a_notice_comes_as_a_new_message(home):
+    from bot.states import origin
+    from modules.registry import FUNNEL
+
     pool, callback, state = _pool(home), Callback(), State()
-    asyncio.run(leads.lead_why(callback, _cb("why", value="custom", origin=""), state, pool))
-    assert state.state == LeadReason.text and callback.message.answers  # the prompt: a new message
+    asyncio.run(leads.lead_why(callback, _cb("why", value="custom", origin="fn"), state, pool))
+    assert state.state == LeadReason.text and callback.message.edits  # the prompt: in the reasons' place
+    assert origin(state.state.state, state.data) == FUNNEL  # its ✖️: where the card was opened
+    assert button_texts(callback.message.edits[-1][1]) == ["⬅️ К карточке", "✖️ Отмена"]  # ⬅️: the card itself
+    back = Callback()
+    asyncio.run(leads.lead_card(back, LeadCB.unpack(callback.message.edits[-1][1].inline_keyboard[0][0].callback_data),
+                                pool, state))
+    assert state.state is None and "Стадия:" in back.message.edits[-1][0]  # the form left: nothing typed is a reason
+    asyncio.run(leads.lead_why(callback, _cb("why", value="custom", origin="fn"), state, pool))  # asked again
     typed = Message("нет бюджета")
     asyncio.run(leads.lead_reason_typed(typed, state, pool))
     assert outreach.lead_stages(home)[(W, 1)] | {"at": ""} == {"stage": outreach.LOST, "reason": "нет бюджета",
                                                                "reached": 0, "at": ""}
-    assert "❌ Потерян — нет бюджета" in typed.answers[-1][0] and state.state is None
+    assert "❌ Lost — нет бюджета" in typed.answers[-1][0] and state.state is None
+    assert button_texts(typed.answers[-1][1])[-1] == "⬅️ Назад"  # the card keeps its way back to 🗂
 
     under_notice = Callback()
     asyncio.run(leads.lead_card(under_notice, _cb("card", origin=""), pool))
     assert under_notice.message.answers and not under_notice.message.edits  # the notice stays
-    assert "⬅️" not in " ".join(button_texts(under_notice.message.answers[-1][1]))
+    assert button_texts(under_notice.message.answers[-1][1])[-1] == "📮 Входящие ›"  # the way to the queue
 
 
 def test_the_funnel_screen_counts_the_stages_and_lists_the_leads_in_work(home):
@@ -152,8 +212,13 @@ def test_the_funnel_screen_counts_the_stages_and_lists_the_leads_in_work(home):
     message = Message()
     asyncio.run(leads.funnel_screen(message, State(), False, _pool(home), ns(project_id=7)))
     text, markup = message.answers[-1]
-    assert "💡 Интерес 0 · 🏅 Квалифицирован 1 · 🧾 Ссылка/счёт 0 · 💰 Оплатил 1 · ❌ Потерян 0" in text
-    assert "В работе: <b>1</b>" in text and "1. @ann · @worker1 · 🏅 Квалифицирован с" in text
+    # 2 answered with no stage marked: 🆕 New by itself
+    assert ("Сейчас: 🆕 New 1 · 💡 Interested 0 · 🏅 Qualified 1 · 🧾 Offer sent 0 · 💰 Won 1 · ❌ Lost 0 · "
+            "🙅 Not interested 0") in text
+    # how far they went: 3 leads, 1 to 🏅 and the payer through every step
+    assert ("Дошли (в скобках — конверсия шага): 💬 Leads 3 → 💡 Interested 2 (67%) → 🏅 Qualified 2 (100%) → "
+            "🧾 Offer sent 1 (50%) → 💰 Won 1 (100%)") in text
+    assert "В работе: <b>1</b>" in text and "1. @ann · @worker1 · 🏅 Qualified с" in text
     assert button_texts(markup)[0] == "🔖 1"
 
 
@@ -176,7 +241,7 @@ def test_a_lead_s_reminder_comes_once_with_its_card_to_its_admin(home, monkeypat
     workspaces, bot = ns(all=lambda: [ns(project_id=3, pool=_pool(home))]), _Bot()
     asyncio.run(inbox_remind.run_due(bot, workspaces, {7, 8}, NOW))
     [(chat, text, markup)] = bot.sent
-    assert chat == 8 and "напоминание о лиде @ann — 💡 Интерес" in text and button_texts(markup) == ["🔖 Лид"]
+    assert chat == 8 and "напоминание о лиде @ann — 💡 Interested" in text and button_texts(markup) == ["🔖 Лид"]
     asyncio.run(inbox_remind.run_due(bot, workspaces, {7, 8}, NOW))
     assert len(bot.sent) == 1  # once
 

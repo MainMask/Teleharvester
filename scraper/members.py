@@ -21,7 +21,7 @@ from telethon.tl.types import (InputPeerUser, UserStatusLastMonth, UserStatusLas
 from scraper.config import Credentials
 from scraper.datafiles import save_table
 from scraper.channels import _channel_ref, chat_problem, _entity_name, _warm_channel
-from scraper.scrape import connect, StopSignal, _user_access_hash, watch_stop
+from scraper.scrape import connect, StopSignal, _premium, _user_access_hash, watch_stop
 
 # name searches that reach the members a plain listing leaves out
 SEARCH_CHARS = string.ascii_lowercase + "абвгдеёжзийклмнопрстуфхцчшщэюя" + string.digits
@@ -72,7 +72,8 @@ async def _collect(client, entity, group: str, members: dict, params: MembersPar
             return
         members.setdefault(user.id, {"ID": user.id, "Username": user.username or "",
                                      "Access Hash": access_hash, "Name": _entity_name(user),
-                                     "Group": group, "Last Active": last_active(user)})
+                                     "Group": group, "Last Active": last_active(user),
+                                     "Premium": _premium(user)})
 
     listing = client.iter_participants(entity)
     async for user in listing:

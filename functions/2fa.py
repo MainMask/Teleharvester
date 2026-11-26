@@ -1,7 +1,7 @@
 
-from modules import tdata_import
+from modules import tdata_import, two_step
 
-from telethon import TelegramClient
+from telethon import TelegramClient, functions
 from functions.base import TelethonFunction
 
 
@@ -18,17 +18,16 @@ class SetPasswordFunc(TelethonFunction):
             current_password = json_session.account.password if json_session else None
 
             try:
-                await session.edit_2fa(
-                    current_password=current_password,
-                    new_password=password,
-                )
+                has_password = (await self.call(session, functions.account.GetPasswordRequest())).has_password
+                email_left = await two_step.set_password(session, current_password, password, has_password)
             except Exception as err:
                 self.progress_failed()
                 await report(f"[{me.first_name}] пароль не изменён: {err}")
             else:
                 self.mark_done(session)
                 self.progress_ok()
-                await report(f"[{me.first_name}] пароль изменён")
+                await report(f"[{me.first_name}] пароль изменён"
+                             + (" — ⚠️ но почта восстановления осталась" if email_left else ""))
                 try:  # so a later change knows the current one, and a re-import of its tdata too
                     tdata_import.remember_password(self.storage, session, password)
                 except Exception as err:

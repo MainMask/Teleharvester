@@ -5,7 +5,8 @@ from telethon import TelegramClient
 
 from modules.storages.sessions_storage import connect_client, release_client
 
-from modules.registry import ADD, RISKY, BotFunction, menu_path
+from modules import flood_quarantine
+from modules.registry import ADD, PROXIES, RISKY, BotFunction, menu_path
 
 
 async def borrow(pool, client, path: str, work, timeout: float):
@@ -80,20 +81,40 @@ class WorkerPool:
         """A scrape runs on the account (session path), in any project (peers)."""
         return any(pool.scraping is not None and pool.scraping.path == path for pool in self.peers)
 
-    def delegate(self, func_instance, only=None) -> list:
+    def delegate(self, func_instance, only=None, risky=False) -> list:
         """Point a function at the workers (never the host) but the one the scraper runs
-        on, which is put on hold; returns the worker list. `only` (session paths) narrows
-        it to the workers the operator picked."""
-        workers, on_hold = self.workers, []
+        on, the ones resting or on quarantine after FloodWaits (modules/flood_quarantine.py) and, for a `risky` one,
+        the ones with no proxy (they would act from the server's own IP), which are put on hold;
+        returns the worker list. `only` (session paths) narrows it to the workers the operator picked."""
+        return self._hand(func_instance, only, risky)[0]
+
+    def _hand(self, func_instance, only=None, risky=False) -> tuple[list, list, list[float], list]:
+        """delegate's, with why the others are held, each told once: (the workers, the one the scrape runs on, the
+        resting ones' rest ends, the proxyless)."""
+        workers = self.workers
         if only is not None:
             workers = [w for w in workers if self.storage.get_session_path(w) in only]
-        if self.scraping is not None:
-            on_hold = [w for w in workers if self.storage.get_session_path(w) == self.scraping.path]
-            workers = [w for w in workers if w not in on_hold]
+        scraped = [w for w in workers
+                   if self.scraping is not None and self.storage.get_session_path(w) == self.scraping.path]
+        workers = [w for w in workers if w not in scraped]
+        ends = {id(w): end for w in workers if (end := self.resting_until(w)) is not None}
+        resting = [w for w in workers if id(w) in ends]
+        workers = [w for w in workers if id(w) not in ends]
+        proxyless = [w for w in workers if not self.has_proxy(w)] if risky else []
+        workers = [w for w in workers if w not in proxyless]
         self._assert_workers(workers)
         func_instance.sessions = workers
-        func_instance.on_hold = on_hold  # a mailing keeps its people for it (see split_queues)
-        return workers
+        func_instance.on_hold = scraped + resting + proxyless  # a mailing keeps its people for it (see split_queues)
+        return workers, scraped, list(ends.values()), proxyless
+
+    def resting_until(self, worker) -> float | None:
+        """When the worker's rest or quarantine ends; None if it is on neither."""
+        return flood_quarantine.resting(self.storage.get_session_path(worker))
+
+    def has_proxy(self, worker) -> bool:
+        """The worker connects through a proxy of its own: a .jsession's; a .session keeps none."""
+        session = self.storage.jsessions_paths.get(self.storage.get_session_path(worker))
+        return session is not None and session.account.proxy is not None
 
     async def run(self, func_instance, bot_function: BotFunction, coro_factory, report, only=None) -> bool:
         """Delegate a job to the workers (`only`: the picked ones, see delegate); False if it
@@ -101,27 +122,37 @@ class WorkerPool:
 
         coro_factory(func_instance) returns the awaitable to run (the function's run()).
         """
-        workers = self.delegate(func_instance, only)
-        scraping = self.scraping if func_instance.on_hold else None  # the worker left out
+        workers, scraped, ends, proxyless = self._hand(func_instance, only, risky=bot_function.risk == RISKY)
+        proxyless = len(proxyless)
+        scraping = self.scraping if scraped else None  # the worker left out for the scrape
+        resting = (f"⚠️ Воркеры на ⏸ отдыхе или 🧊 карантине после флуда: первый выйдет "
+                   f"{flood_quarantine.text(min(ends))}.") if ends else None
+        no_proxy = (f"⚠️ У воркеров нет прокси — с IP сервера рискованные задачи не идут. Выдайте: "
+                    f"{menu_path(PROXIES)}.") if proxyless else None
 
         if only is not None and not workers:
             await report(
-                "⚠️ Выбранный воркер занят скрапом — дождитесь его окончания." if scraping else
-                f"⚠️ Выбранные воркеры недоступны. Начните заново: {menu_path(bot_function.key)}."
+                "⚠️ Выбранный воркер занят парсингом — дождитесь его окончания." if scraping else
+                resting or no_proxy or f"⚠️ Выбранные воркеры недоступны. Начните заново: {menu_path(bot_function.key)}."
             )
             return False
 
         if bot_function.risk == RISKY and not workers:
             await report(
-                "⚠️ Единственный воркер занят скрапом — дождитесь его окончания." if scraping else
-                f"⚠️ У проекта нет воркеров. Добавьте: {menu_path(ADD)}."
+                "⚠️ Единственный воркер занят парсингом — дождитесь его окончания." if scraping else
+                resting or no_proxy or f"⚠️ У проекта нет воркеров. Добавьте: {menu_path(ADD)}."
             )
             return False
 
         self.in_job = workers  # before any await: a scrape must not start on them meanwhile
         try:
             if scraping is not None:
-                await report(f"ℹ️ Воркер {scraping.label} занят скрапом — задача идёт без него.")
+                await report(f"ℹ️ Воркер {scraping.label} занят парсингом — задача идёт без него.")
+            if ends:
+                await report(f"🧊 Пропущено воркеров на отдыхе или карантине после флуда: {len(ends)}.")
+            if proxyless:
+                await report(f"🌐 Пропущено воркеров без прокси: {proxyless} — с IP сервера рискованные задачи "
+                             "не идут.")
             await coro_factory(func_instance)
         finally:
             self.in_job = []

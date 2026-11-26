@@ -2,7 +2,9 @@ import random
 
 
 from functions.base.base import AccountLimited, BaseFunction
-from modules import profile_done
+from modules import account_age, profile_done, warmup
+from modules.account_limits import RAMP, RESTART_RAMP, ramp_cap, restarted_at
+from modules.registry import WARMUP
 from modules.storages.sessions_storage import SessionsStorage
 from modules.settings import Settings
 
@@ -17,6 +19,40 @@ class TelethonFunction(BaseFunction):
         self.settings = settings
 
         self.sessions: List[TelegramClient] = storage.sessions
+
+    def daily_limited(self, session, key, counter, what: str, warmed_only: bool = False) -> str | None:
+        """Why the worker does no more of it today (`what`: "ЛС", "контактов", "инвайтов"), or None: its daily cap
+        (`counter`'s for it, 0: none), or a new account's (RAMP) — by its days with the bot (its .jsession's
+        added_at; a .session worker has none: the usual cap), or one restarted after a restriction (RESTART_RAMP), the
+        stricter. `counter` counts with no cap too (`track`). Before any of it: none at all while the account is young
+        by its registration (account_age.young) or its warmup is begun and not done (warming, or failed) — or, with
+        `warmed_only` (the PMs': a cold PM is what Telegram restricts for), never begun either."""
+        cap = counter.cap_of(key)
+        path = self.storage.get_session_path(session)
+        json_session = self.storage.jsessions_paths.get(path) if path is not None else None
+        settings = json_session.account if json_session else None
+        if (age := account_age.young(settings.registered_at if settings else None, key,
+                                     settings.registration_month if settings else None)) is not None:
+            return f"молодой аккаунт ({age}): с {account_age.YOUNG_DAYS}-го дня"
+        # its warmup's key (modules/warmup.key): its user id, a StringSession worker's file path
+        warmup_key = str(key) if json_session is not None or path is None else path
+        status = warmup.category(warmup.load_state().get(warmup_key))
+        if status in (warmup.WARMING, warmup.FAILED):
+            return "прогрев не закончен: после него"
+        if warmed_only and status == warmup.NEW:
+            return f"не прогрет: сначала {WARMUP}"
+        ramps = [(ramp, why) for ramp, why in (
+            (ramp_cap(json_session.account.account.added_at if json_session else None, cap), "новый аккаунт (у бота "),
+            (ramp_cap(restarted_at(key), cap, ramp=RESTART_RAMP), "после ограничения (")) if ramp is not None]
+        if ramps:
+            (today, days), why = min(ramps, key=lambda item: item[0][0])
+            if not counter.reached(key, today):
+                return None
+            return f"{why}{days} дн.): " + (
+                f"с {RAMP[0][0] + 1}-го дня" if today == 0 else f"сегодня до {today} {what}")
+        if counter.reached(key):
+            return f"дневной лимит {cap} исчерпан"
+        return None
 
     async def get_me(self, session):
         """session.get_me(), raising for a banned / logged-out account (Telethon returns None for it),
@@ -35,7 +71,7 @@ class TelethonFunction(BaseFunction):
             except AccountLimited:
                 raise
             except Exception as err:
-                raise AccountLimited(f"не удалось опросить аккаунт: {err}")
+                raise AccountLimited(f"не удалось опросить воркера: {err}")
         return self._me_cache[id(session)]
 
     async def poll_me(self, session, report):
@@ -45,7 +81,7 @@ class TelethonFunction(BaseFunction):
             return await self.get_me(session)
         except Exception as err:
             self.progress_failed()
-            await report(f"не удалось опросить аккаунт: {err}")
+            await report(f"не удалось опросить воркера: {err}")
             return None
 
     async def resolve_chat(self, session, peer):
@@ -92,16 +128,17 @@ class TelethonFunction(BaseFunction):
             await report(f"[{me.first_name}] {done}")
             return True
 
-    def mark_done(self, session, value=None, classname=None):
+    def mark_done(self, session, value=None, classname=None, path=None):
         """Note that this function — or `classname`'s, done by another (the warmup) — has changed the worker (to
-        `value`, if picked from a list; see modules.profile_done)."""
-        key = profile_done.worker_key(self.storage, self.storage.get_session_path(session))
+        `value`, if picked from a list; see modules.profile_done). `path`: its session file's, taken before a step that
+        swaps its client in the storage (modules/login's)."""
+        key = profile_done.worker_key(self.storage, path or self.storage.get_session_path(session))
         profile_done.mark(key, classname or type(self).__name__, value)
 
     async def by_username(self, session, row):
         """A base row's peer by its username, if the username is still that person's: an old base's
         username may have been taken by someone else since, who must not be written to or added."""
-        peer = await self.safe_call(lambda: session.get_input_entity(row["username"]))
+        peer = await self.safe_call(lambda: session.get_input_entity(row["username"]), session)
         if getattr(peer, "user_id", None) != row["user_id"]:
             raise ValueError(f"@{row['username']} теперь у другого аккаунта")
         return peer

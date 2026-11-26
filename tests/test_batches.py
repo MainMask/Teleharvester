@@ -66,8 +66,8 @@ def test_a_batch_s_accounts_sends_leads_and_what_they_cost():
     block = batches.lines([seller])[0]
     assert "🏷 Seller — 5 шт · 💸 4000" in block and "✅ работают 3 · ⛔ 1 · 💀 1" in block
     assert "через 7 дн. работают 4/5 · через 30 дн. работают 3/5" in block
-    assert "800 за аккаунт · 500000 за 1000 отправок · 4000 за лида" in block
-    assert "🙅 отказов 12.5% · ⏸ на паузе 1" in block
+    assert "800 ₽ за аккаунт · CPM 500000 ₽ · CPL 4000 ₽" in block
+    assert "🙅 Not interested 12.5% · ⏸ на паузе 1" in block
 
 
 def test_a_death_before_deaths_were_kept_is_counted_but_left_out_of_the_spans():
@@ -101,19 +101,21 @@ def test_the_files_import_asks_the_batch_first_its_price_an_expense(tmp_path):
     assert costs.load(str(tmp_path))[0]["note"] == "аккаунты: ПродавецX"
     assert json.load(open(batches.PATH, encoding="utf-8"))["batches"]["ПродавецX"]["price"] == 3000
     assert state.state == ImportFiles.files and state.data["batch"] == "ПродавецX"
-    assert "🏷 ПродавецX" in message.texts[-1]
+    assert "🏷 ПродавецX · 💸 3000" in message.texts[-1]
 
     state, message = State(state=ImportFiles.batch), Message("Только название")
     asyncio.run(upload.batch_typed(message, state, ns(storage=ns(home=str(tmp_path / "other")))))
     assert state.data["batch"] == "Только название" and costs.load(str(tmp_path / "other")) == []
+    assert "🏷 Только название · 💸 без цены" in message.texts[-1]
 
     state, message = State(state=ImportFiles.batch), Message("-5 ошибка")
     asyncio.run(upload.batch_typed(message, state, pool))
-    assert state.state == ImportFiles.batch and "отрицательной" in message.texts[-1]
+    assert state.state == ImportFiles.batch and message.texts[-1] == batches.BAD_PRICE
 
     state, callback = State(state=ImportFiles.batch), Callback()
     asyncio.run(upload.batch_none(callback, state))
     assert state.state == ImportFiles.files and state.data["batch"] is None
+    assert callback.message.answers == [] and callback.message.edits  # the files asked in the question's place
 
 
 def test_the_batches_screen_lists_each_batch_with_back_to_the_accounts():
@@ -125,7 +127,7 @@ def test_the_batches_screen_lists_each_batch_with_back_to_the_accounts():
     asyncio.run(base.batch_numbers(callback, ns(project_id=1)))
     (text, markup), = callback.message.shown
     assert "🏷 Seller &lt;1&gt; — 1 шт" in text and "🏷 Партии" in text
-    assert [b.text for row in markup.inline_keyboard for b in row] == ["⬅️ 📋 Список"]
+    assert [b.text for row in markup.inline_keyboard for b in row] == ["⬅️ 📋 Все аккаунты"]
 
     callback = Callback()
     os.remove(os.path.join(projects.FREE_DIR, "79001.jsession"))
@@ -139,3 +141,12 @@ def test_a_name_that_starts_with_a_number_is_a_name_not_a_price():
     assert batches.parse("3000 ПродавецX") == ("ПродавецX", 3000.0)
     assert batches.parse("1500,50 5sim") == ("5sim", 1500.5)
     assert batches.parse("-500 X") is None
+
+
+def test_a_price_is_in_rubles_its_sign_part_of_it_another_currency_refused():
+    for text in ("50 ₽\nSeller", "₽50 Seller", "50р Seller", "50 руб. Seller", "50 Р\nSeller"):
+        assert batches.parse(text) == ("Seller", 50.0), text
+    for text in ("50$\nSeller", "$50 Seller", "50€ Seller", "50 USD\nSeller", "50 долларов Seller", "50 евро"):
+        assert batches.parse(text) is None, text
+    assert batches.parse("5 рынков") == ("рынков", 5.0)  # «р» of a word is no currency
+    assert batches.parse("50 Рога и копыта") == ("Рога и копыта", 50.0)

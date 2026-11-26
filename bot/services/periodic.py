@@ -1,5 +1,5 @@
 """What the bot does by itself in the background, a round every few minutes until it stops — the daily runs (✈️
-Автопилот, 📋 Итоги дня, 💾 бэкап, 🌐 прокси), the reminders, the syncs: each a Periodic."""
+Автопилот, 📋 Итоги дня, 🌐 прокси, 🛡 2FA), the weekly 💾 бэкап, the reminders, the syncs: each a Periodic."""
 import asyncio
 import datetime
 import logging

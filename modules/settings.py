@@ -58,14 +58,16 @@ def _replace_value_line(text: str, section_name: str, key: str, literal: str) ->
 
 # [limits] when config.toml leaves a key out; also what a new config.toml gets (see save)
 LIMIT_DEFAULTS = dict(
-    per_account_daily=30,
-    account_pause=[30, 60],
+    per_account_daily=15,
+    worker_gap=[60, 180],
+    pm_gap=[600, 1200],
     profile_pause=[60, 180],
-    invite_per_account_daily=0,
-    contacts_per_account_daily=0,
+    invite_per_account_daily=20,
+    contacts_per_account_daily=30,
     comments_per_account_daily=0,
-    followup_per_account_daily=10,
+    followup_per_account_daily=5,
     cross_project_days=30,
+    inactive_days=0,
 )
 
 MIN_AUTOREPLY_INTERVAL = 60  # seconds: each check connects the worker
@@ -88,6 +90,37 @@ def parse_seconds(text: str | None) -> List[int] | None:
     except ValueError:  # "", "-5", "abc"
         return None
     return seconds if _is_pause(seconds) else None
+
+
+# the per-account daily caps, [limits]: [n] (0: no limit) or [min, max] — each worker's day its own number within
+# (account_limits.day_cap); a bare number (as config.toml has one) is [n]
+DAILY_CAPS = ("per_account_daily", "invite_per_account_daily", "contacts_per_account_daily",
+              "comments_per_account_daily", "followup_per_account_daily")
+
+
+def _is_daily(value) -> bool:
+    """A daily cap (DAILY_CAPS): [n] (0: no limit) or [min, max] from 1."""
+    return _is_pause(value) and (value == [0] or 0 < value[0] <= value[-1])
+
+
+def _as_daily(value):
+    """A daily cap as config.toml has it, [n] for a bare number."""
+    return [value] if _is_int(value) else value
+
+
+def parse_daily(text: str | None) -> List[int] | None:
+    """[n] or [min, max] from "25" / "20-30" (as typed in ⚙️ Настройки; "30-20" taken as 20–30); None if it's no
+    such cap."""
+    daily = parse_seconds(text)
+    if daily is None:
+        return None
+    daily = sorted(daily)
+    return daily if _is_daily(daily) else None
+
+
+def daily_text(daily: List[int]) -> str:
+    """A daily cap (DAILY_CAPS) as shown: 25, 20–30, no limit."""
+    return count_text(daily[0]) if len(daily) == 1 else "–".join(str(part) for part in daily)
 
 
 def seconds_text(seconds: List[int]) -> str:
@@ -135,19 +168,27 @@ class Settings:
                   "Возьмите недостающее из config.toml.example.")
 
         limits = {**LIMIT_DEFAULTS, **config.get("limits", {})}
-        self.per_account_daily: int = limits["per_account_daily"]
-        self.account_pause: List[int] = limits["account_pause"]
+        # per-account daily caps, each [n] (0 = unlimited) or [min, max] (DAILY_CAPS): the PMs a worker sends per day
+        self.per_account_daily: List[int] = _as_daily(limits["per_account_daily"])
+        # pause between one worker's contact adds and invites: the workers act in turn, each this seldom — not its
+        # whole day's share within minutes
+        self.worker_gap: List[int] = limits["worker_gap"]
+        # the same between one worker's PMs (the mailing's, the follow-up's): longer, a cold PM is what Telegram
+        # restricts for — a worker's day spread over hours, not sent in a pack
+        self.pm_gap: List[int] = limits["pm_gap"]
         # pause between accounts for profile-wide changes (name/bio/username/2FA/photo/…):
-        # bigger than account_pause so identical edits don't land on every account at once
+        # so identical edits don't land on every account at once
         self.profile_pause: List[int] = limits["profile_pause"]
-        # per-account daily caps (0 = unlimited): invites / contact adds / post comments a worker makes per day
-        self.invite_per_account_daily: int = limits["invite_per_account_daily"]
-        self.contacts_per_account_daily: int = limits["contacts_per_account_daily"]
-        self.comments_per_account_daily: int = limits["comments_per_account_daily"]
+        # the same for invites / contact adds / post comments a worker makes per day
+        self.invite_per_account_daily: List[int] = _as_daily(limits["invite_per_account_daily"])
+        self.contacts_per_account_daily: List[int] = _as_daily(limits["contacts_per_account_daily"])
+        self.comments_per_account_daily: List[int] = _as_daily(limits["comments_per_account_daily"])
         # 🔁 Дожим's own cap within per_account_daily: the rest of a worker's day is the new people's
-        self.followup_per_account_daily: int = limits["followup_per_account_daily"]
+        self.followup_per_account_daily: List[int] = _as_daily(limits["followup_per_account_daily"])
         # days a person another project's mailing or follow-up wrote to is left out of this one's (0: off)
         self.cross_project_days: int = limits["cross_project_days"]
+        # days since a base's person was last online (its Last Active) past which a mailing leaves them out (0: off)
+        self.inactive_days: int = limits["inactive_days"]
 
         # bot only: one reply to people who answer a PM mailing (bot/services/autoreply.py); enabled and text: the
         # default of a project that has set none of its own; off when disabled or the text is empty
@@ -160,21 +201,22 @@ class Settings:
 
         # a hand-edited value would only fail mid-job (an empty pause) or hammer the workers
         # (an auto-reply check with no pause): stop at start instead, like a missing key
-        for name, pause in (("[broadcast] delay", self.delay), ("[limits] account_pause", self.account_pause),
+        for name, pause in (("[broadcast] delay", self.delay), ("[limits] worker_gap", self.worker_gap),
+                            ("[limits] pm_gap", self.pm_gap),
                             ("[limits] profile_pause", self.profile_pause)):
             if not _is_pause(pause):
                 _fail(f"config.toml {name}: нужно [сек] или [мин, макс] "
                       f"(целые секунды, не меньше 0), а не {pause!r}.")
         for name, cap in (("[broadcast] messages_count", self.messages_count),
-                          ("[limits] per_account_daily", self.per_account_daily),
-                          ("[limits] invite_per_account_daily", self.invite_per_account_daily),
-                          ("[limits] contacts_per_account_daily", self.contacts_per_account_daily),
-                          ("[limits] comments_per_account_daily", self.comments_per_account_daily),
-                          ("[limits] followup_per_account_daily", self.followup_per_account_daily),
-                          ("[limits] cross_project_days", self.cross_project_days)):
+                          ("[limits] cross_project_days", self.cross_project_days),
+                          ("[limits] inactive_days", self.inactive_days)):
             if not _is_int(cap) or cap < 0:
                 _fail(f"config.toml {name}: нужно целое число, 0 — без лимита, "
                       f"а не {cap!r}.")
+        for key in DAILY_CAPS:
+            if not _is_daily(getattr(self, key)):
+                _fail(f"config.toml [limits] {key}: нужно целое число (0 — без лимита) или [мин, макс] "
+                      f"от 1, например [20, 30], а не {limits[key]!r}.")
         if not isinstance(self.trigger, str):
             _fail("config.toml [broadcast] trigger должен быть строкой в кавычках.")
         # a quoted enabled = "false" is a non-empty string, i.e. true: the auto-reply would run
@@ -223,17 +265,17 @@ class Settings:
         self._write_setting("broadcast", "messages_count", count)
         self.messages_count = count
 
-    def set_daily_cap(self, key: str, count: int):
-        """Change a per-account daily cap ([limits] per_account_daily, invite_per_account_daily,
-        contacts_per_account_daily, comments_per_account_daily or followup_per_account_daily; 0 = unlimited) or
-        cross_project_days (0 = off), in config.toml and live."""
-        self._write_setting("limits", key, count)
-        setattr(self, key, count)
+    def set_limit(self, key: str, value):
+        """Change a [limits] value — a pause (worker_gap, pm_gap, profile_pause: [sec] or [min, max]), or
+        cross_project_days or inactive_days (a number, 0 = off) —, in config.toml and live."""
+        self._write_setting("limits", key, value)
+        setattr(self, key, value)
 
-    def set_profile_pause(self, pause: List[int]):
-        """Change the pause between accounts for profile changes, in config.toml and live."""
-        self._write_setting("limits", "profile_pause", pause)
-        self.profile_pause = pause
+    def set_daily_cap(self, key: str, value: List[int]):
+        """Change a per-account daily cap (DAILY_CAPS: [n], [0] = unlimited, or [min, max]; one number written as a
+        number), in config.toml and live."""
+        self._write_setting("limits", key, value[0] if len(value) == 1 else value)
+        setattr(self, key, value)
 
     @staticmethod
     def ensure_config(path: str = "config.toml"):

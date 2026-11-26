@@ -7,18 +7,18 @@ from aiogram.types import CallbackQuery, Message
 
 from bot.callbacks import ChoiceCB, FunctionCB
 from bot.keyboards.common import cancel_kb, choice_kb
-from bot.routers._common import busy_step, busy_tap, require_post_link, resolve, stale_tap, start_form
+from bot.routers._common import ask_again, busy_step, busy_tap, require_post_link, resolve, stale_tap, start_form
 from bot.services.delegation import WorkerPool, borrow
 from bot.services.jobs import JobManager
 from bot.services.screens import head
 from bot.states import PollVote, Reactions
 from functions.reactions import ReactionsFunc
-from modules.registry import ACTIVITY, title
+from modules.registry import IN_CHATS, title
 from scraper.channels import CHAT_LOOKUP_TIMEOUT
 
 router = Router()
 
-REMOVE = "🚫 Убрать реакцию"
+REMOVE = "➖ Убрать реакцию"
 
 
 def _reactions_kb():
@@ -110,18 +110,20 @@ async def poll_link(message: Message, state: FSMContext, pool: WorkerPool, funct
         return
     await state.update_data(link=link)
     await state.set_state(PollVote.option)
+    # up to a minute: said at once, the question then in its place
+    reading = await message.answer(f"⏳ Читаю варианты опроса… до {CHAT_LOOKUP_TIMEOUT} с")
     answers = await _poll_answers(pool, functions, link)
     if isinstance(answers, str):  # the number typed, as before
-        await message.answer(f"ℹ️ Варианты не прочитаны: {answers.rstrip('.')}.\n{POLL_ASK}",
-                             reply_markup=cancel_kb(PollVote.option))
+        await reading.edit_text(f"ℹ️ Варианты не прочитаны: {answers.rstrip('.')}.\n{POLL_ASK}",
+                                reply_markup=cancel_kb(PollVote.option))
         return
     # a number typed instead is checked against them; the buttons carry this poll's token: an older poll's
     # option must not be voted in this one
     token = secrets.token_hex(4)
     await state.update_data(options=len(answers), poll_token=token)
     options = [(f"{number}. {text[:40]}", f"{number - 1}.{token}") for number, text in enumerate(answers, 1)]
-    await message.answer("За какой вариант голосуют воркеры?",
-                         reply_markup=cancel_kb(PollVote.option, choice_kb("poll_opt", options)))
+    await reading.edit_text(f"{head(title('poll'))} — за какой вариант голосуют воркеры?", parse_mode="HTML",
+                            reply_markup=cancel_kb(PollVote.option, choice_kb("poll_opt", options)))
 
 
 @router.callback_query(PollVote.option, ChoiceCB.filter(F.scope == "poll_opt"))
@@ -142,13 +144,13 @@ async def poll_pick(callback: CallbackQuery, callback_data: ChoiceCB, state: FSM
 async def poll_run(message: Message, state: FSMContext, pool: WorkerPool, functions: dict, manager: JobManager):
     raw = (message.text or "").strip()
     if not raw.isdecimal() or int(raw) < 1:
-        await message.answer("Нужен номер варианта — число от 1. Пришлите ещё раз:")
+        await ask_again(message, "Нужен номер варианта — число от 1. Пришлите ещё раз:")
         return
     if (count := (await state.get_data()).get("options")) and int(raw) > count:
-        await message.answer(f"Такого варианта нет: в опросе их {count}. Пришлите ещё раз:")
+        await ask_again(message, f"Такого варианта нет: в опросе их {count}. Пришлите ещё раз:")
         return
     if manager.active:
-        await busy_step(message, manager, ACTIVITY, "пришлите номер ещё раз")
+        await busy_step(message, manager, IN_CHATS, "пришлите номер ещё раз")
         return
     await _vote(message, state, pool, functions, manager, int(raw) - 1)
 

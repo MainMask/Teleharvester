@@ -23,11 +23,12 @@ def _storage(sessions=()):
     async def ainitialize_session(session):
         yield session
 
-    return types.SimpleNamespace(sessions=list(sessions), ainitialize_session=ainitialize_session)
+    return types.SimpleNamespace(sessions=list(sessions), ainitialize_session=ainitialize_session,
+                                 get_session_path=lambda session: None, jsessions_paths={})  # as .session workers
 
 
 def _fn(sessions):
-    return TelethonFunction(_storage(sessions), types.SimpleNamespace(delay=[0]))
+    return TelethonFunction(_storage(sessions), types.SimpleNamespace(delay=[0], worker_gap=[0]))
 
 
 class _Clock:
@@ -64,7 +65,7 @@ class TestRender:
     def test_fraction_and_eta_set_directly(self):
         p = Progress()
         p.set(0.5, 125)
-        text = p.render("Скрап")
+        text = p.render("Парсинг")
         assert "50%" in text and "осталось ~00:00:02:05" in text and " / " not in text
 
     def test_fits_an_alert(self):
@@ -86,14 +87,14 @@ class _Rec:
 
 
 class TestHooks:
-    def test_rotation_steps_per_processed_item(self):
+    def test_in_turn_steps_per_processed_item(self):
         fn = _fn(["a"])
         fn.progress = _Rec()
 
         async def action(session, item):
             return None
 
-        asyncio.run(fn.run_with_rotation([1, 2, 3], action))
+        asyncio.run(fn.run_in_turn([[["a"], [1, 2, 3], 0]], action, None))
         assert fn.progress.steps == 3
 
     def test_gather_in_order_counts_workers(self):
@@ -115,7 +116,7 @@ class TestHooks:
         async def action(session, item):
             return None
 
-        assert asyncio.run(fn.run_with_rotation([1], action)) == 1
+        assert asyncio.run(fn.run_in_turn([[["a"], [1], 0]], action, None)) == 1
 
 
 def _slot(value):
@@ -145,7 +146,7 @@ class TestHandler:
 
     def test_the_scraper_button_reads_the_scraper_slot(self):
         manager, scrapes = JobManager(), JobManager()
-        scrapes._label = "Скрап"
+        scrapes._label = "Парсинг"
         scrapes.progress = Progress()
         scrapes.progress.set(0.5, None, "Постов: 7")
         callback = Callback()
@@ -153,7 +154,7 @@ class TestHandler:
         asyncio.run(show_progress(callback, _slot(str(scrapes.key)),
                                   conftest.Workspaces(scrapes=scrapes, manager=manager)))
         text, alert = callback.answers[0]
-        assert alert and text.startswith("Скрап") and "Постов: 7" in text
+        assert alert and text.startswith("Парсинг") and "Постов: 7" in text
 
     def test_job_run_exposes_progress_to_the_function_then_clears_it(self):
         seen = []
@@ -225,8 +226,9 @@ def _comments(sessions, messages_count, fail_on):
     from functions.base.base import AccountLimited
     from functions.broadcast_comments import CommentsBroadcastFunc
 
-    fn = CommentsBroadcastFunc(_storage(sessions), types.SimpleNamespace(delay=[0], messages_count=messages_count,
-                                                                         comments_per_account_daily=0))
+    fn = CommentsBroadcastFunc(_storage(sessions), types.SimpleNamespace(delay=[0], worker_gap=[0],
+                                                                         messages_count=messages_count,
+                                                                         comments_per_account_daily=[0]))
     fn.progress = Progress()
     sent = {}
 
@@ -271,7 +273,7 @@ class TestBroadcastProgress:
         from functions.broadcast import Broadcast
         from modules.rich_message import RichContent
 
-        fn = Broadcast(_storage(), types.SimpleNamespace(delay=[0], messages_count=5, messages=["hi"]))
+        fn = Broadcast(_storage(), types.SimpleNamespace(delay=[0], worker_gap=[0], messages_count=5, messages=["hi"]))
         fn.configure(choice=0, content=RichContent(text="hi"))
         fn.progress = Progress()
         fn.progress.start(5)
@@ -297,7 +299,7 @@ class TestBroadcastProgress:
         from functions.broadcast_instant import InstantBroadcastFunc
 
         fn = InstantBroadcastFunc(_storage(["a", "b"]),
-                                  types.SimpleNamespace(delay=[0], messages_count=3, messages=["hi"]))
+                                  types.SimpleNamespace(delay=[0], worker_gap=[0], messages_count=3, messages=["hi"]))
         fn.progress = Progress()
         seen = []
 
@@ -312,7 +314,8 @@ class TestBroadcastProgress:
     def test_chat_listener_counts_only(self):
         from functions.broadcast_chat import BroadcastChatFunc
 
-        fn = BroadcastChatFunc(_storage(), types.SimpleNamespace(delay=[0], messages_count=3, messages=["hi"]))
+        fn = BroadcastChatFunc(_storage(), types.SimpleNamespace(delay=[0], worker_gap=[0],
+                                                                 messages_count=3, messages=["hi"]))
         fn.progress = Progress()
         broadcast = fn.prepare(0, False, None, None, None)
         assert broadcast.progress is fn.progress and fn.progress.counting
@@ -336,7 +339,7 @@ class TestPrepareNoteUpdate:
     def test_set_note_is_shown(self):
         p = Progress()
         p.set(0.25, None, "Постов: 42")
-        assert "Постов: 42" in p.render("Скрап") and "25%" in p.render("Скрап")
+        assert "Постов: 42" in p.render("Парсинг") and "25%" in p.render("Парсинг")
 
     def test_update_restarts_the_count_on_a_new_total(self):
         clock = _Clock()
@@ -346,7 +349,7 @@ class TestPrepareNoteUpdate:
             p.update(0, 100)
             clock.now += 10
             p.update(20, 100)
-            text = p.render("Верификация")
+            text = p.render("Поиск пропусков")
         assert "20 / 100" in text and "осталось ~00:00:00:40" in text
 
 
@@ -378,7 +381,8 @@ class TestMoreJobs:
         from functions.inviting import InvitingFunc
 
         session = _InvSession(limit_after=1)
-        fn = InvitingFunc(_storage([session]), types.SimpleNamespace(delay=[0], invite_per_account_daily=0))
+        fn = InvitingFunc(_storage([session]), types.SimpleNamespace(delay=[0], worker_gap=[0],
+                                                                     invite_per_account_daily=[0]))
         fn.progress = Progress()
 
         async def parse_targets(link, report):
@@ -393,7 +397,7 @@ class TestMoreJobs:
         async def report(text):
             pass
 
-        fn.parse_targets, fn.resolve_source, fn.delay = parse_targets, resolve_source, no_delay
+        fn.parse_targets, fn.resolve_source, fn.gap = parse_targets, resolve_source, no_delay
         asyncio.run(fn.run("src", "dst", report))
         assert (fn.progress.total, fn.progress.done) == (1, 1)  # 3 never tried after the limit
 
@@ -404,7 +408,7 @@ class TestMoreJobs:
             async def get_me(self):
                 raise RuntimeError("dead")
 
-        fn = ReportFunc(_storage(), types.SimpleNamespace(delay=[0]))
+        fn = ReportFunc(_storage(), types.SimpleNamespace(delay=[0], worker_gap=[0]))
         fn.progress = Progress()
         fn.progress.start(3)
 
@@ -459,7 +463,7 @@ class TestMoreJobs:
             async def __call__(self, request):
                 pass
 
-        fn = ReportUserFunc(_storage([_Rep("a"), _Rep("b")]), types.SimpleNamespace(delay=[0]))
+        fn = ReportUserFunc(_storage([_Rep("a"), _Rep("b")]), types.SimpleNamespace(delay=[0], worker_gap=[0]))
         fn.progress = Progress()
 
         async def report(text):
@@ -541,4 +545,4 @@ class TestRecentRate:
 
         p = Progress()
         p.set(1.0, 0, "Постов: 9")  # the scraper writing its files
-        assert "Завершение…" in p.render("Скрап")
+        assert "Завершение…" in p.render("Парсинг")

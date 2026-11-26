@@ -73,13 +73,13 @@ def test_an_account_on_its_country_s_proxy_stays_one_on_another_moves():
 
 
 def test_two_accounts_on_each_other_s_full_proxies_change_places():
-    accounts = {**{f"kz{i}": ("KZ", RU1) for i in range(3)}, **{f"ru{i}": ("RU", KZ1) for i in range(3)}}
+    accounts = {**{f"kz{i}": ("KZ", RU1) for i in range(5)}, **{f"ru{i}": ("RU", KZ1) for i in range(5)}}
     result = proxy_geo.plan(accounts, [RU1, KZ1], FOUND)
-    assert result["moves"] == {**{f"kz{i}": KZ1 for i in range(3)}, **{f"ru{i}": RU1 for i in range(3)}}
+    assert result["moves"] == {**{f"kz{i}": KZ1 for i in range(5)}, **{f"ru{i}": RU1 for i in range(5)}}
 
 
 def test_one_with_no_free_proxy_of_its_country_stays_and_is_told():
-    accounts = {**{f"ru{i}": ("RU", RU1) for i in range(3)}, "late": ("RU", US1), "ua": ("UA", KZ1)}
+    accounts = {**{f"ru{i}": ("RU", RU1) for i in range(5)}, "late": ("RU", US1), "ua": ("UA", KZ1)}
     result = proxy_geo.plan(accounts, [RU1, KZ1, US1], FOUND)
     assert result["moves"] == {} and result["unmatched"] == Counter({"RU": 1, "UA": 1})
 
@@ -191,12 +191,12 @@ def test_rebalance_moves_the_pool_s_accounts_but_the_restricted_on_theirs_and_te
     restricted_workers.save(["held"])
     text = asyncio.run(proxy_geo.rebalance(storage, lambda: {"busy"}))
     assert storage.moved == {"ru": ru}
-    assert text == ("🌍 Прокси по странам: пересажено аккаунтов — 1.\n"
-                    "⚠️ Нет свободного прокси своей страны: 🇺🇦 Украина — 1. Эти аккаунты остались без прокси своей "
-                    "страны — добавьте прокси этих стран: «🌐 Прокси».\n"
+    assert text == ("🌍 Прокси по странам: пересажено воркеров — 1.\n"
+                    "⚠️ На прокси другой страны: 🇺🇦 Украина — 1. Желательно, чтобы страны совпадали: добавьте прокси "
+                    "этих стран («🌐 Прокси») — бот пересадит сам.\n"
                     "⏳ Заняты сейчас: 1 — пересадятся в следующий раз.")
     assert asyncio.run(proxy_geo.rebalance(_Storage({"kz": ("77011234567", kz)}))) == \
-        "🌍 Страны аккаунтов и прокси совпадают."
+        "🌍 Страны воркеров и прокси совпадают."
 
 
 def test_rebalance_without_a_list_says_nothing_and_with_a_broken_one_says_so():
@@ -251,7 +251,7 @@ def test_a_login_s_summary_shows_the_proxy_it_is_on_after_the_rebalance(monkeypa
 
     async def rebalance_now(pool):
         storage.jsessions_paths["sessions/7.jsession"].account.proxy = final
-        return "🌍 Прокси по странам: пересажено аккаунтов — 1."
+        return "🌍 Прокси по странам: пересажено воркеров — 1."
 
     answers = []
     monkeypatch.setattr(login_router.sign_in, "already_known", lambda *args: False)
@@ -262,7 +262,7 @@ def test_a_login_s_summary_shows_the_proxy_it_is_on_after_the_rebalance(monkeypa
     state = State({"role": "worker", "project": 1})
     asyncio.run(login_router._finish(message, state, ns(storage=storage, count=lambda: 1), None, login_,
                                      ns(phone="79161234567")))
-    assert "🌐 Прокси: socks5://2.2.2.2:1080" in answers[-1] and "пересажено аккаунтов — 1" in answers[-1]
+    assert "🌐 Прокси: socks5://2.2.2.2:1080" in answers[-1] and "пересажено воркеров — 1" in answers[-1]
 
 
 def test_the_wait_for_the_countries_is_told_only_when_some_are_checked(monkeypatch):
@@ -296,10 +296,10 @@ def test_a_rebalance_tells_the_wait_for_the_countries_it_checks_first(monkeypatc
 
 
 def test_one_with_no_proxy_takes_no_place_one_finding_no_proxy_of_its_country_must_have_back():
-    """RU proxy P full of KZ numbers, no KZ proxy, a RU number with no proxy: P keeps its three."""
-    accounts = {"a1": ("RU", None), "k1": ("KZ", RU1), "k2": ("KZ", RU1), "k3": ("KZ", RU1)}
+    """RU proxy P full of KZ numbers, no KZ proxy, a RU number with no proxy: P keeps its five."""
+    accounts = {"a1": ("RU", None), **{f"k{i}": ("KZ", RU1) for i in range(1, 6)}}
     result = proxy_geo.plan(accounts, [RU1], FOUND)
-    assert result["moves"] == {} and result["unmatched"] == Counter({"KZ": 3, "RU": 1})
+    assert result["moves"] == {} and result["unmatched"] == Counter({"KZ": 5}) and result["unplaced"] == {"RU": 1}
 
 
 def test_a_restricted_one_still_on_a_pool_proxy_holds_its_place_and_stays(monkeypatch):
@@ -310,11 +310,11 @@ def test_a_restricted_one_still_on_a_pool_proxy_holds_its_place_and_stays(monkey
         return "RU"
 
     monkeypatch.setattr(proxy_geo, "lookup", lookup)
-    storage = _Storage({"a": ("79161234567", ru), "b": ("79161234568", ru), "held": ("77011234567", ru),
-                        "x": ("79161234569", None)})
+    storage = _Storage({"a": ("79161234567", ru), "b": ("79161234568", ru), "c": ("79161234570", ru),
+                        "d": ("79161234571", ru), "held": ("77011234567", ru), "x": ("79161234569", None)})
     restricted_workers.save(["held"])  # restricted, not moved onto its own proxies yet
     asyncio.run(proxy_geo.rebalance(storage))
-    assert storage.moved == {}  # P full with "held": x not put there as a fourth, "held" not moved by country
+    assert storage.moved == {}  # P full with "held": x not put there as a sixth, "held" not moved by country
 
 
 def test_proxies_differing_by_the_password_alone_are_two_countries(monkeypatch):
@@ -372,6 +372,16 @@ def test_the_table_is_downloaded_whole_however_it_comes_in(monkeypatch):
         asyncio.run(id_dates_update.fetch())
 
 
+def test_one_with_no_proxy_of_its_country_takes_another_s_and_is_told_then_moves_once_there_is_one():
+    """A proxy of another country rather than the server's IP; its own country's once one has a place."""
+    result = proxy_geo.plan({"a": ("RU", None), "b": (None, None)}, [KZ1], FOUND)
+    assert result["moves"] == {"a": KZ1, "b": KZ1} and result["unmatched"] == Counter({"RU": 1, None: 1})
+    assert "⚠️ На прокси другой страны: 🇷🇺 Россия — 1, ❔ — 1. Желательно, чтобы страны совпадали" in \
+        proxy_geo.report(result, 0)
+    result = proxy_geo.plan({"a": ("RU", KZ1), "b": (None, KZ1)}, [KZ1, RU1], FOUND)
+    assert result["moves"] == {"a": RU1} and result["unmatched"] == Counter()  # b: its country unknown, stays
+
+
 def test_a_list_replaced_while_the_countries_are_checked_is_the_one_used(monkeypatch):
     """No account goes onto a proxy of the list just dropped: the lists are read again after the wait."""
     _lists("socks5://1.1.1.1:1080\n")
@@ -383,5 +393,6 @@ def test_a_list_replaced_while_the_countries_are_checked_is_the_one_used(monkeyp
     monkeypatch.setattr(proxy_geo, "lookup", lookup)
     storage = _Storage({"x": ("79161234567", None)})
     text = asyncio.run(proxy_geo.rebalance(storage))
-    assert storage.moved == {}  # not onto 1.1.1.1 (gone), nor onto 2.2.2.2 (its country not known yet)
-    assert "Не удалось узнать страну прокси: 1" in text
+    # not onto 1.1.1.1 (gone); onto 2.2.2.2, its country not known yet: any proxy rather than the server's IP
+    assert storage.moved == {"x": Proxy("socks5", "2.2.2.2", 1080)}
+    assert "Не удалось узнать страну прокси: 1" in text and "На прокси другой страны: 🇷🇺 Россия — 1" in text

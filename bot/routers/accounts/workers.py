@@ -1,4 +1,4 @@
-"""📋 Список' 📡 Опросить: the project's workers, polled (their cards: 📋 Список' categories,
+"""📋 Все аккаунты' 📡 Опросить: the project's workers, polled (their cards: 📋 Все аккаунты' categories,
 accounts/base.py)."""
 import asyncio
 import html
@@ -21,7 +21,7 @@ def _worker_line(storage, client, me, index: int, busy: bool = False, mark: str 
     """One account's card for the list; falls back to stored data when get_me() failed
     or was not asked (busy: the scraper runs on it)."""
     if me is None:
-        status = "⏳ занят скрапом" if busy else "⚠️ не удалось опросить"
+        status = "⏳ занят парсингом" if busy else "⚠️ не удалось опросить"
         js = storage.jsessions_paths.get(storage.get_session_path(client))
         if js is not None:
             account = js.account.account
@@ -30,7 +30,7 @@ def _worker_line(storage, client, me, index: int, busy: bool = False, mark: str 
                     f"📱 <code>+{html.escape(str(account.phone_number))}</code> · "
                     f"🆔 <code>{account.user_id}</code>\n"
                     f"{status}{mark}")
-        return f"<b>{index}.</b> {status} (StringSession){mark}"
+        return f"<b>{index}.</b> {status} (файл .session без данных профиля){mark}"
 
     name = full_name(me.first_name, me.last_name) or "—"
     username = f"@{html.escape(me.username)}" if me.username else "—"  # plain: Telegram links it
@@ -52,7 +52,7 @@ def _countries(storage, workers, profiles) -> str:
 
 
 async def accounts(message: Message, pool: WorkerPool, manager: JobManager):
-    """Every worker asked for its profile, as new messages: the restricted last; ⬅️ to 📋 Список under them."""
+    """Every worker asked for its profile, as new messages: the restricted last; ⬅️ to 📋 Все аккаунты under them."""
     count = pool.count()
 
     if count == 0:

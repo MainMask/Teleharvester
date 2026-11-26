@@ -9,16 +9,19 @@ from types import SimpleNamespace as ns
 
 import pytest
 
-from bot.callbacks import AutopilotCB
+from bot.callbacks import AutopilotCB, NavCB
 from bot.routers import autopilot as screen
 from bot.routers import mailing
 from bot.services import autopilot_daily as daily
 from modules import autopilot, outreach, project_base, stop_list
+from modules.registry import MAILING
 
-from fakes import Callback, State, button_texts
+from fakes import Callback, State, button_texts, go
 
 NOON = datetime.datetime(2026, 11, 16, 12, 0)
 TODAY = NOON.date().isoformat()
+# no cap: a run may start until LAST_HOUR (daily.last_start)
+SETTINGS = ns(per_account_daily=[0], followup_per_account_daily=[0], pm_gap=[0])
 
 
 @pytest.fixture(autouse=True)
@@ -30,10 +33,11 @@ def _at_ten(monkeypatch):
 
 class _Bot:
     def __init__(self):
-        self.sent = []
+        self.sent, self.markups = [], []
 
     async def send_message(self, chat, text, **kwargs):
         self.sent.append((chat, text))
+        self.markups.append(kwargs.get("reply_markup"))
 
 
 def _workspace(tmp_path, active=False, workers=1):
@@ -53,9 +57,9 @@ def _followup(home):
     autopilot.mark_day(home, autopilot.FOLLOWUP, "2026-11-15")
 
 
-def _round(workspace, now=NOON, bot=None, admins=()):
+def _round(workspace, now=NOON, bot=None, admins=(), settings=SETTINGS):
     bot = bot or _Bot()
-    asyncio.run(daily.run_due(bot, ns(all=lambda: [workspace]), now, admins))
+    asyncio.run(daily.run_due(bot, ns(all=lambda: [workspace], settings=settings), now, admins))
     return bot
 
 
@@ -75,7 +79,7 @@ def mailing_run(monkeypatch):
         return ["msg"], _content()
 
     async def launch(bot, chat, pool, manager, instance, bot_function, data, recipients, content, content_b=None,
-                     source_b=None, started=None):
+                     source_b=None, started=None, admins=()):
         launched.append((chat, data, recipients, content_b))
         return True
 
@@ -98,7 +102,9 @@ def test_the_mailing_goes_on_once_a_day_at_its_time(tmp_path, mailing_run):
     (chat, data, recipients, content_b), = mailing_run
     # the base's next people (the mailed skipped), its daily number, under its hypothesis, in this project
     assert chat == 7 and recipients == ["@a", "@b"] and content_b is None
-    assert data == {"path": project_base.WHOLE, "project": "Green", "skip": True, "limit": 40, "hypothesis": 2}
+    # no run under it yet: its pilot (outreach.pilot), as a flow's first run
+    assert data == {"path": project_base.WHOLE, "project": "Green", "skip": True, "limit": 40, "hypothesis": 2,
+                    "pilot": True}
     assert autopilot.load(home)[autopilot.MAILING]["auto_day"] == TODAY
     assert "рассылка дня" in bot.sent[0][1]
 
@@ -113,6 +119,28 @@ def test_not_at_night_nor_while_the_slot_is_busy_or_with_no_worker(tmp_path, mai
     _round(_workspace(tmp_path, active=True))
     _round(_workspace(tmp_path, workers=0))
     assert mailing_run == [] and autopilot.load(home)[autopilot.MAILING]["auto_day"] != TODAY  # tried again later
+
+
+def test_the_last_start_leaves_a_run_s_pms_time_to_be_over_by_evening():
+    settings = ns(per_account_daily=[15], followup_per_account_daily=[5], pm_gap=[600, 1200])  # 15 min apart on average
+    assert daily.last_start(settings, autopilot.MAILING) == 17  # 15 PMs: 3.75 h
+    assert daily.last_start(settings, autopilot.FOLLOWUP) == 19  # 5: 1.25 h
+    settings.followup_per_account_daily = [0]  # the follow-up within the mailing's cap alone
+    assert daily.last_start(settings, autopilot.FOLLOWUP) == 17
+    settings.per_account_daily = [0]  # no cap: no telling how long
+    assert daily.last_start(settings, autopilot.MAILING) == daily.LAST_HOUR
+    settings.per_account_daily, settings.pm_gap = [100], [3600]
+    assert daily.last_start(settings, autopilot.MAILING) == daily.FIRST_HOUR + 1  # its first hour at least
+
+
+def test_a_run_past_its_last_start_waits_for_tomorrow(tmp_path, mailing_run):
+    home = str(tmp_path)
+    _mailing(home)
+    settings = ns(per_account_daily=[15], followup_per_account_daily=[5], pm_gap=[600, 1200])
+    _round(_workspace(tmp_path), NOON.replace(hour=17), settings=settings)  # its slot was busy till now
+    assert mailing_run == [] and autopilot.load(home)[autopilot.MAILING]["auto_day"] != TODAY
+    _round(_workspace(tmp_path), NOON.replace(hour=16, minute=59), settings=settings)
+    assert len(mailing_run) == 1
 
 
 def test_an_a_b_run_goes_on_with_both_its_texts(tmp_path, mailing_run):
@@ -209,13 +237,13 @@ def test_no_daily_number_and_no_worker_cap_is_never_the_whole_base_in_a_day(tmp_
     home = str(tmp_path)
     _mailing(home, per_day=None)
     workspace = _workspace(tmp_path)
-    workspace.functions["PmMailingFunc"] = lambda: ns(settings=ns(per_account_daily=0))
+    workspace.functions["PmMailingFunc"] = lambda: ns(settings=ns(per_account_daily=[0]))
     bot = _round(workspace)
     assert mailing_run == [] and daily.NO_CAP in bot.sent[-1][1]
     assert autopilot.load(home)[autopilot.MAILING]["auto_day"] == TODAY  # on still: tomorrow again
 
     _mailing(home, per_day=None)  # with a cap per worker: it runs
-    workspace.functions["PmMailingFunc"] = lambda: ns(settings=ns(per_account_daily=30))
+    workspace.functions["PmMailingFunc"] = lambda: ns(settings=ns(per_account_daily=[30]))
     _round(workspace)
     assert len(mailing_run) == 1
 
@@ -226,7 +254,7 @@ def test_the_follow_up_first_then_the_mailing_on_a_later_round(tmp_path, mailing
     _followup(home)
     followed = []
 
-    async def launch(bot, chat, pool, manager, functions, data, people, assigned, content, started=None):
+    async def launch(bot, chat, pool, manager, functions, data, people, assigned, content, started=None, admins=()):
         followed.append((data, people, assigned))
         return True
 
@@ -268,7 +296,7 @@ def test_the_mailing_s_every_day_keeps_its_base_number_message_and_hypothesis(tm
     home = str(tmp_path)
 
     class _Inst(mailing.PmMailingFunc):
-        settings = ns(cross_project_days=0)
+        settings = ns(cross_project_days=0, inactive_days=0)
 
         def __init__(self):
             pass
@@ -296,8 +324,9 @@ def test_the_mailing_s_every_day_keeps_its_base_number_message_and_hypothesis(tm
     monkeypatch.setattr(mailing, "build_content", content)
     state = State({"path": "bases/x.parquet", "skip": True, "limit": 25, "hypothesis": None,
                    "hypothesis_text": "Короче — лучше", "daily": True})
-    message = Message("Привет", chat_id=7)
+    message = Message("{Привет|Здравствуйте}", chat_id=7)
     asyncio.run(mailing.mail_run(message, state, None, ns(storage=ns(home=home)), {}, _Manager(), ns(delay=[0])))
+    go(7)  # ▶️ Запустить under its summary
     entry = autopilot.load(home)[autopilot.MAILING]
     assert (entry["chat"], entry["path"], entry["per_day"], entry["hypothesis"]) == (7, "bases/x.parquet", 25, 1)
     assert entry["sources"] == [{"chat": 7, "ids": [message.message_id]}] and entry["auto_day"] == \
@@ -312,11 +341,19 @@ def test_the_screen_shows_each_and_switches_it_off(tmp_path, monkeypatch):
     monkeypatch.setattr(screen.screens, "project_name", lambda project: "Green")
     pool = ns(storage=ns(home=home))
     text, markup = screen._view(pool, 3)
-    assert "📚 Вся база · в день: 40" in text and "🔁 Дожим</b> — ⭕ выключен" in text
-    assert button_texts(markup)[0] == "⏸ Выключить: 📨 Рассылка"
+    assert "📚 Вся база · в день: 40" in text and "🔁 Дожим</b> — автопилот ⭕ выключен" in text
+    assert button_texts(markup)[0] == "⏸ Выключить: 📨 Рассылка в ЛС"
+
+    ask = Callback()  # asked first: it is turned on again only by a whole run
+    asyncio.run(screen.autopilot_off(ask, AutopilotCB(project=3, kind=autopilot.MAILING), pool, ns(project_id=3)))
+    text, markup = ask.message.edits[-1]
+    assert text.startswith("<b>⏸ Выключить</b> автопилот «📨 Рассылка в ЛС»?")
+    assert autopilot.MAILING in autopilot.load(home)  # nothing off yet
+    assert button_texts(markup) == ["⏸ Да, выключить", "✖️ Отмена"]
 
     callback = Callback()
-    asyncio.run(screen.autopilot_off(callback, AutopilotCB(project=3, kind=autopilot.MAILING), pool, ns(project_id=3)))
+    asyncio.run(screen.autopilot_off(callback, AutopilotCB(project=3, kind=autopilot.MAILING, ok=True), pool,
+                                     ns(project_id=3)))
     assert autopilot.load(home) == {} and "⏹ Выключить" not in " ".join(button_texts(callback.message.shown[-1][1]))
 
 
@@ -338,7 +375,7 @@ def test_closing_a_hypothesis_switches_off_its_autopilot_and_says_so(tmp_path):
     message = Message("работает")
     asyncio.run(hypotheses.close_with_insight(message, state, pool, workspace))
     assert list(autopilot.load(home)) == [autopilot.FOLLOWUP]  # another hypothesis's goes on
-    assert "✈️ Автопилот выключен: 📨 Рассылка." in message.shown[0][0]
+    assert "✈️ Автопилот выключен: 📨 Рассылка в ЛС." in message.shown[0][0]
     assert autopilot.turn_off_hypothesis(home, 5) == []
 
 
@@ -403,6 +440,9 @@ def test_a_guard_s_reason_switches_the_autopilot_off_and_says_why(tmp_path, mail
     home = str(tmp_path)
     _mailing(home)
     _since(home)
+    pilot = range(1000, 1000 + outreach.PILOT_MIN)  # its pilot, passed before it was switched on: the guard's turn
+    _sends(home, pilot, at="2026-10-20 12:00:00")
+    _read_all(home, pilot)
     _sends(home, range(100))
     _read_all(home, range(100))
     for user in range(2):
@@ -414,9 +454,12 @@ def test_a_guard_s_reason_switches_the_autopilot_off_and_says_why(tmp_path, mail
         "попросили не писать 2.0%")  # for the evening's summary
     (chat, text), (other, told) = bot.sent
     # the project named in its chat too: one chat may run several
-    assert chat == 7 and text.startswith("🛑 <b>📁 Green</b>: автопилот «📨 Рассылка» выключен — "
+    assert chat == 7 and text.startswith("🛑 <b>📁 Green</b>: автопилот «📨 Рассылка в ЛС» выключен — "
                                          "попросили не писать 2.0%")
     assert other == 8 and told == text  # the other admin, once
+    for markup in bot.markups:  # both: where it is switched on again
+        [[button]] = markup.inline_keyboard
+        assert NavCB.unpack(button.callback_data) == NavCB(screen=MAILING, project=3, fresh=True)
 
 
 def test_an_a_b_run_with_a_winner_goes_on_with_it_alone(tmp_path, mailing_run, monkeypatch):
@@ -475,3 +518,167 @@ def test_the_hour_is_picked_by_the_answers_once_an_hour_has_enough_sends(tmp_pat
     time = asyncio.run(daily._plan(3, autopilot.MAILING, home, NOON))
     assert time.hour == 14 and picked == [weights]
     assert daily.planned(3, autopilot.MAILING, NOON) == time  # once a day
+
+    monkeypatch.setattr(daily.random, "choices", lambda population, weights: picked.append((population, weights))
+                        or [population[-1]])
+    time = asyncio.run(daily._plan(3, autopilot.FOLLOWUP, home, NOON, last=17))
+    assert time.hour == 16 and picked[-1] == (range(daily.FIRST_HOUR, 17), weights[:7])  # before its last start
+
+
+# --- a hypothesis's pilot (outreach.pilot) ---
+
+def _started(home, at: datetime.datetime):
+    """Every run's start moved to `at`."""
+    state = outreach.load(home)
+    for run in state["runs"]:
+        run["started"] = at.strftime(outreach.TIME_FORMAT)
+    with open(os.path.join(home, outreach.STATE_NAME), "w", encoding="utf-8") as fileobj:
+        json.dump(state, fileobj)
+
+
+def test_a_hypothesis_s_first_mailing_is_its_pilot_then_waits_then_is_judged(tmp_path):
+    home = str(tmp_path)
+    assert outreach.pilot(home, 2) == (True, None, None)
+    assert outreach.pilot(home, None) == (False, None, None)  # under none: no pilot
+    _sends(home, range(100), kind=outreach.FOLLOWUP)  # a follow-up is no mailing
+    assert outreach.pilot(home, 2) == (True, None, None)
+    _sends(home, range(100, 200))
+    _read_all(home, range(100, 200))
+    _started(home, NOON)
+    first, wait, why = outreach.pilot(home, 2, NOON + datetime.timedelta(hours=1))
+    assert not first and why is None and wait == datetime.timedelta(hours=23)
+    later = NOON + datetime.timedelta(hours=25)
+    assert outreach.pilot(home, 2, later) == (False, None, None)  # no one asked to stop
+    for user in (100, 101):
+        stop_list.add(user, None, stop_list.AUTO)
+    assert outreach.pilot(home, 2, later) == (
+        False, None, "пробная рассылка: попросили не писать 2.0% из 100 последних отправок (порог 2%)")
+    assert outreach.pilot(home, 1, later) == (True, None, None)  # another hypothesis's
+    _sends(home, [])  # its second run: past its pilot, the guard's turn
+    assert outreach.pilot(home, 2, later) == (False, None, None)
+
+
+def _started_each(home, *starts: datetime.datetime):
+    """The runs' starts, in their order."""
+    state = outreach.load(home)
+    for run, at in zip(state["runs"], starts):
+        run["started"] = at.strftime(outreach.TIME_FORMAT)
+    with open(os.path.join(home, outreach.STATE_NAME), "w", encoding="utf-8") as fileobj:
+        json.dump(state, fileobj)
+
+
+def test_a_pilot_too_small_to_judge_goes_on_in_the_next_run_and_is_judged_with_it(tmp_path):
+    """A day's run of few workers (15 a day each) sends fewer than PILOT_MIN: the next run is the pilot still."""
+    home = str(tmp_path)
+    _sends(home, range(45))
+    _read_all(home, range(45))
+    stop_list.add(0, None, stop_list.AUTO)
+    _started(home, NOON)
+    day = datetime.timedelta(hours=25)
+    first, wait, why = outreach.pilot(home, 2, NOON + datetime.timedelta(hours=1))
+    assert not first and why is None and wait == datetime.timedelta(hours=23)  # it waits all the same
+    assert outreach.pilot(home, 2, NOON + day) == (True, None, None)  # too few to judge: the next is the pilot
+    _sends(home, range(45, 90))
+    _read_all(home, range(45, 90))
+    _started_each(home, NOON, NOON + day)
+    first, wait, why = outreach.pilot(home, 2, NOON + day + datetime.timedelta(hours=1))
+    assert not first and why is None and wait == datetime.timedelta(hours=23)  # from the last run's start
+    later = NOON + day * 2
+    assert outreach.pilot(home, 2, later) == (False, None, None)  # 1 of 90 asked to stop: under the 2% bar
+    stop_list.add(1, None, stop_list.AUTO)
+    assert outreach.pilot(home, 2, later) == (
+        False, None, "пробная рассылка: попросили не писать 2.2% из 90 последних отправок (порог 2%)")
+    _sends(home, [])  # a run past its pilot: the guard's
+    assert outreach.pilot(home, 2, later) == (False, None, None)
+
+
+def test_a_small_pilot_stopped_by_restrictions_fails_and_a_run_after_it_is_past_it(tmp_path):
+    home = str(tmp_path)
+    _sends(home, range(10))
+    _started(home, NOON)
+    later = NOON + datetime.timedelta(hours=25)
+    outreach.mark_stopped(home, 1, "2 воркеров получили ограничение Telegram")
+    assert outreach.pilot(home, 2, later) == (False, None, "пробная рассылка: 2 воркеров получили ограничение Telegram")
+    _sends(home, range(10, 20))  # a mailing under it all the same (🧪, warned)
+    assert outreach.pilot(home, 2, later) == (False, None, None)
+
+
+def test_workers_restricted_over_the_runs_of_a_small_pilot_fail_it(tmp_path):
+    home = str(tmp_path)
+    _sends(home, range(20))
+    _sends(home, range(20, 40))
+    _started(home, NOON)
+    later = NOON + datetime.timedelta(hours=25)
+    outreach.log_block(home, 1, "w")
+    assert outreach.pilot(home, 2, later) == (True, None, None)
+    outreach.log_block(home, 2, "w2")
+    assert outreach.pilot(home, 2, later) == (False, None, "пробная рассылка: 2 воркеров получили ограничение Telegram")
+
+
+def test_a_pilot_stopped_by_hand_before_it_could_be_judged_leaves_the_next_one_the_pilot(tmp_path):
+    home = str(tmp_path)
+    _sends(home, range(10))
+    outreach.mark_cancelled(home, 1)
+    _started(home, NOON)
+    later = NOON + datetime.timedelta(hours=25)
+    assert outreach.pilot(home, 2, later) == (True, None, None)
+    _sends(home, range(10, 10 + outreach.PILOT_MIN))  # the pilot again, ⏹ only after PILOT_MIN: judged
+    outreach.mark_cancelled(home, 2)
+    _read_all(home, range(10, 10 + outreach.PILOT_MIN))
+    _started(home, NOON)
+    assert outreach.pilot(home, 2, later) == (False, None, None)
+
+def test_restrictions_scattered_over_runs_brake_the_guard_though_none_stopped(tmp_path):
+    """outreach.guard: BLOCKS_MAX of the workers' restrictions per send in its window — a worker a run, none of the
+    runs stopped — and the hypothesis's text or base burns accounts all the same."""
+    home = str(tmp_path)
+    _sends(home, range(99))
+    _read_all(home, range(99))
+    outreach.log_block(home, 1, "w")
+    assert outreach.guard(home, False, 2, "2026-11-01", NOON) is None  # 99 sends: too few to tell
+    _sends(home, range(99, 150))
+    _read_all(home, range(99, 150))
+    assert outreach.guard(home, False, 2, "2026-11-01", NOON) is None  # 1 of 150: under the bar
+    outreach.log_block(home, 2, "w")
+    assert outreach.guard(home, False, 2, "2026-11-01", NOON) == (
+        "ограничений Telegram 13.3 на 1000 из 150 последних отправок (порог 10)")
+    assert outreach.guard(home, False, 1, "2026-11-01", NOON) is None  # another hypothesis
+    assert outreach.guard(home, True, 2, "2026-11-01", NOON) is None  # its follow-up
+
+
+def test_a_pilot_fails_with_two_workers_restricted_not_one(tmp_path):
+    """One restricted may be its account's own fault (a weak one bought); two say the text or the base — the run not
+    stopped either way."""
+    home = str(tmp_path)
+    _sends(home, range(outreach.PILOT_MIN))
+    _read_all(home, range(outreach.PILOT_MIN))
+    _started(home, NOON)
+    later = NOON + datetime.timedelta(hours=25)
+    outreach.log_block(home, 1, "w")
+    outreach.log_block(home, 1, "w")  # the same worker again: still one
+    assert outreach.pilot(home, 2, later) == (False, None, None)
+    outreach.log_block(home, 1, "w2")
+    assert outreach.pilot(home, 2, later) == (False, None, "пробная рассылка: 2 воркеров получили ограничение Telegram")
+    _sends(home, [])  # a mailing under it all the same (🧪, warned): past its pilot, the guard's turn
+    assert outreach.pilot(home, 2, later) == (False, None, None)
+
+
+def test_the_mailing_waits_for_its_pilot_then_is_switched_off_if_it_failed(tmp_path, mailing_run, monkeypatch):
+    home = str(tmp_path)
+    _mailing(home)
+    _since(home)
+    _sends(home, range(100))
+    _read_all(home, range(100))
+    _started(home, NOON - datetime.timedelta(hours=1))
+    _round(_workspace(tmp_path))
+    # waiting: no run, not marked done today — a later round tries again
+    assert mailing_run == [] and autopilot.load(home)[autopilot.MAILING]["auto_day"] == "2026-11-15"
+
+    _started(home, NOON - datetime.timedelta(hours=25))
+    for user in range(2):
+        stop_list.add(user, None, stop_list.MANUAL)
+    monkeypatch.setattr(daily.screens, "project_label", lambda project: "📁 Green")
+    bot = _round(_workspace(tmp_path))
+    assert mailing_run == [] and autopilot.MAILING not in autopilot.load(home)
+    (chat, text), = bot.sent
+    assert chat == 7 and "выключен — пробная рассылка: попросили не писать 2.0%" in text

@@ -3,7 +3,7 @@ from aiogram.types import CallbackQuery
 
 from bot.callbacks import ChoiceCB, FunctionCB
 from bot.keyboards.common import choice_kb
-from bot.routers._common import busy_tap, confirm_expired, ensure_workers, resolve, stale_tap
+from bot.routers._common import busy_tap, confirm_late, ensure_workers, resolve, stale_tap
 from bot.services import screens
 from bot.services.screens import head
 from bot.services.delegation import WorkerPool
@@ -23,7 +23,7 @@ async def clear_start(callback: CallbackQuery, pool: WorkerPool, workspace: Work
     await callback.message.edit_text(  # in 🔐's place: ✖️ brings it back
         f"{head(title('clear'))} — ⚠️ очистить ВСЕ диалоги на воркерах (и выйти из каналов)? Это необратимо.",
         parse_mode="HTML",
-        reply_markup=choice_kb("clear_confirm", [("🧹 Да, очистить", f"yes.{project}"),
+        reply_markup=choice_kb("clear_confirm", [("🧨 Да, стереть", f"yes.{project}"),
                                                  ("✖️ Отмена", f"no.{project}")], widths=(2,)),
     )
 
@@ -36,8 +36,7 @@ async def clear_run(callback: CallbackQuery, callback_data: ChoiceCB, pool: Work
     if project != str(workspace.project_id):
         await stale_tap(callback)
         return
-    if answer == "yes" and confirm_expired(callback.message):
-        await callback.answer(f"Подтверждение устарело — запустите «{title('clear')}» заново.", show_alert=True)
+    if answer == "yes" and await confirm_late(callback, title('clear')):
         return
     if answer == "yes" and await busy_tap(callback, manager):
         return
@@ -52,5 +51,5 @@ async def clear_run(callback: CallbackQuery, callback_data: ChoiceCB, pool: Work
     await manager.run(
         callback.bot, callback.message.chat.id, pool, instance, bot_function,
         lambda f, r: f.run(r),
-        "Очистка диалогов…",
+        "Стирание диалогов…",
     )

@@ -21,7 +21,7 @@ import math
 import os
 import re
 import statistics
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 
 from modules import costs, json_file, stop_list
@@ -39,13 +39,19 @@ STAGES_NAME = "outreach_stages.jsonl"
 _REFUSES = re.compile(r"(?<!\w)(?:не\s*интерес|неинтерес|нет[,.!\s]*спасибо|не\s*надо|не\s*нужно|не\s*актуальн|"
                       r"не\s*подходит|no,?\s*thanks|not\s+interested)", re.IGNORECASE)
 TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
-# a lead's way after its answer, marked by an admin on its card (🔖, bot/routers/leads.py): each a step further; LOST
-# apart, with its reason; the payment (💰) is the payments' (_paid), never marked here
-INTEREST, QUALIFIED, INVOICE, LOST = "interest", "qualified", "invoice", "lost"
-STAGES = {INTEREST: "💡 Интерес", QUALIFIED: "🏅 Квалифицирован", INVOICE: "🧾 Ссылка/счёт", LOST: "❌ Потерян"}
+# a lead's way after its answer, as outreach CRMs name it: a refusal is NOT_INTERESTED, any other answer is NEW by
+# itself; then marked by an admin on its card (🔖, bot/routers/leads.py), each a step further; LOST apart, with its
+# reason; NEW marked takes a mistaken mark back; WON (PAID_STAGE) is the payments' (_paid), never marked here. The keys
+# are the log's: kept as they were
+NEW, INTEREST, QUALIFIED, INVOICE, LOST = "new", "interest", "qualified", "invoice", "lost"
+STAGES = {NEW: "🆕 New", INTEREST: "💡 Interested", QUALIFIED: "🏅 Qualified", INVOICE: "🧾 Offer sent",
+          LOST: "❌ Lost"}
 STEPS = (INTEREST, QUALIFIED, INVOICE)  # in order: one marked further has passed the ones before
-PAID_STAGE = "💰 Оплатил"
-LOST_REASONS = ("💸 дорого", "⏳ не сейчас", "👻 пропал")  # or one typed
+PAID_STAGE = "💰 Won"
+NOT_INTERESTED = "🙅 Not interested"
+LOST_REASONS = ("💸 Price", "⏳ Timing", "👻 Ghosted", "🧩 Not a fit")  # or one typed
+_OLD_REASONS = {"💸 дорого": "💸 Price", "⏳ не сейчас": "⏳ Timing", "👻 пропал": "👻 Ghosted"}  # marked before
+FIRST_HOUR, LAST_HOUR = 10, 21  # people are written to only between these hours, Moscow time (modules/moscow_time.py)
 REPLY_HOURS = 72  # an answer counts within this after the send: hypotheses compare alike
 REPLY_WINDOW = timedelta(hours=REPLY_HOURS)
 UNSEEN_DAYS = 7  # a send not seen read in this long: the person blocked the worker or archived the chat, likely
@@ -66,7 +72,16 @@ SHOWN_VARIANT = 30  # of a variant's text, in a test's title
 MAX_REPLY_TEXT = 1000  # of a reply's text, kept
 MAX_REPORT_REPLIES = 50  # dialogs per hypothesis, in the report
 MAX_DIALOG_MESSAGES = 20  # per dialog, in the report
-VERDICTS = {"yes": "✅ подтвердилась", "no": "❌ не подтвердилась", "unclear": "🤷 мало данных / неясно"}
+# a hypothesis's HADI cycle, each letter a stage (stage): H — worded, with its target, no mailing under it yet; A — its
+# mailings go; D — their data are enough to judge it (its metric's CI wholly above or below the target: suggested);
+# I — concluded: its result (VERDICTS: the keys kept from before) and insight, the next hypothesis ↳ from it
+HADI = {"H": "H · Hypothesis", "A": "A · Action", "D": "D · Data", "I": "I · Insights"}
+VERDICTS = {"yes": "✅ Confirmed", "no": "❌ Rejected", "unclear": "🤷 Inconclusive"}
+# a hypothesis's primary metric — the one its target is set on, before it runs —: (hits, out of) in _numbers, of the
+# sends whose result is final (measure): RR, OR — past REPLY_WINDOW; CR — past ATTRIBUTION
+METRICS = {"RR": ("replied", "counted"), "OR": ("read", "readable"), "CR": ("settled_paid", "settled")}
+FORMULA = "«Если <что меняем>, то <метрика> дойдёт до <цели>, потому что <почему>»"  # how a hypothesis is worded
+EXAMPLE = "«Если начать с вопроса о канале, RR вырастет с 3% до 5%, потому что это не похоже на спам»"
 NO_HYPOTHESIS = "Без гипотезы"
 FOLLOWUP = "followup"  # a follow-up's run (add_run's kind)
 FOLLOW_READ, FOLLOW_UNREAD, FOLLOW_ALL = "read", "unread", "all"  # whom a follow-up takes (pick)
@@ -75,6 +90,60 @@ GUARD_WINDOW, GUARD_MIN = 300, 100
 STOP_MAX = 0.02  # of people who asked not to be written to
 NEGATIVE_MAX = 0.05  # of refusals and those
 UNSEEN_MAX = 0.5  # of sends never read in UNSEEN_DAYS, among those that old
+# a source's workers' restrictions per send, their part (_blocks): its people go last (source_verdicts)
+BLOCKS_MAX = 0.01
+# a worker is paused sooner by its own sends (worker_verdicts): this many of its last WORKER_WINDOW people asked to
+# stop — GUARD_MIN would take it a week and more at a daily cap, and Telegram restricts it sooner
+WORKER_WINDOW, WORKER_STOPS = 30, 2
+# a hypothesis's first mailings are its pilot (pilot) until PILOT_MIN sends, to judge by: this many people at most a
+# run, then PILOT_WAIT before the next one, which goes on only if the pilot's sends are within guard's bars
+PILOT_SIZE, PILOT_MIN = 100, 50
+PILOT_BLOCKS = 2  # its workers restricted by Telegram: the pilot failed (one may be a weak account's own fault)
+PILOT_HOURS = 24
+PILOT_WAIT = timedelta(hours=PILOT_HOURS)
+# the metrics as every screen and the report name them: (abbreviation, what it is, how it is counted)
+GLOSSARY = (
+    ("Sent", "отправлено", "сообщения рассылки, дошедшие до Telegram"),
+    ("OR", "Open Rate, прочтения", f"прочитали за {REPLY_HOURS} ч / отправки, чьё прочтение видно"),
+    ("RR", "Reply Rate, ответы-лиды", f"лиды за {REPLY_HOURS} ч / отправки старше {REPLY_HOURS} ч"),
+    ("RTR", "Reply-to-Read (как CTOR в email)", "лиды / прочитавшие: сила тела и призыва, без превью; "
+            "показывается, когда видны прочтения без ответа (последние 100 чатов воркера), иначе был бы 100%"),
+    ("JR", "Join Rate, вступления", "вступили по ссылке t.me/+… / получили её"),
+    ("Not interested", "отказы", "ответы-отказы («не интересно», «не пишите») / отправки"),
+    (f"Unread {UNSEEN_DAYS}d", "не прочитали", f"не прочитано за {UNSEEN_DAYS} дн.: блок воркера или архив"),
+    ("Leads", "лиды", "ответы за всё время, кроме отказов"),
+    ("Customers", "клиенты", "оплатившие (Toolsy или отметка)"),
+    ("Funnel", "путь лида",
+     f"ответ-отказ — {NOT_INTERESTED}, любой другой — сам {STAGES[NEW]} → {STAGES[INTEREST]} → "
+     f"{STAGES[QUALIFIED]} → {STAGES[INVOICE]} (отмечает админ в карточке 🔖; {STAGES[NEW]} там — отмена ошибочной "
+     f"отметки) → {PAID_STAGE} (по оплатам); {STAGES[LOST]} — с причиной; в строке воронки от Leads, каждый шаг — "
+     f"доля от предыдущего"),
+    ("CR", "Conversion Rate, сквозная", "клиенты / отправки (в email CR считают от кликов — у нас это L2C)"),
+    ("L2C", "Lead-to-Customer", "оплатившие лиды / лиды"),
+    ("LTV", "Lifetime Value, выручка с клиента", "Revenue / клиенты — все оплаты клиента на сегодня, продления тоже"),
+    ("RPS", "Revenue per Send", "Revenue / отправки — главная итоговая метрика"),
+    ("RPL", "Revenue per Lead (как EPC в email)",
+     "Revenue / лиды: сколько приносит лид; CPL ниже RPL — лиды окупаются"),
+    ("Spend", "расходы", "внесено в «💸 Расходы»"),
+    ("Revenue", "выручка", "сумма оплат"),
+    ("Profit", "прибыль", "Revenue − Spend"),
+    ("ROI", "Return on Investment", "(Revenue − Spend) / Spend"),
+    ("CPM", "цена 1000 отправок", "Spend / отправки × 1000"),
+    ("CPL", "Cost per Lead", "Spend / лиды"),
+    ("CAC", "Customer Acquisition Cost", "Spend / клиенты; окупается, пока CAC < LTV"),
+    ("Payback", "окупаемость", "в минусе: сколько ещё отправок без новых расходов вернут Spend — −Profit / RPS"),
+    ("CI", "95% доверительный интервал", "по Уилсону: где почти наверняка истинная доля"),
+    ("TTR", "Time to Reply", "медиана времени от отправки до ответа"),
+    ("Uplift", "прирост B к A", "(B − A) / A; 🏆 — по RR, строка CR показывает, в ту ли сторону идут деньги"),
+    ("p", "p-value", "вероятность получить такую разницу случайно; < 0.05 — значимо"),
+)
+
+
+def legend(text: str) -> str:
+    """«RR — Reply Rate, ответы-лиды · …»: the GLOSSARY's names of the abbreviations `text` shows (each as a word of
+    its own: OR is not ROI's), for the line under the numbers; "" if it shows none."""
+    return " · ".join(f"{abbr} — {name}" for abbr, name, _ in GLOSSARY
+                      if re.search(rf"(?<![\w-]){re.escape(abbr)}(?![\w-])", text))
 
 
 def _now() -> str:
@@ -97,15 +166,41 @@ def _save(home: str, state: dict):
     json_file.save(os.path.join(home, STATE_NAME), state)
 
 
-def add_hypothesis(home: str, text: str) -> int:
+def add_hypothesis(home: str, text: str, target: dict | None = None, parent: int | None = None) -> int:
     """Its number: never one given before, a deleted one's neither — an older card's button, a mailing step or a
-    report naming #N means that one hypothesis."""
+    report naming #N means that one hypothesis. `target`: {"metric": METRICS' key, "value": the % it is to reach,
+    "baseline": the project's then (baseline)}; `parent`: the hypothesis it iterates on."""
     state = load(home)
     number = max([state.get("last_hypothesis", 0), *(h["id"] for h in state["hypotheses"])]) + 1
     state["last_hypothesis"] = number
-    state["hypotheses"].append({"id": number, "text": text, "created": _now()})
+    hypothesis = {"id": number, "text": text, "created": _now()}
+    if target:
+        hypothesis["target"] = target
+    if parent is not None:
+        hypothesis["parent"] = parent
+    state["hypotheses"].append(hypothesis)
     _save(home, state)
     return number
+
+
+def baseline(home: str, metric: str) -> float | None:
+    """A metric (METRICS) of the project now, in %, over every send: what a hypothesis's target is set against; None
+    with none to count."""
+    measured = measure(project_numbers(home), metric)
+    return round(measured[0], 1) if measured else None
+
+
+def set_target(home: str, number: int, target: dict) -> bool:
+    """Its target anew — while it has none (one made before targets, or with ⏭ Без цели: a first one may come after
+    its runs) or no mailing ran under it: one changed after the data is seen is fitted to them; False if not set (no
+    such open hypothesis, or it has a target and ran)."""
+    state = load(home)
+    found = _find(state, number)
+    if found is None or found.get("closed") or (found.get("target") and has_runs(home, number)):
+        return False
+    found["target"] = target
+    _save(home, state)
+    return True
 
 
 def open_hypotheses(home: str) -> list[dict]:
@@ -121,10 +216,11 @@ def find_hypothesis(home: str, number: int) -> dict | None:
 
 
 def edit_hypothesis(home: str, number: int, text: str) -> bool:
-    """Its text anew (a typo, a sharper wording); False if there is no such hypothesis."""
+    """Its text anew (a typo, a sharper wording) — only while no mailing ran under it: its numbers are of the text it
+    had; False if not changed (no such hypothesis, or it ran)."""
     state = load(home)
     found = _find(state, number)
-    if found is None:
+    if found is None or has_runs(home, number):
         return False
     found["text"] = text
     _save(home, state)
@@ -149,7 +245,7 @@ def delete_hypothesis(home: str, number: int) -> bool:
 
 
 def close_hypothesis(home: str, number: int, verdict: str, insight: str = "") -> bool:
-    """Its verdict (VERDICTS) and the insight drawn; False if there is no such open hypothesis."""
+    """Concluded (I): its result (VERDICTS) and the insight drawn; False if there is no such open hypothesis."""
     state = load(home)
     found = _find(state, number)
     if found is None or found.get("closed"):
@@ -186,6 +282,42 @@ def add_run(home: str, hypothesis: int | None, segment: str, text: str, media: i
     return number
 
 
+def _mark_run(home: str, run: int, mark):
+    state = load(home)
+    if (entry := next((r for r in state["runs"] if r["id"] == run), None)) is not None:
+        mark(entry)
+        _save(home, state)
+
+
+def log_block(home: str, run: int, worker: str):
+    """A worker of the run out by Telegram's restriction for spam (functions/pmmailing.py): run["blocked"]."""
+    _mark_run(home, run, lambda entry: entry.setdefault("blocked", []).append(worker))
+
+
+def mark_stopped(home: str, run: int, why: str):
+    """The run stopped as too many of its workers were restricted: run["stopped"] (guard brakes ✈️ Автопилот)."""
+    _mark_run(home, run, lambda entry: entry.update(stopped=why))
+
+
+def mark_cancelled(home: str, run: int):
+    """The run stopped by ⏹: run["cancelled"] — the report says so; no guard nor pilot takes it for a bad sign."""
+    _mark_run(home, run, lambda entry: entry.update(cancelled=True))
+
+
+def blocked_line(runs: list[dict], sent: int = 0) -> str | None:
+    """The runs' Telegram restrictions in a line (📈 Итоги, a hypothesis's card and report), per 1000 of their `sent`
+    sends too — comparable between hypotheses and over time —; None if there were none. Not by an A/B test's variant:
+    each worker sends both."""
+    blocked = [run for run in runs if run.get("blocked")]
+    if not blocked:
+        return None
+    count = sum(len(run["blocked"]) for run in blocked)
+    stopped = sum(1 for run in runs if run.get("stopped"))
+    return (f"🚫 Ограничений Telegram у воркеров: {count} "
+            f"(в запусках: {len(blocked)}" + (f", остановлено: {stopped}" if stopped else "") + ")"
+            + (f" — {count * 1000 / sent:.1f} на 1000 отправок" if sent else ""))
+
+
 def run_hypothesis(home: str, run: int) -> int | None:
     """The hypothesis the run went under (a new one typed in its flow: made when it started)."""
     return next((r.get("hypothesis") for r in load(home)["runs"] if r["id"] == run), None)
@@ -207,10 +339,11 @@ def dialogs(home: str) -> list[dict]:
 
 
 def log_send(home: str, run: int, worker: str, user: int, username: str | None, variant: str | None = None,
-             msg: int | None = None, source: str | None = None):
+             msg: int | None = None, source: str | None = None, premium: bool | None = None):
     """`worker`: its session file's name; `variant`: an A/B run's (VARIANTS); `msg`: the sent message's id, for its
     read (log_read); `source`: the channel or group the person was found in (the base's Group), for the report's
-    sources."""
+    sources; `premium`: whether the person has Telegram Premium (the base's Premium; None: not known), for the
+    report's Premium against the rest."""
     entry = {"run": run, "worker": worker, "user": user, "username": username, "at": _now()}
     if variant:
         entry["variant"] = variant
@@ -218,6 +351,8 @@ def log_send(home: str, run: int, worker: str, user: int, username: str | None, 
         entry["msg"] = msg
     if source:
         entry["source"] = source
+    if premium is not None:
+        entry["premium"] = premium
     json_file.append_line(os.path.join(home, SENDS_NAME), entry)
 
 
@@ -264,13 +399,16 @@ def find_mailed(home: str, who: str) -> tuple[str, int] | None:
 
 
 def log_payment(home: str, worker: str, user: int, amount: float | None, at: datetime | None = None,
-                toolsy: bool = False):
+                toolsy: bool = False, currency: str = ""):
     """The person paid (`amount`, None: not given); the last mark stands — 0 takes it off. `at`: when (else now);
-    `toolsy`: synced from Toolsy (sync_payments), which outranks an admin's mark (_paid)."""
+    `toolsy`: synced from Toolsy (sync_payments), which outranks an admin's mark (_paid); `currency`: Toolsy's code
+    of it («RUB», «RUB/USD» for a person's payments in both)."""
     entry = {"worker": worker, "user": user, "amount": amount,
              "at": at.astimezone().strftime(TIME_FORMAT) if at else _now()}
     if toolsy:
         entry["toolsy"] = True
+    if currency:
+        entry["currency"] = currency
     json_file.append_line(os.path.join(home, PAYMENTS_NAME), entry)
 
 
@@ -283,30 +421,32 @@ def synced_payment(home: str, user: int) -> float | None:
 
 
 def _attributed(home: str, payments: list[dict]) -> tuple[dict, dict]:
-    """({person: [their sends, in order]}, {person: (their sum, first payment, the send it goes to)}): the last send
-    to them before their first payment if it came within ATTRIBUTION of it (paid before any send: a customer
-    already, not the mailing's)."""
-    by_user = {}  # person -> [sum, first payment]
+    """({person: [their sends, in order]}, {person: (their sum, first payment, the send it goes to, its currency)}):
+    the last send to them before their first payment if it came within ATTRIBUTION of it (paid before any send: a
+    customer already, not the mailing's); the currency: their payments' codes, «RUB/USD» if several."""
+    by_user = {}  # person -> [sum, first payment, currencies]
     for payment in payments:
-        total = by_user.setdefault(payment["user"], [0.0, payment["at"]])
+        total = by_user.setdefault(payment["user"], [0.0, payment["at"], set()])
         total[0] += payment["amount"]
         total[1] = min(total[1], payment["at"])
+        if payment.get("currency"):
+            total[2].add(payment["currency"])
     sends = defaultdict(list)
     for send in sorted(json_file.load_lines(os.path.join(home, SENDS_NAME)), key=lambda s: s["at"]):
         sends[send["user"]].append(send)
     found = {}
-    for user, (total, first) in by_user.items():
+    for user, (total, first, codes) in by_user.items():
         when = first.astimezone().strftime(TIME_FORMAT)  # local, as the sends' times
         before = [send for send in sends[user] if send["at"] <= when]
         if before and _time(when) - _time(before[-1]["at"]) <= ATTRIBUTION:
-            found[user] = (round(total, 2), first, before[-1])
+            found[user] = (round(total, 2), first, before[-1], "/".join(sorted(codes)))
     return sends, found
 
 
 def claims(home: str, payments: list[dict]) -> dict[int, str]:
     """{person: when the send their payments would go to went}: where two projects claim one, the later send's takes
     them (bot/services/toolsy_sync.py)."""
-    return {user: send["at"] for user, (_, _, send) in _attributed(home, payments)[1].items()}
+    return {user: send["at"] for user, (_, _, send, _) in _attributed(home, payments)[1].items()}
 
 
 def sync_payments(home: str, payments: list[dict]) -> tuple[int, list[dict]]:
@@ -316,7 +456,7 @@ def sync_payments(home: str, payments: list[dict]) -> tuple[int, list[dict]]:
     "amount", "was": the sum before, "hypothesis", "variant": its send's}); Unreadable for STATE_NAME edited badly."""
     runs = {run["id"]: run for run in load(home)["runs"]}
     sends, found = _attributed(home, payments)
-    wanted = {(send["worker"], user): (total, first, send) for user, (total, first, send) in found.items()}
+    wanted = {(send["worker"], user): (total, first, send, code) for user, (total, first, send, code) in found.items()}
     synced = {(m["worker"], m["user"]): m for m in json_file.load_lines(os.path.join(home, PAYMENTS_NAME))
               if m.get("toolsy")}  # in the file's order: the last one
 
@@ -326,11 +466,14 @@ def sync_payments(home: str, payments: list[dict]) -> tuple[int, list[dict]]:
                 "hypothesis": runs.get(send.get("run"), {}).get("hypothesis"), "variant": send.get("variant")}
 
     changes = []
-    for (worker, user), (total, first, send) in wanted.items():
-        was = synced[(worker, user)]["amount"] if (worker, user) in synced else 0
+    for (worker, user), (total, first, send, code) in wanted.items():
+        mark = synced.get((worker, user), {})
+        was = mark.get("amount", 0)
         if was != total:
-            log_payment(home, worker, user, total, first, toolsy=True)
+            log_payment(home, worker, user, total, first, toolsy=True, currency=code)
             changes.append(change(user, send, total, was))
+        elif code and mark.get("currency") != code:  # a mark made before its currency was kept: no news to tell
+            log_payment(home, worker, user, total, first, toolsy=True, currency=code)
     for (worker, user), mark in synced.items():
         if mark["amount"] and (worker, user) not in wanted:
             log_payment(home, worker, user, 0, toolsy=True)
@@ -349,16 +492,24 @@ def log_refusal(home: str, worker: str, user: int, on: bool = True):
     json_file.append_line(os.path.join(home, REFUSALS_NAME), {"worker": worker, "user": user, "at": _now(), "on": on})
 
 
-def refused_pairs(home: str) -> set[tuple[str, int]]:
-    """(worker, person) whose last refusal mark is on."""
+def refusals(home: str) -> dict[tuple[str, int], str]:
+    """{(worker, person): when} of those whose last refusal mark is on."""
     last = {}
     for mark in json_file.load_lines(os.path.join(home, REFUSALS_NAME)):
-        last[(mark["worker"], mark["user"])] = mark.get("on", True)
-    return {pair for pair, on in last.items() if on}
+        last[(mark["worker"], mark["user"])] = mark
+    return {pair: mark["at"] for pair, mark in last.items() if mark.get("on", True)}
+
+
+def refused_pairs(home: str) -> set[tuple[str, int]]:
+    """(worker, person) whose last refusal mark is on."""
+    return set(refusals(home))
 
 
 def log_stage(home: str, worker: str, user: int, stage: str, reason: str | None = None):
-    """The lead (the person's answer to the worker) marked at `stage` (STAGES; LOST with its `reason`)."""
+    """The lead (the person's answer to the worker) marked at `stage` (STAGES; LOST with its `reason`). A stage on the
+    way (STEPS) takes a refusal mark off, as ↩️ Не отказ does: the person is a lead after all."""
+    if stage in STEPS and (worker, user) in refused_pairs(home):
+        log_refusal(home, worker, user, on=False)
     entry = {"worker": worker, "user": user, "stage": stage, "at": _now()}
     if reason:
         entry["reason"] = reason
@@ -367,13 +518,14 @@ def log_stage(home: str, worker: str, user: int, stage: str, reason: str | None 
 
 def lead_stages(home: str) -> dict[tuple[str, int], dict]:
     """{(worker, person): {"stage": the last marked, "at": when, "reason": LOST's, "reached": how many of STEPS they
-    got through at most}}."""
+    got through at most — since the last NEW, which takes a mistaken mark back}}."""
     found = {}
     for mark in json_file.load_lines(os.path.join(home, STAGES_NAME)):
         pair = (mark["worker"], mark["user"])
         step = STEPS.index(mark["stage"]) + 1 if mark["stage"] in STEPS else 0
-        found[pair] = {"stage": mark["stage"], "at": mark["at"], "reason": mark.get("reason"),
-                       "reached": max(step, found.get(pair, {}).get("reached", 0))}
+        reason = mark.get("reason")
+        found[pair] = {"stage": mark["stage"], "at": mark["at"], "reason": _OLD_REASONS.get(reason, reason),
+                       "reached": 0 if mark["stage"] == NEW else max(step, found.get(pair, {}).get("reached", 0))}
     return found
 
 
@@ -400,46 +552,156 @@ def log_message(home: str, worker: str, user: int, text: str, out: bool = False,
 def guard(home: str, followup: bool, hypothesis: int | None, since: str, now: datetime | None = None) -> str | None:
     """Why ✈️ Автопилот's mailing (`followup`: its follow-up) should stop, by its last GUARD_WINDOW sends under
     `hypothesis` from `since` on: too many of the people asked to stop (STOP_MAX), refused or asked to stop
-    (NEGATIVE_MAX), or never read it in UNSEEN_DAYS — blocked or archived (UNSEEN_MAX, among those that old); None
-    while they are fine or fewer than GUARD_MIN."""
+    (NEGATIVE_MAX), never read it in UNSEEN_DAYS — blocked or archived (UNSEEN_MAX, among those that old) — or carry
+    BLOCKS_MAX of its workers' restrictions (_blocked: scattered over runs none of which stopped); or its last run since
+    then stopped by its workers' restrictions; None while they are fine or fewer than GUARD_MIN."""
     now = now or datetime.now()
     runs = {run["id"]: run for run in load(home)["runs"]}
 
-    def ours(send) -> bool:
-        run = runs.get(send["run"], {})
-        return (run.get("hypothesis") == hypothesis and (run.get("kind") == FOLLOWUP) == followup
-                and send["at"] >= since)
+    def mine(run) -> bool:
+        return run.get("hypothesis") == hypothesis and (run.get("kind") == FOLLOWUP) == followup
 
-    return _verdict([s for s in _joined(home, runs) if ours(s)][-GUARD_WINDOW:], now)  # in time order
+    # its last run stopped by its workers' restrictions (functions/pmmailing.py): its text or base burns accounts
+    last = max((run for run in runs.values() if mine(run) and run["started"] >= since), key=lambda r: r["id"],
+               default=None)
+    if last is not None and last.get("stopped"):
+        return f"последний запуск остановлен: {last['stopped']}"
+
+    def ours(send) -> bool:
+        return mine(runs.get(send["run"], {})) and send["at"] >= since
+
+    window = [s for s in _joined(home, runs) if ours(s)][-GUARD_WINDOW:]  # in time order
+    return _verdict(window, now) or _blocked(window)
 
 
 def worker_verdicts(home: str, since: dict[str, str], now: datetime | None = None) -> dict[str, str]:
     """{worker (its session file's name): why} of the workers whose own last GUARD_WINDOW sends — the mailing's and the
-    follow-up's, from `since` ({worker: when}: its last ▶️ Вернуть) on — are past guard's bars (_verdict); the fine
-    ones and those with fewer than GUARD_MIN sends left out."""
+    follow-up's, from `since` ({worker: when}: its last ▶️ Вернуть) on — are past guard's bars (_verdict), or whose
+    last WORKER_WINDOW have WORKER_STOPS people who asked to stop (_stops); the fine ones left out."""
     now = now or datetime.now()
     runs = {run["id"]: run for run in load(home)["runs"]}
     by_worker = defaultdict(list)
     for send in _joined(home, runs):  # in time order
         if send["at"] >= since.get(send["worker"], ""):
             by_worker[send["worker"]].append(send)
-    return {worker: why for worker, sends in by_worker.items() if (why := _verdict(sends[-GUARD_WINDOW:], now))}
+    stopped = stop_list.load()
+    return {worker: why for worker, sends in by_worker.items()
+            if (why := _verdict(sends[-GUARD_WINDOW:], now, stopped=stopped)
+                or _stops(sends[-WORKER_WINDOW:], stopped))}
 
 
-def _verdict(sends: list[dict], now: datetime) -> str | None:
-    """Why writing should stop, by these sends (_joined's, in time order): too many of their people asked to stop
-    (STOP_MAX), refused or asked to stop (NEGATIVE_MAX), or never read it in UNSEEN_DAYS — blocked or archived
-    (UNSEEN_MAX, among those that old); None while they are fine or fewer than GUARD_MIN."""
+def source_verdicts(sends: list[dict], now: datetime) -> dict[str, str]:
+    """{source (the base's Group): why} of the sources whose people's last GUARD_WINDOW sends (`sends`: all_sends')
+    are past guard's bars (_verdict) or carry BLOCKS_MAX of the workers' restrictions (_blocks) — the mailing takes
+    them last (rank); the fine ones and those with fewer than GUARD_MIN sends left out."""
+    by_source = defaultdict(list)
+    for send in sends:  # in time order
+        if send.get("source"):
+            by_source[send["source"]].append(send)
+    stopped = stop_list.load()
+    return {source: why for source, group in by_source.items()
+            if (why := _verdict(group[-GUARD_WINDOW:], now, stopped=stopped) or _blocked(group[-GUARD_WINDOW:]))}
+
+
+def _blocked(sends: list[dict]) -> str | None:
+    """Why writing to these sends' people (or with their text) should wait: their part of the workers' restrictions is
+    BLOCKS_MAX or more; None below it or with fewer than GUARD_MIN sends."""
     if len(sends) < GUARD_MIN:
         return None
-    stopped = stop_list.load()
-    asked = [s for s in sends if stopped.get(str(s["user"]), {}).get("at", "") >= s["at"]]
+    share = sum(s["block"] for s in sends) / len(sends)
+    if share < BLOCKS_MAX:
+        return None
+    return (f"ограничений Telegram {share * 1000:.1f} на 1000 из {len(sends)} последних отправок "
+            f"(порог {BLOCKS_MAX * 1000:g})")
+
+
+def pilot(home: str, hypothesis: int | None, now: datetime | None = None
+          ) -> tuple[bool, timedelta | None, str | None]:
+    """(the next mailing under `hypothesis` is its pilot — PILOT_SIZE people at most —, how long its pilot still waits
+    — PILOT_WAIT from its last run's start —, why no more mailing should go under it — a run of its pilot stopped by
+    its workers' restrictions, PILOT_BLOCKS of its workers restricted though none was, or its sends past guard's bars).
+    Its pilot: its first runs until their sends are PILOT_MIN, to judge by — a day's run of few workers may send fewer:
+    the next one is the pilot still. Its follow-ups are no mailing; one under none has no pilot, nor one past its pilot
+    — a mailing under it after a failed one too (🧪 warns of it): the guard's then. A run stopped by ⏹ before
+    PILOT_MIN sends is as if not run."""
+    if hypothesis is None:
+        return False, None, None
+    runs = [run for run in load(home)["runs"] if run.get("hypothesis") == hypothesis and run.get("kind") != FOLLOWUP]
+    if not runs:
+        return True, None, None
+    # the sends counted from their log alone: all_sends (every log joined) only once the pilot is judged
+    sent = Counter(s["run"] for s in json_file.load_lines(os.path.join(home, SENDS_NAME)))
+    # ⏹ before PILOT_MIN sends: nothing tested
+    runs = [run for run in runs if not run.get("cancelled") or sent[run["id"]] >= PILOT_MIN]
+    pilot_runs, total, blocked, failed = [], 0, set(), None
+    for run in runs:
+        if total >= PILOT_MIN or failed:
+            return False, None, None  # past its pilot
+        pilot_runs.append(run)
+        total += sent[run["id"]]
+        blocked |= set(run.get("blocked", []))
+        if run.get("stopped"):
+            failed = run["stopped"]
+        elif len(blocked) >= PILOT_BLOCKS:
+            failed = f"{len(blocked)} воркеров получили ограничение Telegram"
+    if not pilot_runs:
+        return True, None, None
+    if failed:
+        return False, None, f"пробная рассылка: {failed}"
+    now = now or datetime.now()
+    if (left := _time(pilot_runs[-1]["started"]) + PILOT_WAIT - now) > timedelta(0):
+        return False, left, None
+    if total < PILOT_MIN:  # too few to judge yet
+        return True, None, None
+    pilot_ids = {run["id"] for run in pilot_runs}
+    why = _verdict([s for s in all_sends(home) if s["run"] in pilot_ids], now, PILOT_MIN)
+    return False, None, why and f"пробная рассылка: {why}"
+
+
+def _asked(sends: list[dict], stopped: dict) -> list[dict]:
+    """The sends whose person was put on the stop list (`stopped`: stop_list.load's) after it — by themselves or 🚫,
+    not by a list sent to the bot: that says nothing of the worker; nor a chat found closed: no one asked, and its send
+    is the unseen's already."""
+    return [s for s in sends if (entry := stopped.get(str(s["user"]), {})).get("at", "") >= s["at"]
+            and entry.get("reason") not in (stop_list.LIST, stop_list.CLOSED)]
+
+
+def _stops(sends: list[dict], stopped: dict) -> str | None:
+    """Why the worker of these sends (its last WORKER_WINDOW) should pause: WORKER_STOPS of their people asked to
+    stop (`stopped`: stop_list.load's) — each once, though written to twice (a follow-up); None below it."""
+    asked = len({s["user"] for s in _asked(sends, stopped)})
+    if asked < WORKER_STOPS:
+        return None
+    return f"попросили не писать {asked} из {len(sends)} последних отправок (порог {WORKER_STOPS})"
+
+
+def resting(home: str, worker: str, now: datetime | None = None) -> str | None:
+    """Why the worker (its session file's name) writes to no one more today: a person it wrote to asked today not to
+    be written to (_asked) — the day a person complains, others report it as spam; None while no one has."""
+    today = (now or datetime.now()).strftime("%Y-%m-%d")
+    stopped = {user: entry for user, entry in stop_list.load().items() if entry.get("at", "") >= today}
+    if not stopped:  # most days: the sends are not read at all
+        return None
+    mine = [s for s in json_file.load_lines(os.path.join(home, SENDS_NAME)) if s["worker"] == worker]
+    if not _asked(mine, stopped):
+        return None
+    return "сегодня человек попросил не писать — отдыхает до завтра"
+
+
+def _verdict(sends: list[dict], now: datetime, least: int = GUARD_MIN, stopped: dict | None = None) -> str | None:
+    """Why writing should stop, by these sends (_joined's, in time order): too many of their people asked to stop
+    (STOP_MAX), refused or asked to stop (NEGATIVE_MAX), or never read it in UNSEEN_DAYS — blocked or archived
+    (UNSEEN_MAX, among those that old); None while they are fine or fewer than `least`. `stopped`: stop_list.load's,
+    if the caller judges many groups by it."""
+    if len(sends) < least:
+        return None
+    asked = _asked(sends, stop_list.load() if stopped is None else stopped)
     negative = {id(s) for s in asked} | {id(s) for s in sends if s["reply"] and s["refused"]}
     old = [s for s in sends if s.get("msg") and now - _time(s["at"]) >= UNSEEN]
     unseen = [s for s in old if s["read"] is None and not s["reply"]]
     found = [(len(asked), len(sends), STOP_MAX, "попросили не писать"),
              (len(negative), len(sends), NEGATIVE_MAX, "отказались или попросили не писать")]
-    if len(old) >= GUARD_MIN:
+    if len(old) >= least:
         found.append((len(unseen), len(old), UNSEEN_MAX, f"не прочитали за {UNSEEN_DAYS} дн. (заблокировали?)"))
     for hits, total, limit, what in found:
         if hits / total >= limit:
@@ -491,7 +753,9 @@ def _joined(home: str, runs: dict) -> list[dict]:
         send["reply"], send["dialog"], send["read"], send["payment"] = None, [], None, None
         send["refused"], send["stage"] = False, None
         send["links"], send["joined"] = _links(runs.get(send["run"]), send.get("variant")), None
+        send["block"] = 0.0
         by_pair[(send["worker"], send["user"])].append(send)
+    _blocks(sends, runs)
     answered = {}  # (worker, person) -> the send they replied to
     for message in sorted(json_file.load_lines(os.path.join(home, DIALOGS_NAME)), key=lambda m: m["at"]):
         pair = (message["worker"], message["user"])
@@ -515,21 +779,44 @@ def _joined(home: str, runs: dict) -> list[dict]:
     return sends
 
 
+def _blocks(sends: list[dict], runs: dict):
+    """A worker's Telegram restriction in a run (run["blocked"]) shared by its sends in that run alike — `block`: 1/N
+    each —, so a source's people carry their part of it: no send of it comes after the restriction (it writes no more
+    that run). One restricted before its first send of the run has none to share it."""
+    by_run_worker = defaultdict(list)
+    for send in sends:
+        by_run_worker[(send["run"], send["worker"])].append(send)
+    for run in runs.values():
+        for worker in run.get("blocked", []):
+            mine = by_run_worker.get((run["id"], worker), [])
+            for send in mine:
+                send["block"] += 1 / len(mine)
+
+
+def all_sends(home: str) -> list[dict]:
+    """Every send of the project, as _joined gives them: the logs read once for all their uses."""
+    return _joined(home, {run["id"]: run for run in load(home)["runs"]})
+
+
 def followup_candidates(home: str, days: float, now: datetime | None = None) -> list[dict]:
-    """Whom a follow-up may write to: each person a worker mailed and who never answered it (no message of theirs in
-    the dialogs after its first send), whose last send from it is `days` old or older, and who got no follow-up from it
-    yet — one each. [{"user_id", "username", "worker", "read": the last send seen read}], the earliest mailed first;
-    pick takes whom of them."""
+    """Whom a follow-up may write to: each person mailed who never answered any worker (no message of theirs in the
+    dialogs after its first send) and got no follow-up from any yet — one follow-up a person, from the worker that
+    wrote to them last, its last send `days` old or older. [{"user_id", "username", "worker", "read": the last send
+    seen read}], the earliest mailed first; pick takes whom of them."""
     now = now or datetime.now()
     runs = {run["id"]: run for run in load(home)["runs"]}
     pairs = defaultdict(list)
     for send in _joined(home, runs):  # in time order
         pairs[(send["worker"], send["user"])].append(send)
-    found = []
+    done = {user for (_, user), sends in pairs.items()
+            if any(s["reply"] for s in sends) or any(runs.get(s["run"], {}).get("kind") == FOLLOWUP for s in sends)}
+    latest = {}  # a person -> (worker, its sends): the worker that wrote to them last
     for (worker, user), sends in pairs.items():
+        if user not in done and (user not in latest or sends[-1]["at"] > latest[user][1][-1]["at"]):
+            latest[user] = (worker, sends)
+    found = []
+    for user, (worker, sends) in latest.items():
         last = sends[-1]
-        if any(s["reply"] for s in sends) or any(runs.get(s["run"], {}).get("kind") == FOLLOWUP for s in sends):
-            continue
         if now - _time(last["at"]) < timedelta(days=days):
             continue
         username = next((s["username"] for s in reversed(sends) if s.get("username")), None)
@@ -621,8 +908,10 @@ def _numbers(sends: list[dict], now: datetime) -> dict:
     unseen = sum(1 for s in sends if s.get("msg") and s["read"] is None and not s["reply"]
                  and now - _time(s["at"]) >= UNSEEN)
     linked = [s for s in sends if s["links"]]
+    settled = [s for s in sends if now - _time(s["at"]) >= ATTRIBUTION]  # their payments in: CR's final (measure)
     return {
         "funnel": _funnel(sends),
+        "current": _current(sends),
         "sent": len(sends),
         "counted": len(counted),
         "replied": replied,
@@ -636,22 +925,31 @@ def _numbers(sends: list[dict], now: datetime) -> dict:
         "matured": bool(matured),
         "readable": len(readable),
         "read": sum(1 for s in readable if s["read"] is not None and s["read"] <= REPLY_WINDOW),
+        # of the readable ones read, those answered within the window, no refusal (an answer is a read: _joined)
+        "read_replied": sum(1 for s in readable if s["reply"] and s["delay"] <= REPLY_WINDOW and not s["refused"]),
         "paid": len(paid),
+        "paid_leads": sum(1 for s in paid if s["reply"] and not s["refused"]),
+        "settled": len(settled),
+        "settled_paid": sum(1 for s in settled if s["payment"]),
         "revenue": revenue,
+        # Toolsy's codes of the payments («RUB/USD»: a person's in both); a mark by hand has none
+        "currencies": sorted({code for s in paid for code in (s["payment"].get("currency") or "").split("/")
+                              if code}),
         "linked": len(linked),
         "joined": sum(1 for s in linked if s["joined"]),
         "unseen": unseen,
+        "blocks": sum(s["block"] for s in sends),  # the workers' restrictions, their part (_blocks)
     }
 
 
 def _funnel(sends: list[dict]) -> dict | None:
-    """How far the people who answered went (their stages: lead_stages): `answered`, `reached` — how many got to each
-    of STEPS (a payer to all of them) —, `paid`, `lost` with {reason: how many} (`reasons`); None while no one's
-    stage is marked."""
-    answered = [s for s in sends if s["reply"]]
+    """How far the leads (an answer that is no refusal) went (their stages: lead_stages): `answered`, `reached` — how
+    many got to each of STEPS (a payer to all of them) —, `paid`, `lost` with {reason: how many} (`reasons`); None
+    while no one's stage is marked."""
+    answered = _answered(sends)
     if not any(s["stage"] for s in answered):
         return None
-    payers = {(s["worker"], s["user"]) for s in sends if s["payment"]}
+    payers = _payers(sends)
     reached, reasons = [0] * len(STEPS), defaultdict(int)
     for send in answered:
         paid = (send["worker"], send["user"]) in payers
@@ -665,12 +963,37 @@ def _funnel(sends: list[dict]) -> dict | None:
             "lost": sum(reasons.values()), "reasons": dict(reasons)}
 
 
+def _answered(sends: list[dict]) -> list[dict]:
+    """The leads: the sends answered with no refusal."""
+    return [s for s in sends if s["reply"] and not s["refused"]]
+
+
+def _payers(sends: list[dict]) -> set[tuple[str, int]]:
+    return {(s["worker"], s["user"]) for s in sends if s["payment"]}
+
+
+def _current(sends: list[dict]) -> dict[str, int]:
+    """{stage: how many leads are at it now} — PAID_STAGE: the payers whatever their mark, NEW: no stage marked (or
+    NEW), NOT_INTERESTED: the refusals —, the funnel's people (_funnel), so the two agree."""
+    payers = _payers(sends)
+    found = {key: 0 for key in STAGES} | {PAID_STAGE: 0, NOT_INTERESTED: 0}
+    for send in _answered(sends):
+        stage = PAID_STAGE if (send["worker"], send["user"]) in payers else (send["stage"] or {}).get("stage", NEW)
+        found[stage] += 1
+    found[NOT_INTERESTED] = sum(1 for s in sends if s["reply"] and s["refused"])
+    return found
+
+
 def funnel_line(funnel: dict) -> str:
-    """The funnel in a line: «ответили 40 → 💡 12 → 🏅 7 → 🧾 4 → 💰 2 · ❌ 5 (💸 дорого 3, ⏳ не сейчас 2)»."""
-    steps = " → ".join(f"{STAGES[step].split()[0]} {n}" for step, n in zip(STEPS, funnel["reached"]))
-    lost = (f" · ❌ {funnel['lost']} ({', '.join(f'{why} {n}' for why, n in funnel['reasons'].items())})"
+    """The funnel in a line, from every lead (it entered as 🆕 New), each step with its share of the one before:
+    «💬 Leads 40 → 💡 Interested 12 (30%) → 🏅 Qualified 7 (58%) → 🧾 Offer sent 4 (57%) → 💰 Won 2 (50%) · ❌ Lost 5
+    (💸 Price 3, ⏳ Timing 2)»."""
+    counts = [funnel["answered"], *funnel["reached"], funnel["paid"]]
+    names = [STAGES[step] for step in STEPS] + [PAID_STAGE]
+    steps = " → ".join(f"{name} {n} ({pct(n, before, 0)})" for name, n, before in zip(names, counts[1:], counts))
+    lost = (f" · {STAGES[LOST]} {funnel['lost']} ({', '.join(f'{why} {n}' for why, n in funnel['reasons'].items())})"
             if funnel["lost"] else "")
-    return f"ответили {funnel['answered']} → {steps} → 💰 {funnel['paid']}{lost}"
+    return f"💬 Leads {funnel['answered']} → {steps}{lost}"
 
 
 def _pair(run: dict) -> tuple:
@@ -678,15 +1001,18 @@ def _pair(run: dict) -> tuple:
     return tuple((v["text"], v.get("media", 0)) for v in run["variants"])
 
 
-def stats(home: str, now: datetime | None = None) -> dict:
+def stats(home: str, now: datetime | None = None, since: datetime | None = None) -> dict:
     """{hypothesis id (None: runs under none): its numbers (_numbers), `sends` and, with A/B runs under it, `ab`:
     its tests in the order they began, each {"texts": (A's, B's), "source": the last run's variants' sources,
-    variant: the numbers of its sends of it}}."""
+    variant: the numbers of its sends of it}}. `since`: only the sends from then on, with what they brought whenever
+    it came."""
     now = now or datetime.now()
+    start = since.strftime(TIME_FORMAT) if since else ""
     runs = {run["id"]: run for run in load(home)["runs"]}
     grouped = defaultdict(list)
     for send in _joined(home, runs):
-        grouped[runs.get(send["run"], {}).get("hypothesis")].append(send)
+        if send["at"] >= start:
+            grouped[runs.get(send["run"], {}).get("hypothesis")].append(send)
     result = {}
     for key, sends in grouped.items():
         result[key] = {**_numbers(sends, now), "sends": sends}
@@ -762,14 +1088,21 @@ def day_numbers(sends: list[dict], day: str) -> dict:
             "paid": len(paid), "revenue": sum(s["payment"].get("amount") or 0 for s in paid)}
 
 
-def rank(recipients: list, scores: dict[str, tuple[float, int]], p0: float) -> list:
-    """The people of the sources whose people answer (or pay) more first (source_scores); a source not mailed yet, and
-    a list's line, at the project's value. Stable: within a source, the order they came in (the most recently active
-    first)."""
-    def score(person) -> float:
-        found = scores.get(person.get("group")) if isinstance(person, dict) else None
-        return found[0] if found else p0
+def rank(recipients: list, scores: dict[str, tuple[float, int]], p0: float, last=()) -> list:
+    """The Premium people first (a richer audience), whatever their source; then the people of the sources whose
+    people answer (or pay) more (source_scores); a source not mailed yet, and a list's line, at the project's value;
+    those of the sources in `last` (source_verdicts') after everyone, Premium or not. Stable: within these, the order
+    they came in (the most recently active first)."""
+    def score(person) -> tuple[bool, bool, float]:
+        group = person.get("group") if isinstance(person, dict) else None
+        found = scores.get(group)
+        return group not in last, is_premium(person), found[0] if found else p0
     return sorted(recipients, key=score, reverse=True)
+
+
+def is_premium(person) -> bool:
+    """A base's person known to have Telegram Premium (scraper: its Premium column); a list's line never."""
+    return isinstance(person, dict) and person.get("premium") is True
 
 
 def top_sources(scores: dict[str, tuple[float, int]], n: int = 3) -> list[tuple[str, float, int]]:
@@ -779,10 +1112,10 @@ def top_sources(scores: dict[str, tuple[float, int]], n: int = 3) -> list[tuple[
 
 
 def sources_line(scores: dict[str, tuple[float, int]], by: str = LEADS) -> str | None:
-    """«X — 7.1% (120), Y — …» of top_sources (by REVENUE: «X — 25 на отправку (120)»); None while none has enough
+    """«X — RR 7.1% (120), Y — …» of top_sources (by REVENUE: «X — RPS 25 (120)»); None while none has enough
     sends."""
     def shown(value: float) -> str:
-        return f"{money(round(value, 2))} на отправку" if by == REVENUE else f"{value * 100:.1f}%"
+        return f"RPS {money(round(value, 2))}" if by == REVENUE else f"RR {value * 100:.1f}%"
     return ", ".join(f"{source} — {shown(rate)} ({sent})" for source, rate, sent in top_sources(scores)) or None
 
 
@@ -822,25 +1155,23 @@ def winner(test: dict) -> str | None:
 
 def compare(a: dict, b: dict, hits: str, total: str) -> str:
     """A and B's numbers (_numbers) by `hits` of `total` ("replied" of "counted", "read" of "readable", "joined" of
-    "linked"), in a line: which is better (_better); ahead so far, while the sends are fewer than MIN_SENDS; else
-    how many sends it would take."""
+    "linked"), in a line — «A 5.0% · B 8.0% · Uplift +60% · p=0.003 → 🏆 B»: which is better (_better); ahead so
+    far, while the sends are fewer than MIN_SENDS; else how many sends it would take."""
     if not a[total] or not b[total]:
         return "данных пока нет"
     rate_a, rate_b = a[hits] / a[total], b[hits] / b[total]
     p = p_value(a[hits], a[total], b[hits], b[total])
-    high, low = max(rate_a, rate_b), min(rate_a, rate_b)
-    ahead, behind = ("B", "A") if rate_b > rate_a else ("A", "B")
+    ahead = "B" if rate_b > rate_a else "A"
+    uplift = f" · Uplift {(rate_b - rate_a) / rate_a * 100:+.0f}%" if rate_a else ""
+    shown = f"p={p:.3f}" if p >= 0.001 else "p<0.001"
+    line = f"A {rate_a * 100:.1f}% · B {rate_b * 100:.1f}%{uplift} · {shown} → "
+    fewer = min(a[total], b[total])
     if p < 0.05:
-        shown = f"p={p:.3f}" if p >= 0.001 else "p<0.001"
         if _better(a, b, hits, total):
-            return f"{ahead} лучше {behind}: {high * 100:.1f}% против {low * 100:.1f}% ({shown})"
-        return (f"предварительно {ahead} впереди: {high * 100:.1f}% против {low * 100:.1f}% ({shown}) — итог после "
-                f"{MIN_SENDS} на вариант (сейчас {min(a[total], b[total])})")
-    line = f"A {rate_a * 100:.1f}%, B {rate_b * 100:.1f}% — разница не значима (p={p:.2f})"
+            return line + f"🏆 {ahead}"
+        return line + f"предварительно {ahead}, итог после {MIN_SENDS} на вариант (n {fewer}/{MIN_SENDS})"
     need = needed(rate_a, rate_b)
-    if need:
-        line += f", чтобы её проверить, нужно ~{need} на вариант (сейчас {min(a[total], b[total])})"
-    return line
+    return line + "не значимо" + (f", нужно ~{need} на вариант (сейчас {fewer})" if need else "")
 
 
 def short(text: str, limit: int = SHOWN_VARIANT) -> str:
@@ -874,11 +1205,13 @@ def ab_lines(test: dict) -> list[str]:
     a, b = test["A"], test["B"]
     lines = [warning] if (warning := imbalance(test)) else []
     lines += [f"{v}: {with_flags(summary(test[v]), test[v])}" for v in VARIANTS]
-    lines.append(f"💬 Ответы: {compare(a, b, 'replied', 'counted')}")
+    lines.append(f"💬 RR: {compare(a, b, 'replied', 'counted')}")
     if a["readable"] and b["readable"]:
-        lines.append(f"👁 Прочтения: {compare(a, b, 'read', 'readable')}")
+        lines.append(f"👁 OR: {compare(a, b, 'read', 'readable')}")
     if a["linked"] and b["linked"]:
-        lines.append(f"🔗 Вступления: {compare(a, b, 'joined', 'linked')}")
+        lines.append(f"🔗 JR: {compare(a, b, 'joined', 'linked')}")
+    if a["paid"] or b["paid"]:
+        lines.append(f"💰 CR: {compare(a, b, 'paid', 'sent')}")
     return lines
 
 
@@ -907,9 +1240,9 @@ def flags(numbers: dict) -> str:
     if numbers["counted"] < MIN_SENDS:
         found.append("мало данных")
     if numbers["fresh"] and numbers["matured"]:
-        found.append(f"{numbers['sent'] - numbers['counted']} отправок моложе {REPLY_HOURS} ч ещё не в доле")
+        found.append(f"{numbers['sent'] - numbers['counted']} отправок моложе {REPLY_HOURS} ч ещё не в RR")
     elif numbers["fresh"]:
-        found.append("ответы ещё приходят — доля предварительная")
+        found.append("ответы ещё приходят — RR предварительный")
     return ", ".join(found)
 
 
@@ -920,38 +1253,111 @@ def with_flags(line: str, numbers: dict) -> str:
 
 
 def economy(spent: float, numbers: dict) -> dict:
-    """What `spent` bought, by the sends' numbers (_numbers): the revenue, the ROI (%), a send's, a lead's (an answer
-    that is no refusal) and a payer's price; None where there is nothing to divide by."""
+    """What `spent` bought, by the sends' numbers (_numbers): the revenue, the profit, the ROI (%), CPM (1000 sends'
+    price), CPL (a lead's: an answer that is no refusal) and CAC (a payer's) — None where there is nothing to divide
+    by —; `payback`: while in the red, the sends that at the RPS so far bring the spending back with none spent anew
+    (None: nothing earned yet to tell, or nothing spent to bring back), 0 once it is back; the payments'
+    `currencies`."""
     def per(count):
         return spent / count if count and spent else None
 
-    return {"spent": spent, "revenue": numbers["revenue"],
-            "roi": (numbers["revenue"] - spent) / spent * 100 if spent > 0 else None,
-            "send": per(numbers["sent"]), "lead": per(numbers["leads"]), "payer": per(numbers["paid"])}
+    cpm, profit = per(numbers["sent"]), numbers["revenue"] - spent
+    payback = None
+    if profit < 0 and numbers["revenue"] > 0:
+        payback = math.ceil(-profit / (numbers["revenue"] / numbers["sent"]))
+    elif profit >= 0 and spent > 0:
+        payback = 0
+    return {"spent": spent, "revenue": numbers["revenue"], "profit": profit,
+            "roi": profit / spent * 100 if spent > 0 else None,
+            "cpm": cpm * 1000 if cpm is not None else None, "cpl": per(numbers["leads"]), "cac": per(numbers["paid"]),
+            "payback": payback, "currencies": numbers.get("currencies", [])}
 
 
 def _priced(value: float | None) -> str:
     return "—" if value is None else money(round(value, 2))
 
 
+def _roi(eco: dict) -> str:
+    return "—" if eco["roi"] is None else f"{eco['roi']:+.0f}%"
+
+
+def _signed(value: float) -> str:
+    """An amount with its sign: +1500, -9.9."""
+    return ("+" if value > 0 else "-" if value < 0 else "") + money(round(abs(value), 2))
+
+
+def currency(codes: list[str]) -> str:
+    """After an amount (in rubles): a warning of Toolsy's payments in another currency, counted as rubles; "" else."""
+    if other := [code for code in codes if code != "RUB"]:
+        return f" ⚠️ оплаты в {'+'.join(other)} посчитаны как рубли — ROI неточен"
+    return ""
+
+
+def _payback(eco: dict) -> str:
+    if eco["payback"] is None:
+        return ""
+    return " · Payback ✅" if eco["payback"] == 0 else f" · Payback ≈{eco['payback']} отправок"
+
+
 def economy_line(eco: dict) -> str:
-    """The economy in a line (📈 Итоги' screen, the report's)."""
-    roi = "—" if eco["roi"] is None else f"{eco['roi']:+.0f}%"
-    return (f"💸 потрачено {money(eco['spent'])} · выручка {money(eco['revenue'])} · ROI {roi} · отправка "
-            f"≈{_priced(eco['send'])} · лид ≈{_priced(eco['lead'])} · платящий ≈{_priced(eco['payer'])}")
+    """The economy in a line (📈 Итоги' screen, the report's, the evening's summary)."""
+    return (f"💸 Spend {money(eco['spent'])} · Revenue {money(eco['revenue'])}{currency(eco['currencies'])} · "
+            f"Profit {_signed(eco['profit'])} · ROI {_roi(eco)} · CPM {_priced(eco['cpm'])} · "
+            f"CPL {_priced(eco['cpl'])} · CAC {_priced(eco['cac'])}{_payback(eco)}")
 
 
-def overall(numbers: dict, now: datetime) -> dict:
-    """The numbers (_numbers) of every send of the project, over all its hypotheses (`numbers`: stats')."""
-    return _numbers(sorted((s for group in numbers.values() for s in group["sends"]), key=lambda s: s["at"]), now)
+def _sends_since(numbers: dict, since: datetime | None) -> list[dict]:
+    """Every send of the project, over all its hypotheses (`numbers`: stats'), in their order; `since`: only the
+    sends from then on."""
+    start = since.strftime(TIME_FORMAT) if since else ""
+    return sorted((s for group in numbers.values() for s in group["sends"] if s["at"] >= start), key=lambda s: s["at"])
 
 
-def project_economy(home: str, numbers: dict, now: datetime) -> tuple[dict | None, list[dict]]:
-    """(the project's economy over all its sends — None while no expense is entered —, the expenses)."""
+def project_numbers(home: str) -> dict:
+    """The numbers (_numbers) of every send of the project now — overall's of all the time, without stats' per
+    hypothesis and A/B first."""
+    return _numbers(all_sends(home), datetime.now())
+
+
+def overall(numbers: dict, now: datetime, since: datetime | None = None) -> dict:
+    """The numbers (_numbers) of every send of the project, over all its hypotheses (`numbers`: stats'); `since`:
+    only the sends from then on (what they brought, whenever)."""
+    return _numbers(_sends_since(numbers, since), now)
+
+
+PREMIUM_NAMES = {True: "⭐ Premium", False: "👤 Без Premium"}  # a send's recipient, by its premium (log_send)
+
+
+def premium_line(numbers: dict, now: datetime, since: datetime | None = None) -> str | None:
+    """Premium against the rest, in a line (📈 Итоги' screen): «⭐ Premium: Sent 500 · RR 8.0% (…) · Customers 6 ·
+    RPS 60 | 👤 Без Premium: …», of the sends whose recipient's Premium was known (as overall's: `since`); None until
+    both have some — is the richer audience worth writing to first (rank)?"""
+    sends = _sends_since(numbers, since)
+    groups = {flag: [s for s in sends if s.get("premium") is flag] for flag in PREMIUM_NAMES}
+    if not all(groups.values()):
+        return None
+    parts = []
+    for flag, group in groups.items():
+        n = _numbers(group, now)
+        low, high = n["interval"]
+        part = f"{PREMIUM_NAMES[flag]}: Sent {n['sent']} · RR {n['rate']:.1f}% (CI {low:.1f}–{high:.1f}%)"
+        if n["paid"]:
+            part += f" · Customers {n['paid']} · RPS {_rps(n)}"
+        parts.append(part)
+    return " | ".join(parts)
+
+
+def project_economy(home: str, numbers: dict, now: datetime, since: datetime | None = None,
+                    total: dict | None = None) -> tuple[dict | None, list[dict]]:
+    """(the project's economy over all its sends — None while no expense is entered —, the expenses); `since`: the
+    sends and the expenses from then on (a cohort: what that period's sends brought against what it cost); `total`:
+    their overall numbers, if the caller has them already."""
     entries = costs.load(home)
     if not entries:
         return None, entries
-    return economy(costs.total(entries), overall(numbers, now)), entries
+    if since:
+        entries = [entry for entry in entries if entry["at"] >= since.strftime(TIME_FORMAT)]
+    return economy(costs.total(entries), total if total is not None else overall(numbers, now, since)), entries
 
 
 def _economy_section(numbers: dict, state: dict, eco: dict | None, entries: list[dict], now: datetime) -> list[str]:
@@ -961,18 +1367,17 @@ def _economy_section(numbers: dict, state: dict, eco: dict | None, entries: list
     if eco is None:
         return lines + ["Расходы не внесены — «💸 Расходы» в 📈 Итогах: сумма и комментарий.", ""]
     total_sent = sum(group["sent"] for group in numbers.values())
-    lines += [f"- {economy_line(eco)}", "- Расходы по гипотезам и источникам — доля от всех по доле их отправок (≈).",
+    lines += [f"- {economy_line(eco)}", "- Spend по гипотезам и источникам — доля от всех по доле их отправок (≈).",
               ""]
-    head = "| Отправлено | Расходы ≈ | Выручка | ROI | Лид ≈ | Платящий ≈ |"
+    head = "| Sent | Spend ≈ | Revenue | Profit ≈ | ROI | CPL ≈ | CAC ≈ |"
 
     def row(label: str, n: dict) -> str:
         part = economy(eco["spent"] * n["sent"] / total_sent if total_sent else 0, n)
-        roi = "—" if part["roi"] is None else f"{part['roi']:+.0f}%"
-        return (f"| {_cell(label)} | {n['sent']} | {money(round(part['spent'], 2))} | {money(n['revenue'])} | {roi} | "
-                f"{_priced(part['lead'])} | {_priced(part['payer'])} |")
+        return (f"| {_cell(label)} | {n['sent']} | {money(round(part['spent'], 2))} | {money(n['revenue'])} | "
+                f"{_signed(part['profit'])} | {_roi(part)} | {_priced(part['cpl'])} | {_priced(part['cac'])} |")
 
     texts = {h["id"]: f"#{h['id']} {h['text']}" for h in state["hypotheses"]}
-    lines += [f"| Гипотеза {head}", "|---|---|---|---|---|---|---|"]
+    lines += [f"| Гипотеза {head}", "|---|---|---|---|---|---|---|---|"]
     lines += [row(texts.get(key, NO_HYPOTHESIS), group) for key, group in numbers.items()]
     by_source = defaultdict(list)
     for group in numbers.values():
@@ -980,7 +1385,7 @@ def _economy_section(numbers: dict, state: dict, eco: dict | None, entries: list
             if send.get("source"):
                 by_source[send["source"]].append(send)
     if by_source:
-        lines += ["", f"| Канал / группа {head}", "|---|---|---|---|---|---|---|"]
+        lines += ["", f"| Канал / группа {head}", "|---|---|---|---|---|---|---|---|"]
         lines += [row(source, _numbers(sorted(sends, key=lambda s: s["at"]), now))
                   for source, sends in sorted(by_source.items(), key=lambda item: -len(item[1]))]
     lines += ["", "### Расходы", "", *(f"- {entry['at'][:10]} · {money(entry['amount'])} · {_cell(entry['note'])}"
@@ -988,27 +1393,60 @@ def _economy_section(numbers: dict, state: dict, eco: dict | None, entries: list
     return lines
 
 
+def shown_time(stamp: str, with_time: bool = True) -> str:
+    """A stored time ("2026-11-20 14:05[:33]", or a date alone) as the bot shows dates: "20.11.2026 14:05"
+    (`with_time` False: "20.11.2026"); as it is if it isn't one."""
+    date, _, time = stamp.partition(" ")
+    parts = date.split("-")
+    if len(parts) != 3 or not all(part.isdigit() for part in parts):
+        return stamp
+    shown = f"{parts[2]}.{parts[1]}.{parts[0]}"
+    return f"{shown} {time[:5]}" if with_time and time else shown
+
+
 def money(value: float) -> str:
-    """An amount without trailing zeros: 1500, 9.9."""
-    return f"{value:.2f}".rstrip("0").rstrip(".") or "0"
+    """An amount in rubles without trailing zeros: 1500 ₽, 9.9 ₽."""
+    return (f"{value:.2f}".rstrip("0").rstrip(".") or "0") + " ₽"
+
+
+def pct(part: float, whole: float, digits: int = 1) -> str:
+    """A share in %, `digits` decimals (one by default): «7.1%»; «—» of nothing."""
+    return f"{part / whole * 100:.{digits}f}%" if whole else "—"
+
+
+def _rps(n: dict) -> str:
+    """Revenue per send, «—» while no one paid."""
+    return _priced(n["revenue"] / n["sent"] if n["paid"] else None)
 
 
 def summary(numbers: dict) -> str:
-    """The numbers in a line (the screen's, the report's): sent, read (if seen), replied, joined (if a link was
-    sent), paid (if any)."""
-    low, high = numbers["interval"]
-    read = (f" · прочитали {numbers['read']} из {numbers['readable']} "
-            f"({numbers['read'] / numbers['readable'] * 100:.1f}%)") if numbers["readable"] else ""
-    joined = (f" · 🔗 вступили {numbers['joined']} из {numbers['linked']} "
-              f"({numbers['joined'] / numbers['linked'] * 100:.1f}%)") if numbers["linked"] else ""
-    paid = (f" · 💰 оплатили {numbers['paid']}, доход {money(numbers['revenue'])} "
-            f"({money(numbers['revenue'] / numbers['sent'])} на отправку)") if numbers["paid"] else ""
-    unseen = f" · 🙈 не прочитали за {UNSEEN_DAYS} дн. {numbers['unseen']}" if numbers.get("unseen") else ""
-    refused = f" · 🙅 отказов {numbers['refused']}" if numbers.get("refused") else ""
-    funnel = f" · воронка: {funnel_line(numbers['funnel'])}" if numbers.get("funnel") else ""
-    return (f"отправлено {numbers['sent']}{read} · ответили за {REPLY_HOURS} ч {numbers['replied']} из "
-            f"{numbers['counted']} ({numbers['rate']:.1f}%, 95% ДИ {low:.1f}–{high:.1f}%){refused}{joined}{paid}"
-            f"{unseen}{funnel}")
+    """The numbers in a line (the screen's, the report's), named as GLOSSARY: Sent, OR (if seen), RR with its CI,
+    RTR (if read), Not interested (if any), JR (if a link was sent), the payers' (if any), Unread, the funnel."""
+    def per(value: float, count: int) -> float | None:
+        return value / count if count else None
+
+    n = numbers
+    low, high = n["interval"]
+    parts = [f"Sent {n['sent']}"]
+    if n["readable"]:
+        parts.append(f"OR {pct(n['read'], n['readable'])} ({n['read']}/{n['readable']})")
+    parts.append(f"RR {n['rate']:.1f}% ({n['replied']}/{n['counted']}, CI {low:.1f}–{high:.1f}%)")
+    if n["readable"] and n["read"] > n["read_replied"]:  # reads seen apart from the answers: else 100% says nothing
+        parts.append(f"RTR {pct(n['read_replied'], n['read'])}")
+    if n.get("refused"):
+        parts.append(f"{NOT_INTERESTED} {pct(n['refused'], n['sent'])} ({n['refused']})")
+    if n["linked"]:
+        parts.append(f"🔗 JR {pct(n['joined'], n['linked'])} ({n['joined']}/{n['linked']})")
+    if n["paid"]:
+        parts.append(f"💰 Customers {n['paid']} · Revenue {money(n['revenue'])}{currency(n['currencies'])} · "
+                     f"CR {pct(n['paid'], n['sent'])} · "
+                     f"L2C {pct(n['paid_leads'], n['leads'])} · LTV {money(round(n['revenue'] / n['paid'], 2))} · "
+                     f"RPS {_rps(n)} · RPL {_priced(per(n['revenue'], n['leads']))}")
+    if n.get("unseen"):
+        parts.append(f"🙈 Unread {UNSEEN_DAYS}d {n['unseen']}")
+    if n.get("funnel"):
+        parts.append(f"Funnel: {funnel_line(n['funnel'])}")
+    return " · ".join(parts)
 
 
 def _cell(text: str) -> str:
@@ -1020,9 +1458,75 @@ def _quote(text: str) -> str:
     return "\n".join(f"> {line}" for line in (text or "(без текста)").splitlines() or [""])
 
 
-def status(hypothesis: dict) -> str:
-    """🔄 while open, its verdict once closed."""
-    return VERDICTS.get(hypothesis.get("verdict"), "") if hypothesis.get("closed") else "🔄 в работе"
+def stage(hypothesis: dict, ran: bool, numbers: dict | None) -> str:
+    """Its HADI stage (HADI's key): H while no mailing ran under it (`ran`), A while they go, D once their data
+    judge it against its target (suggested: confirmed or rejected), I once concluded."""
+    if hypothesis.get("closed"):
+        return "I"
+    if not ran:
+        return "H"
+    return "D" if suggested(hypothesis, numbers) in ("yes", "no") else "A"
+
+
+def status(hypothesis: dict, ran: bool, numbers: dict | None) -> str:
+    """Its stage named (stage), its result too once concluded: «I · ❌ Rejected»."""
+    key = stage(hypothesis, ran, numbers)
+    return f"I · {VERDICTS.get(hypothesis.get('verdict'), '')}" if key == "I" else HADI[key]
+
+
+def due(home: str, numbers: dict) -> list[int]:
+    """The open hypotheses whose data judge them (D): their result is due. `numbers`: stats'."""
+    state = load(home)
+    ran = {run.get("hypothesis") for run in state["runs"]}
+    return [h["id"] for h in state["hypotheses"] if stage(h, h["id"] in ran, numbers.get(h["id"])) == "D"]
+
+
+def measure(numbers: dict | None, metric: str) -> tuple[float, float, float, int] | None:
+    """A metric (METRICS) of the sends whose result is final: (its value in %, its 95% CI's low and high, out of how
+    many sends); None with none such — a hypothesis is not judged by answers or payments still to come (RR and OR
+    count every send while none is past REPLY_WINDOW: not then)."""
+    hits, out_of = METRICS[metric]
+    total = numbers[out_of] if numbers and (metric == "CR" or numbers["matured"]) else 0
+    if not total:
+        return None
+    return (numbers[hits] / total * 100, *interval(numbers[hits], total), total)
+
+
+def suggested(hypothesis: dict, numbers: dict | None) -> str | None:
+    """The result its numbers show against its target (VERDICTS' key): confirmed once even the CI's low end reaches
+    it, rejected once even the high end falls short, inconclusive in between; None without a target or data."""
+    target = hypothesis.get("target")
+    measured = measure(numbers, target["metric"]) if target else None
+    if measured is None:
+        return None
+    _, low, high, _ = measured
+    return "yes" if low >= target["value"] else "no" if high < target["value"] else "unclear"
+
+
+def goal_line(hypothesis: dict) -> str | None:
+    """Its target (H): «🎯 Цель: RR ≥ 5% (было по проекту 3.2%)»; None without one."""
+    target = hypothesis.get("target")
+    if not target:
+        return None
+    baseline = target.get("baseline")
+    return (f"🎯 Цель: {target['metric']} ≥ {target['value']:g}%"
+            + (f" (было по проекту {baseline:g}%)" if baseline is not None else ""))
+
+
+def result_line(hypothesis: dict, numbers: dict | None) -> str | None:
+    """Its target's metric now against it (D): «RR 4.1% (CI 2.9–5.6%, n=320) → пока 🤷 Inconclusive» («пока» while
+    open), or why there is nothing to judge by yet; None without a target."""
+    target = hypothesis.get("target")
+    if not target:
+        return None
+    measured = measure(numbers, target["metric"])
+    if measured is None:
+        wait = f"{ATTRIBUTION_DAYS} дн." if target["metric"] == "CR" else f"{REPLY_HOURS} ч"
+        return f"{target['metric']}: данных для итога ещё нет — считаются отправки старше {wait}"
+    value, low, high, total = measured
+    verdict = suggested(hypothesis, numbers)
+    so_far = "пока " if verdict == "unclear" and not hypothesis.get("closed") else ""
+    return f"{target['metric']} {value:.1f}% (CI {low:.1f}–{high:.1f}%, n={total}) → {so_far}{VERDICTS[verdict]}"
 
 
 def _day(at: str) -> str:
@@ -1042,20 +1546,24 @@ def _segments(runs: list[dict]) -> str:
 
 
 def _rate_cells(n: dict) -> str:
-    """Replied of counted | % | the 95% interval: a table's cells."""
+    """Replied/counted | RR % | its CI: a table's cells."""
     low, high = n["interval"]
-    return f"{n['replied']} из {n['counted']} | {n['rate']:.1f} | {low:.1f}–{high:.1f}"
+    return f"{n['replied']}/{n['counted']} | {n['rate']:.1f}% | {low:.1f}–{high:.1f}%"
 
 
 def _section(title: str, hypothesis: dict | None, runs: list[dict], numbers: dict | None) -> list[str]:
     lines = [f"## {title}", ""]
     if hypothesis is not None:
-        lines += [_quote(hypothesis["text"]), "", f"- **Статус:** {status(hypothesis)}"]
+        lines += [_quote(hypothesis["text"]), "", f"- **Этап:** {status(hypothesis, bool(runs), numbers)}"]
+        if hypothesis.get("parent"):
+            lines.append(f"- ↳ из #{hypothesis['parent']}")
+        if goal := goal_line(hypothesis):
+            lines.append(f"- {goal} · сейчас {result_line(hypothesis, numbers)}")
         if hypothesis.get("insight"):
-            lines.append(f"- **Вывод:** {hypothesis['insight']}")
+            lines.append(f"- **Insight:** {hypothesis['insight']}")
     if numbers:
-        lines.append(with_flags(f"- {summary(numbers)} · всего ответов {numbers['replied_all']} · "
-                                f"медиана до ответа {_hours(numbers['median'])}", numbers))
+        lines.append(with_flags(f"- {summary(numbers)} · Leads {numbers['leads']} · ответов всего "
+                                f"{numbers['replied_all']} · TTR {_hours(numbers['median'])}", numbers))
     else:
         lines.append("- Отправок пока нет.")
     lines.append("")
@@ -1070,7 +1578,12 @@ def _section(title: str, hypothesis: dict | None, runs: list[dict], numbers: dic
         for run in runs:  # what was planned, what went out (caps, privacy, Premium-only cut it), when
             sent = by_run[run["id"]]
             lines.append(f"- {_time(run['started']):%d.%m.%Y %H:%M} · сегмент: {run['segment']} · "
-                         f"отправлено {len(sent)} из {run['planned']}" + (f" · {_period(sent)}" if sent else ""))
+                         f"отправлено {len(sent)} из {run['planned']}" + (f" · {_period(sent)}" if sent else "")
+                         + (f" · 🚫 ограничений: {len(run['blocked'])}" if run.get("blocked") else "")
+                         + (f" · 🛑 остановлен: {run['stopped']}" if run.get("stopped") else "")
+                         + (" · ⏹ остановлен вручную" if run.get("cancelled") else ""))
+        if blocked := blocked_line(runs, numbers["sent"] if numbers else 0):
+            lines.append(f"- {blocked}")
         lines.append("")
         texts = list(dict.fromkeys(
             (label, variant["text"], variant.get("media", 0))
@@ -1106,7 +1619,7 @@ def who(entry: dict) -> str:
 
 def _dialog(send: dict) -> list[str]:
     """A person's dialog after the send: who, how soon they answered, then the messages both ways."""
-    refused = " — 🙅 отказ" if send["refused"] else ""
+    refused = f" — {NOT_INTERESTED}" if send["refused"] else ""
     stage = send["stage"] or {}
     if stage:
         refused += f" — {STAGES[stage['stage']]}" + (f" ({stage['reason']})" if stage.get("reason") else "")
@@ -1131,10 +1644,11 @@ def _payment(send: dict) -> str:
 
 
 def _breakdown(numbers: dict, title: str, column: str, key, names: dict[str, str], now: datetime,
-               money_cells: bool = False) -> list[str]:
+               money_cells: bool = False, blocks_cells: bool = False) -> list[str]:
     """Every send over all the hypotheses, by `key(send)` (a row each, the most sends first; None: no row) — one
     per hypothesis is noise: this shows a worker that drags any hypothesis down, a source whose people answer or pay.
-    `names`: how to name a key; `money_cells`: the payments' columns too."""
+    `names`: how to name a key; `money_cells`: the payments' columns too; `blocks_cells`: the workers' restrictions
+    per 1000 sends (_blocks) too."""
     grouped = defaultdict(list)
     for group in numbers.values():
         for send in group["sends"]:
@@ -1142,82 +1656,113 @@ def _breakdown(numbers: dict, title: str, column: str, key, names: dict[str, str
                 grouped[value].append(send)
     if not grouped:
         return []
-    extra = (" | Оплат | Доход на отправку", "|---|---") if money_cells else ("", "")
-    lines = [f"## {title}", "", f"| {column} | Отправлено | Ответили за {REPLY_HOURS} ч | % | 95% ДИ{extra[0]} |",
+    extra = (" | Customers | CR | RPS", "|---|---|---") if money_cells else ("", "")
+    if blocks_cells:
+        extra = (f"{extra[0]} | 🚫 на 1000", f"{extra[1]}|---")
+    lines = [f"## {title}", "", f"| {column} | Sent | Лиды за {REPLY_HOURS} ч | RR | CI{extra[0]} |",
              f"|---|---|---|---|---{extra[1]}|"]
     for value, sends in sorted(grouped.items(), key=lambda item: -len(item[1])):
         sends.sort(key=lambda s: s["at"])
         n = _numbers(sends, now)
-        paid = f" | {n['paid']} | {money(n['revenue'] / n['sent']) if n['paid'] else '—'}" if money_cells else ""
+        paid = (f" | {n['paid']} | {pct(n['paid'], n['sent'])} | "
+                f"{_rps(n)}") if money_cells else ""
+        if blocks_cells:
+            paid += f" | {n['blocks'] * 1000 / n['sent']:.1f}" if n["blocks"] else " | —"
         lines.append(f"| {_cell(names.get(value, value))} | {n['sent']} | {_rate_cells(n)}{paid} |")
     return lines + [""]
 
 
+def period_runs(runs: list[dict], sends: list[dict], since: datetime | None) -> list[dict]:
+    """The runs of the period from `since` (every one without it): started in it or with sends in it — 📈 Итоги' and
+    the 📄 report's alike."""
+    start = since.strftime(TIME_FORMAT) if since else ""
+    mailed = {send["run"] for send in sends if send["at"] >= start}
+    return [run for run in runs if run["started"] >= start or run["id"] in mailed]
+
+
 def report_md(home: str, project: str, earlier: int = 0, workers: dict[str, str] | None = None,
-              now: datetime | None = None) -> str:
+              now: datetime | None = None, since: datetime | None = None) -> str:
     """The project's outreach as Markdown: how to read it; a table of the hypotheses (whom each went to, when, its
     numbers); the workers over all of them; then each hypothesis — its runs, texts, the dialogs —, the runs under
     none. `earlier`: how many people were written to before these logs; `workers`: a session file's name -> how to
-    name the worker (its @username)."""
+    name the worker (its @username); `since`: the sends from then on (what they brought, whenever) against the
+    expenses entered from then on — only the hypotheses and runs with sends in it."""
     now = now or datetime.now()
-    state, numbers, workers = load(home), stats(home, now), workers or {}
+    state, numbers, workers = load(home), stats(home, now, since), workers or {}
+    hypotheses = [h for h in state["hypotheses"] if not since or h["id"] in numbers]
     runs = defaultdict(list)
-    for run in state["runs"]:
+    for run in period_runs(state["runs"], [send for group in numbers.values() for send in group["sends"]], since):
         runs[run.get("hypothesis")].append(run)
 
-    lines = [f"# Аутрич: {project} — отчёт на {now:%d.%m.%Y %H:%M}", "", "**Как читать**", "",
+    period = (f" за {(now - since).days} дн. (отправки с {since:%d.%m.%Y})" if since else "")
+    lines = [f"# Аутрич: {project} — отчёт{period} на {now:%d.%m.%Y %H:%M}", "",
+             *([f"Отправки с {since:%d.%m.%Y %H:%M} и всё, что они принесли — ответы и оплаты, когда бы они ни "
+                "поступили; Spend — расходы, внесённые с той же даты.", ""] if since else []),
+             "**Метрики**", "",
+             "| Метрика | Что это | Как считается |", "|---|---|---|",
+             *(f"| **{abbr}** | {name} | {formula} |" for abbr, name, formula in GLOSSARY), "",
+             "**Как читать**", "",
+             "- Гипотезы — циклы HADI, каждая буква — этап: H · Hypothesis — сформулирована по формуле "
+             f"{FORMULA}, с 🎯 целью (метрика и %, заданные до запуска; «было по проекту» — её значение тогда); "
+             "A · Action — под ней идут рассылки; D · Data — данных хватает для итога: доверительный интервал "
+             f"метрики целиком выше или ниже цели (RR и OR — по отправкам старше {REPLY_HOURS} ч, CR — старше "
+             f"{ATTRIBUTION_DAYS} дн.: ответы и оплаты по ним уже получены); I · Insights — итог подведён: "
+             "✅ Confirmed (даже нижняя граница CI не ниже цели), ❌ Rejected (даже верхняя ниже), 🤷 Inconclusive — "
+             "и вывод; «↳ из #N» — следующая гипотеза цикла.",
              "- Лид — ответ человека, кроме отказа («не интересно», «нет, спасибо», «не пишите» или 🙅 под ответом): "
-             "отказы — отдельной цифрой, в доле ответов (и в A/B) их нет. Ответ относится к последнему сообщению ему "
-             "от того же воркера.",
-             f"- «Ответили за {REPLY_HOURS} ч» — среди отправок старше {REPLY_HOURS} ч: у более свежих ответ ещё "
-             "может прийти (пока таких нет — среди всех, доля предварительная).",
-             "- 95% ДИ — доверительный интервал доли: если интервалы двух гипотез перекрываются, разница между "
-             f"ними может быть случайной. Меньше {MIN_SENDS} учтённых отправок — «мало данных».",
+             "отказы — отдельной цифрой (Not interested), в RR (и в A/B) их нет. Ответ относится к последнему "
+             "сообщению ему от того же воркера.",
+             f"- RR — среди отправок старше {REPLY_HOURS} ч: у более свежих ответ ещё может прийти (пока таких нет — "
+             "среди всех, RR предварительный).",
+             "- CI — доверительный интервал: если интервалы двух гипотез перекрываются, разница между ними может "
+             f"быть случайной. Меньше {MIN_SENDS} учтённых отправок — «мало данных».",
              "- Гипотезы честно сравнимы, только если у них один сегмент и близкий период: иначе разница может "
              "быть в аудитории или во времени, а не в тексте.",
              "- A/B-тест (🆎 при запуске рассылки) сравнивает два текста честно: каждому человеку случайно один, "
-             "каждый воркер шлёт оба. Тест — пара текстов: запуск с теми же двумя продолжает его. p < 0.05 — разница "
-             "не случайна; иначе отчёт скажет, сколько отправок нужно. «Лучше» — только когда у обоих вариантов "
+             "каждый воркер шлёт оба. Тест — пара текстов: запуск с теми же двумя продолжает его. Строка теста: "
+             "доля у A и B, Uplift (насколько B больше или меньше A), p и итог. p < 0.05 — разница не случайна; "
+             "иначе «не значимо» и сколько отправок нужно. 🏆 — только когда у обоих вариантов "
              f"по {MIN_SENDS} учтённых отправок, до того «предварительно»: тест, который смотрят каждый день и "
              "останавливают на первом «лучше», часто выбирает случайность. Меняйте одну вещь за раз; победитель — "
              "вариант A следующего теста (🏆 при 🆎). «Варианты ушли неравно» — отправок A и B заметно не поровну, "
              "хотя люди поделены пополам: Telegram режет один из текстов, и сравнение ненадёжно.",
-             "- «Прочитали» — две галочки у сообщения рассылки, замечены при проверке ответов (раз в 10–20 мин, "
-             "среди последних 100 чатов воркера: более ранние не видны, доля занижена одинаково для A и B).",
-             "- 🔗 «Вступили» — по пригласительной ссылке (t.me/+…) из текста рассылки, среди тех, кому она ушла; "
-             "собирает основной аккаунт-админ кнопкой «🚪 Вступления» в 📈 Итогах.",
-             "- 💰 — оплаты из Toolsy (сами, раз в час: все оплаты человека, если первая пришла в течение "
-             f"{ATTRIBUTION_DAYS} дней после отправки; главнее ручной отметки) или отмеченные кнопкой «💰 Оплатил» "
-             "под ответом или «💰 Отметить оплату» в 📈 Итогах; доход на отправку — сумма оплат на одно "
-             "сообщение. В «Оплатах» гипотезы — каждая: сумма, откуда, вариант, был ли ответ.",
-             "- Как читать воронку: больше прочитали — сработали превью и первая строка; прочитали одинаково, "
-             "ответили по-разному — тело и призыв; ответов мало, вступлений много — текст ведёт в канал, а не в "
-             "диалог; ответов или вступлений много, оплат мало — оффер или аудитория; мало прочитали у всех — "
-             "доставляемость (архив, спамблок воркеров), а не текст.",
-             f"- 🙈 «Не прочитали за {UNSEEN_DAYS} дн.» — сообщение так и не прочитано: человек скорее всего "
+             "- OR — две галочки у сообщения рассылки, замечены при проверке ответов (раз в 10–20 мин, "
+             "среди последних 100 чатов воркера: более ранние не видны, OR занижен одинаково для A и B).",
+             "- 🔗 JR — по пригласительной ссылке (t.me/+…) из текста рассылки, среди тех, кому она ушла; "
+             "собирает личный аккаунт — админ чата — кнопкой «🚪 Вступления» в 📈 Итогах.",
+             "- 💰 Customers — оплатившие: оплаты из Toolsy (сами, раз в час: все оплаты человека, если первая "
+             f"пришла в течение {ATTRIBUTION_DAYS} дней после отправки; главнее ручной отметки) или отмеченные "
+             "кнопкой «💰 Оплата» под ответом или «💰 Отметить оплату» в 📈 Итогах. В «Оплатах» гипотезы — каждая: "
+             "сумма, откуда, вариант, был ли ответ.",
+             "- Как читать воронку: выше OR — сработали превью и первая строка; OR одинаковый, RR разный — тело и "
+             "призыв (это и показывает RTR); RR низкий, JR высокий — текст ведёт в канал, а не в диалог; RR или JR "
+             "высокие, CR низкий — оффер или аудитория; OR низкий у всех — доставляемость (архив, спамблок "
+             "воркеров), а не текст. Итог сравнивают по RPS: он учитывает и ответы, и оплаты.",
+             "- ROI: Profit = Revenue − Spend, ROI = Profit / Spend. Окупаемость: CAC меньше LTV; лимит на лида — "
+             "CPL не выше RPL.",
+             f"- 🙈 Unread {UNSEEN_DAYS}d — сообщение так и не прочитано: человек скорее всего "
              "заблокировал воркера или убрал чат в архив (Telegram об этом не говорит и считает сообщение "
              "доставленным). Их много у одного воркера — проверьте его на спамблок.",
              "- В диалогах: ← пишет человек, → отвечает воркер (🤖 — автоответ).", ""]
-    if earlier:
+    if earlier and not since:
         lines += [f"До учёта гипотез рассылка написала {earlier} людям — в отчёт они не входят.", ""]
 
     lines += ["## Сводка", "",
-              f"| # | Гипотеза | Статус | Сегмент | Период | Отправлено | Прочитали % | Ответили за {REPLY_HOURS} ч | "
-              "% | 95% ДИ | Всего ответов | Вступили % | Оплат | Доход на отправку | Пометки |",
-              "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+              f"| # | Гипотеза | Статус | Сегмент | Период | Sent | OR | Лиды за {REPLY_HOURS} ч | RR | CI | Leads | "
+              "JR | Customers | CR | RPS | Пометки |",
+              "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
 
     def row(n: dict | None, segment_runs: list[dict]) -> str:
         head = f"{_cell(_segments(segment_runs))} | {_period(n['sends']) if n else '—'}"
         if not n:
-            return f"{head} | 0 | — | — | — | — | 0 | — | 0 | — | нет отправок"
-        read = f"{n['read'] / n['readable'] * 100:.1f}" if n["readable"] else "—"
-        joined = f"{n['joined'] / n['linked'] * 100:.1f}" if n["linked"] else "—"
-        per_send = money(n["revenue"] / n["sent"]) if n["paid"] else "—"
-        return (f"{head} | {n['sent']} | {read} | {_rate_cells(n)} | {n['replied_all']} | {joined} | {n['paid']} | "
-                f"{per_send} | {flags(n)}")
+            return f"{head} | 0 | — | — | — | — | 0 | — | 0 | — | — | нет отправок"
+        return (f"{head} | {n['sent']} | {pct(n['read'], n['readable'])} | {_rate_cells(n)} | {n['leads']} | "
+                f"{pct(n['joined'], n['linked'])} | {n['paid']} | {pct(n['paid'], n['sent'])} | {_rps(n)} | "
+                f"{flags(n)}")
 
-    for hypothesis in state["hypotheses"]:
-        lines.append(f"| {hypothesis['id']} | {_cell(hypothesis['text'])} | {status(hypothesis)} | "
+    for hypothesis in hypotheses:
+        shown = status(hypothesis, bool(runs[hypothesis["id"]]), numbers.get(hypothesis["id"]))
+        lines.append(f"| {hypothesis['id']} | {_cell(hypothesis['text'])} | {shown} | "
                      f"{row(numbers.get(hypothesis['id']), runs[hypothesis['id']])} |")
     if None in numbers:
         lines.append(f"| — | {NO_HYPOTHESIS} | — | {row(numbers[None], runs[None])} |")
@@ -1227,10 +1772,13 @@ def report_md(home: str, project: str, earlier: int = 0, workers: dict[str, str]
         # where the people were found (the base's channel or group; sends before it was kept have none): whose
         # audience answers and pays — which to collect more of
         lines += _breakdown(numbers, "Источники (каналы, все гипотезы)", "Канал / группа",
-                            lambda send: send.get("source"), {}, now, money_cells=True)
-    lines += _economy_section(numbers, state, *project_economy(home, numbers, now), now)
+                            lambda send: send.get("source"), {}, now, money_cells=True, blocks_cells=True)
+        # whether the Premium people, mailed first (rank), do answer and pay more; sends of no known Premium left out
+        lines += _breakdown(numbers, "Premium и остальные (все гипотезы)", "Аудитория",
+                            lambda send: send.get("premium"), PREMIUM_NAMES, now, money_cells=True)
+    lines += _economy_section(numbers, state, *project_economy(home, numbers, now, since), now)
 
-    for hypothesis in state["hypotheses"]:
+    for hypothesis in hypotheses:
         lines += _section(f"Гипотеза #{hypothesis['id']}", hypothesis, runs[hypothesis["id"]],
                           numbers.get(hypothesis["id"]))
     if None in numbers or runs[None]:

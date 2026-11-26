@@ -154,8 +154,8 @@ def test_participants_merges_commenters_and_reactors(tmp_path):
 
     # anonymous comment (ID None), channel (negative ID) and user 12 (no access hash) dropped
     assert set(p.index) == {5, 9}
-    assert list(read_table(out).columns) == ["ID", "Username", "Access Hash", "Name",
-                                             "Comments", "Reactions", "Messages", "Total", "Last Active", "Group"]
+    assert list(read_table(out).columns) == ["ID", "Username", "Access Hash", "Name", "Comments", "Reactions",
+                                             "Messages", "Total", "Last Active", "Group", "Premium"]
     assert p.loc[5, "Access Hash"] == -8712345678901234567  # exact int64, from the comment
     assert p.loc[9, "Access Hash"] == 42
     assert (p.loc[5, "Comments"], p.loc[5, "Reactions"], p.loc[5, "Total"]) == (1, 2, 3)
@@ -425,6 +425,33 @@ def test_participants_keep_when_and_where_each_was_last_active_the_freshest_firs
     assert list(p["Group"][:3]) == ["@new", "@react", "@old"] and pd.isna(p["Last Active"][3])
 
 
+def test_participants_are_premium_if_seen_with_it_anywhere(tmp_path):
+    """Premium from a message, a comment or a reaction (the mailing writes to them first); a file scraped before it
+    was kept has none: not Premium."""
+    import json
+
+    src = tmp_path / "x_posts.parquet"
+
+    def comment(pid, premium=None):
+        return {"Type": "comment", "Comment Author ID": pid, "Comment Author Username": f"u{pid}",
+                "Comment Author Access Hash": pid * 10, "Comment Author Name": "",
+                **({} if premium is None else {"Comment Author Premium": premium})}
+
+    pd.DataFrame({"Group": ["@g", "@g"], "Message ID": [1, 2],
+                  "Comments List": [json.dumps([comment(7, True), comment(8, False), comment(9)]),
+                                    json.dumps([comment(7, False)])],
+                  "Author ID": [8, 10], "Author Username": ["u8", "u10"],
+                  "Author Access Hash": pd.array([80, 100], dtype="Int64"), "Author Name": ["", ""],
+                  "Author Premium": [False, True],
+                  "Date": pd.to_datetime(["2026-04-01 12:00:00", "2026-05-02 00:00:00"])}).to_parquet(src)
+    pd.DataFrame({"Reactor ID": [8, 11], "Reactor Username": ["u8", "u11"],
+                  "Reactor Access Hash": pd.array([80, 110], dtype="Int64"), "Reactor Name": ["", ""],
+                  "Reactor Premium": [True, False]}).to_parquet(tmp_path / "x_reactors.parquet")
+
+    p = read_table(participants(str(src), str(tmp_path / "people.parquet"))).set_index("ID")
+    assert {pid: bool(p.loc[pid, "Premium"]) for pid in p.index} == {7: True, 8: True, 9: False, 10: True, 11: False}
+
+
 def test_filter_ignores_case(tmp_path):
     """As the scrape's own keyword filter: «крипта» finds a post that starts with «Крипта»."""
     pd.DataFrame({"Content": ["Крипта растёт", "погода", None]}).to_parquet(tmp_path / "in.parquet")
@@ -519,7 +546,7 @@ def test_the_combine_tool_s_hint_reaches_telegram_as_valid_html(monkeypatch):
     text, markup = callback.message.shown[0]
     # «<имя>» unescaped is an unknown tag to Telegram: the message would never be sent
     assert "&lt;имя&gt;_posts_combined" in text and "<имя>" not in text
-    assert "Нажмите кнопку" not in text and button_texts(markup) == ["✖️ Отмена"]  # no button to press
+    assert "Нажмите кнопку" not in text and button_texts(markup) == ["⬅️ К утилитам", "✖️ Отмена"]  # no file to press
 
 
 def test_the_analysis_menu_leads_back_to_its_own_project():
@@ -528,6 +555,6 @@ def test_the_analysis_menu_leads_back_to_its_own_project():
     msg = Message()
     asyncio.run(analysis.analysis_project(msg, State(), ns(name="P", id=7)))
     text, markup = msg.shown[0]
-    assert text.startswith(f"📁 <b>P</b> › <b>{COLLECT}</b> › <b>🔬 Анализ</b>")
+    assert text.startswith(f"📁 <b>P</b> › <b>{COLLECT}</b> › <b>🔬 Анализ файлов</b>")
     back = NavCB.unpack(markup.inline_keyboard[-1][0].callback_data)
     assert (back.screen, back.project) == (COLLECT, 7)  # never whichever project is current later

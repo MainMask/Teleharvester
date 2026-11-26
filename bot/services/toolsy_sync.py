@@ -1,5 +1,5 @@
 """💰 Payments from Toolsy (modules/toolsy.py) into every project's hypotheses (modules/outreach.sync_payments): by
-itself every hour, and by 💳 Оплаты Toolsy (📈 Итоги) at once. Each project takes the payments of its Toolsy
+itself every hour, and by 💳 Сверить Toolsy (📈 Итоги) at once. Each project takes the payments of its Toolsy
 projects (🔗 Проекты Toolsy: modules/toolsy.projects_for); a person two projects would take goes to the one whose send
 came later (outreach.claims). Each sync tells every admin each payment new,
 renewed or refunded, and once that the payments are not got (a wrong key, Toolsy down) — and once that they are
@@ -11,7 +11,7 @@ from datetime import datetime
 
 from bot.services import periodic
 from bot.services.admins import tell
-from bot.services.screens import head, project_label
+from bot.services.screens import fold, head, project_label
 from modules import outreach, toolsy
 
 log = logging.getLogger(__name__)
@@ -100,13 +100,13 @@ def changes_text(changes: list[dict]) -> str:
 
 
 def summary(payments: list[dict], matched: int, changes: list[dict]) -> str:
-    """A project's sync, for the screen: the counts, the changes, a warning of currencies mixed."""
+    """A project's sync, for the screen: the counts, the changes, a warning of payments not in rubles."""
     text = (f"💰 Toolsy: оплат в проектах Toolsy {len(payments)}, из них от получателей рассылки: {matched} чел., "
             f"новых и изменённых: {len(changes)}.")
     if changes:
         text += "\n" + changes_text(changes)
-    if len(currencies := sorted({p["currency"] for p in payments if p["currency"]})) > 1:
-        text += f"\n⚠️ Оплаты в разных валютах ({', '.join(currencies)}): суммы сложены как есть."
+    if other := sorted({p["currency"] for p in payments if p["currency"] and p["currency"] != "RUB"}):
+        text += f"\n⚠️ Оплаты в {', '.join(other)} посчитаны как рубли: бот считает всё в рублях."
     return text
 
 
@@ -128,8 +128,8 @@ async def run_round(bot, workspaces, admins):
         log.warning("Toolsy payments not got: %s", _why(err))
         if not _failing:
             _failing = True
-            await tell(bot, admins, f"⚠️ Оплаты из Toolsy не получены: {html.escape(_why(err))}. "
-                                    "Пробую каждый час; ключ — TOOLSY_API_KEY в .env.")
+            await tell(bot, admins, f"⚠️ Оплаты из Toolsy не получены: {html.escape(_why(err))}.\n\n"
+                                    + fold("Пробую каждый час; ключ — TOOLSY_API_KEY в .env."), parse_mode="HTML")
         return
     if _failing:
         _failing = False

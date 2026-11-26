@@ -27,6 +27,12 @@ async def first_free(session, candidates, used):
     return None
 
 
+def candidates(base):
+    """base, then base + a random 2-4 digit suffix (e.g. CitadelCurator24) (and the suffixes aren't a tell-tale
+    1,2,3,…): first_free's candidates, for a worker's username and its channel's (functions/set_personal_channel.py)."""
+    return (base, *(f"{base}{random.randrange(10, 10000)}" for _ in range(MAX_ATTEMPTS)))
+
+
 class ChangeUsernameFunc(TelethonFunction):
     """Change usernames"""
 
@@ -35,10 +41,8 @@ class ChangeUsernameFunc(TelethonFunction):
               ".txt со списком username, по одному на строку: воркеры получат их по порядку.")
 
     async def generate_username(self, session, base, used):
-        """First free of base, then base + a random 2-4 digit suffix (e.g. CitadelCurator24) (and the
-        suffixes aren't a tell-tale 1,2,3,…)."""
-        return await first_free(session, (base, *(f"{base}{random.randrange(10, 10000)}"
-                                                  for _ in range(MAX_ATTEMPTS))), used)
+        """The first free of candidates(base)."""
+        return await first_free(session, candidates(base), used)
 
     async def change(self, session, report, username=None, base=None, used=None):
         async with self.storage.ainitialize_session(session):
@@ -81,8 +85,8 @@ class ChangeUsernameFunc(TelethonFunction):
 
             if len(usernames) < len(self.sessions):
                 await report(
-                    f"[!] usernames в файле: {len(usernames)}, аккаунтов: {len(self.sessions)} — "
-                    f"{len(self.sessions) - len(usernames)} аккаунт(ов) без имени будут пропущены"
+                    f"[!] usernames в файле: {len(usernames)}, воркеров: {len(self.sessions)} — "
+                    f"{len(self.sessions) - len(usernames)} воркер(ов) без имени будут пропущены"
                 )
             pairs = dict(zip(self.sessions, usernames))  # accounts beyond the file are skipped
             await self.run_sequential(

@@ -9,7 +9,7 @@ from aiogram.types import CallbackQuery, Message
 
 from bot.callbacks import ChoiceCB
 from bot.keyboards.common import cancel_kb, choice_kb, page_of, paged_kb, stop_kb
-from bot.routers._common import pick_from, require_text, send_chunked, stale_tap
+from bot.routers._common import ask_again, pick_from, require_text, send_chunked, stale_tap
 from bot.routers.scraping import common
 from bot.services import scraping
 from bot.services.delegation import WorkerPool
@@ -78,7 +78,7 @@ async def _ask_channel(message: Message, state: FSMContext, pool: WorkerPool, pe
     bad = [info.problem is not None for info in infos] if infos else [False] * len(channels)
     if window:
         span = f"{_ddmmyyyy(window[0])}–{_ddmmyyyy(window[1])}"
-        text = (f"Каналы из файла — кнопка сразу запустит проверку за период скрапа ({span}).\n"
+        text = (f"Каналы из файла — кнопка сразу запустит проверку за период парсинга ({span}).\n"
                 "Другой канал или другие даты — пришлите канал текстом:")
         labels = [f"{'⚠️' if b else '▶️'} {name} · {span}" for name, b in zip(names, bad)]
     else:
@@ -150,7 +150,7 @@ async def verify_channel(message: Message, state: FSMContext, pool: WorkerPool, 
     if channel is None:
         return
     if bad_channels([channel]):
-        await message.answer(f"{bad_channels_text([channel])} Пришлите канал ещё раз:")
+        await ask_again(message, f"{bad_channels_text([channel])} Пришлите канал ещё раз:")
         return
     await state.update_data(channel=channel)
     project = (await state.get_data()).get("only_project")
@@ -176,7 +176,7 @@ async def verify_run(message: Message, state: FSMContext, pool: WorkerPool, pers
 
     data = await state.get_data()
     if parse_date(data["date_min"]) > parse_date(date_max, end_of_day=True):  # the step stays, as the scrape's
-        await message.answer(common.DATES_REVERSED)
+        await ask_again(message, common.DATES_REVERSED)
         return
     await state.clear()
     await _run_verify(message, scrapes, pool, common.run_account(pool, personal, data.get("account", "")),
@@ -249,14 +249,14 @@ async def _run_verify(message: Message, scrapes: JobManager, pool: WorkerPool, a
 
     if wrote:
         await common.send_files(message.bot, message.chat.id, [output])
-        await common.to_collect(message, "✅ Верификация завершена: пропущенные посты — в файле выше.", scrapes)
+        await common.to_collect(message, "✅ Поиск пропусков завершён: пропущенные посты — в файле выше.", scrapes)
     elif interrupted and stop.is_set() and not common.shutting_down:
-        await common.to_collect(message, "⏹ Верификация остановлена.", scrapes)
+        await common.to_collect(message, "⏹ Поиск пропусков остановлен.", scrapes)
     elif interrupted:
         if not common.shutting_down:  # else the bot is going down: nothing to tell
-            await common.to_collect(message, "⚠️ Верификация прервана, повторите.", scrapes)
+            await common.to_collect(message, "⚠️ Поиск пропусков прерван, повторите.", scrapes)
     else:
-        await common.to_collect(message, "✅ Верификация завершена: пропущенных постов не найдено.", scrapes)
+        await common.to_collect(message, "✅ Поиск пропусков завершён: пропущенных постов не найдено.", scrapes)
 
 
 common.FLOW_NEXT["verify"] = _ask_posts_file

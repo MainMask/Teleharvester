@@ -8,6 +8,7 @@ from types import SimpleNamespace as ns
 
 import pytest
 
+from bot.services import lists
 from bot.callbacks import AccountBaseCB, NavCB, WarmupCB
 from bot.routers import spamblock
 from bot.routers import warmup as router
@@ -15,8 +16,8 @@ from bot.routers.accounts import base, proxies, upload
 from bot.services import warmup_daily
 from bot.services.jobs import JobManager, busy
 from bot.services.workspaces import delete_workers
-from modules import restricted_workers, warmup
-from modules.registry import WARMUP
+from modules import flood_quarantine, restricted_workers, warmup
+from modules.registry import WARMUP, WARMUP_STEPS
 
 import conftest
 from fakes import Callback, Message, State, button_texts
@@ -79,7 +80,7 @@ def test_a_setting_s_button_shows_its_next_value_in_place_and_daily_reports_to_i
     asyncio.run(router.setting_next(callback, WarmupCB(action="set", value="daily", project=3), pool, IDLE,
                                     ns(project_id=3)))
     text, markup = callback.message.edits[-1]
-    assert "🗓 Ежедневно: ✅ вкл" in button_texts(markup) and "🔥 Прогрев" in text and "✅ Прогрето 0 из 1\n" in text
+    assert "🗓 Автозапуск: ✅ вкл" in button_texts(markup) and "🔥 Прогрев" in text and "✅ Прогрето 0 из 1\n" in text
     assert "🔄 Обновить" in button_texts(markup) and warmup.load_settings(conftest.home())["chat"] == 55
     assert any(f"🗓 Автозапуск: {when}" in text for when in ("сегодня ~", "завтра"))
     # a step's button: the steps' screen again, the step's mode cycled
@@ -132,7 +133,7 @@ def test_deleting_skips_the_busy_and_drops_the_state_of_the_rest():
     warmup.update(a, status=warmup.FAILED)
     deleted, failed = asyncio.run(delete_workers(_Pool(storage, busy=[b]), [a, b]))
     assert len(deleted) == 1 and [why for _, why in failed] == [
-        "занят задачей или незавершённым скрапом — удалите после их окончания"]
+        "занят задачей или незавершённым парсингом — удалите после их окончания"]
     assert not os.path.exists(a) and os.path.exists(b) and storage.forgotten == [a]
     assert restricted_workers.load() == [b] and warmup.load_state() == {}
 
@@ -159,11 +160,13 @@ def test_a_category_s_zip_holds_its_session_files():
     # the format first, in place: the archive not sent yet
     text, markup = callback.message.edits[-1]
     assert "в каком формате?" in text and callback.message.documents == []
-    assert button_texts(markup) == ["📦 .session + .json", "📦 .jsession", "✖️ Отмена"]
+    assert button_texts(markup) == ["📦 .session + .json", "📦 .jsession", "⬅️ Назад"]
     asyncio.run(base.category_zip(callback, AccountBaseCB(action="zip", value=warmup.WARMED, project=3,
                                                           fmt="jsession"), _Pool(storage), ns(project_id=3)))
     document = callback.message.documents[0]
     assert zipfile.ZipFile(io.BytesIO(document.data)).namelist() == ["a.session"]
+    text, markup = callback.message.edits[-1]  # the question says it is sent: no format left to pick, ⬅️ only
+    assert text.startswith("✅ Архив") and button_texts(markup) == ["⬅️ Назад"]
 
 
 def _key() -> str:
@@ -349,7 +352,8 @@ def test_the_reset_and_a_category_s_deletion_are_asked_in_their_screen_s_place()
     asyncio.run(base.delete_ask(delete, AccountBaseCB(action="del", value=warmup.NEW, project=3), State(),
                                 _Pool(storage), ns(project_id=3)))
     [(text, markup)] = delete.message.edits
-    assert text.startswith("<b>🗑 Удалить</b> файлы сессий категории 🆕 Новые (1)") and delete.message.answers == []
+    assert text.startswith("<b>🗑 Удалить все</b> — файлы сессий категории 🆕 Новые (1)")
+    assert delete.message.answers == []
     # ↩️ opens the category again in its place
     assert AccountBaseCB.unpack(markup.inline_keyboard[0][1].callback_data) == AccountBaseCB(
         action="cat", value=warmup.NEW, project=3)
@@ -404,7 +408,7 @@ def test_a_category_s_deletion_deletes_only_the_accounts_it_asked_about():
     again = _callback()  # the same «Да» a second time: asked about nothing now
     asyncio.run(base.delete_run(again, AccountBaseCB(action="delok", value=warmup.NEW, project=3), state, pool,
                                 project))
-    assert again.alerts == ["Подтверждение устарело — откройте категорию заново."] and os.path.exists(later)
+    assert again.alerts == ["Подтверждение устарело — нажмите «🗑 Удалить все» заново."] and os.path.exists(later)
 
 
 def test_a_confirmation_asked_in_an_old_screen_s_place_is_as_old_as_its_question():
@@ -421,12 +425,12 @@ def test_the_warmup_s_run_comes_first_marked_risky_in_the_text_and_its_region_is
     from bot.services.jobs import JobManager
 
     text, markup = router._warmup_view(_Pool(_Storage(["a.session"])), JobManager(), 0)
-    assert text.startswith("<b>🔥 Прогрев</b>\n") and "<b>▶️ Прогреть</b> ⚠️" in text
+    assert text.startswith("<b>🔥 Прогрев</b>\n") and "<b>▶️ Прогреть сейчас</b> ⚠️" in text
     # its own buttons between its function and the screen it opens, in the text in the same order; 🔄 by ⬅️
-    assert button_texts(markup) == ["▶️ Прогреть", "📅 Дней: 14", "🧵 Потоков: 1", "🗓 Ежедневно: ⭕ выкл",
-                              "♻️ Сбросить прогрев", "🧩 Шаги ›", "🔄 Обновить", "⬅️ Назад"]
+    assert button_texts(markup) == ["▶️ Прогреть сейчас", "📅 Дней: 14", "🧵 Потоков: 1", "🗓 Автозапуск: ⭕ выкл",
+                              "♻️ Сбросить прогрев", "🧩 Шаги прогрева ›", "🔄 Обновить", "⬅️ Назад"]
     assert [b.text for b in markup.inline_keyboard[-1]] == ["🔄 Обновить", "⬅️ Назад"]
-    assert text.index("▶️ Прогреть") < text.index("<b>📅 Дней</b>") < text.index("<b>🧩 Шаги</b>")
+    assert text.index("▶️ Прогреть сейчас") < text.index("<b>📅 Дней</b>") < text.index("<b>🧩 Шаги прогрева</b>")
     # 🌍 is 🛠 Управление's: here only said
     assert "🇷🇺 Регион: СНГ (RU) — меняется в «🛠 Управление»" in text
 
@@ -440,25 +444,28 @@ def test_the_list_s_categories_open_their_accounts_cards_and_a_card_goes_back_to
     warmup.update(a, status=warmup.WARMED)
     pool, state, screen, workspace = _Pool(storage), State(), Message(chat_id=55), ns(project_id=3)
     asyncio.run(base.list_screen(screen, state, False, pool, workspace, None))
-    # 📋 Список: its checks (with workers) together, the move and the batches, the categories with accounts only, the
-    # whole base's ZIP, 🔄 and ⬅️
+    # 📋 Все аккаунты: its checks (with workers) together, the move and the batches, the categories with accounts only,
+    # the whole base's ZIP, 🔄 and ⬅️
     assert [[b.text for b in row] for row in screen.answers[0][1].inline_keyboard] == [
-        ["📡 Опросить", "🩺 SpamBot"], ["↪️ Перенести", "🏷 Партии"], ["🆕 Новые · 1", "✅ Прогреты · 1"],
-        ["📦 Все аккаунты"], ["🔄 Обновить", "⬅️ Назад"]]
+        ["📡 Опрос профилей", "🩺 Ограничения"], ["↪️ Перенести", "🏷 Партии"], ["🆕 Новые · 1", "✅ Прогреты · 1"],
+        ["📦 Скачать все (ZIP)"], ["🔄 Обновить", "⬅️ Назад"]]
     text = screen.answers[0][0]
-    assert text.index("<i>Проверка</i>") < text.index("📡 Опросить") < text.index("🩺 SpamBot") \
+    assert text.index("<i>Проверка</i>") < text.index("📡 Опрос профилей") < text.index("🩺 Ограничения") \
         < text.index("↪️ Перенести") < text.index("🏷 Партии") < text.index("Категории")
     assert "<b>Категории</b>" in screen.answers[0][0]
 
+    for _ in range(flood_quarantine.COUNT):
+        flood_quarantine.record(a)
     callback = _callback()
     asyncio.run(base.category_open(callback, AccountBaseCB(action="cat", value=warmup.WARMED, project=3), state, pool,
                                    workspace, None))
     text, markup = callback.message.edits[-1]  # in the screen's place
-    assert "<b>✅ Прогреты</b>: 1\n\n• a.session" in text
-    assert button_texts(markup) == ["🤖 a.session", "📦 Скачать ZIP", "🗑 Удалить", "⬅️ Назад"]
-    key = f"0.{state.data['acc_token']}"
+    assert "<b>✅ Прогреты</b>: 1\n\n• a.session" in text and "· 🧊 карантин до " in text
+    assert button_texts(markup) == ["🤖 a.session", "📦 Скачать ZIP", "🗑 Удалить все", "⬅️ Назад"]
+    key = f"0.{lists.get(55, 'acc')['token']}"
     asyncio.run(card.account_card(callback, ChoiceCB(scope="acc", value=key), state, pool, None))
     assert callback.message.edits[-1][0].startswith("<b>🤖 Воркер: a.session</b>")
+    assert "🧊 карантин по флуду до " in callback.message.edits[-1][0]
     asyncio.run(card.account_action(callback, ChoiceCB(scope="acc_act", value=f"list.{key}"), state, pool, None))
     assert callback.message.edits[-1] == (text, markup)  # ⬅️ Назад: the category again, its buttons too
 
@@ -509,7 +516,7 @@ def test_the_personal_accounts_are_a_button_of_the_list_with_their_cards():
     asyncio.run(base.list_screen(screen, state, False, pool, workspace, personal))
     # no file: nothing to zip, no category
     texts, text = button_texts(screen.answers[0][1]), screen.answers[0][0]
-    assert texts == ["🏷 Партии", "👤 Личные · 1", "🔄 Обновить", "⬅️ Назад"] and "Категории" not in text \
+    assert texts == ["🏷 Партии", "👤 Личные · 1 · все проекты", "🔄 Обновить", "⬅️ Назад"] and "Категории" not in text \
         and "Аккаунтов нет" not in text
     callback = _callback()
     asyncio.run(base.category_open(callback, AccountBaseCB(action="cat", value=base.PERSONAL, project=3), state, pool,
@@ -554,7 +561,7 @@ def test_the_days_and_the_threads_are_typed_and_any_number_from_one_is_taken(fie
     pool, state, callback = _Pool(_Storage(["a.session"])), _FormState(), _callback()
     assert f"{name}: {current}" in button_texts(router._warmup_view(pool, JobManager(), 3)[1])
     asyncio.run(router.number_ask(callback, WarmupCB(action="number", value=field, project=3), state, pool))
-    prompt, _ = callback.message.answers[-1]
+    prompt, _ = callback.message.edits[-1]  # in the screen's place
     assert prompt.startswith(f"<b>{name}</b> — сейчас <b>{current}</b>") and state.state == SetWarmupNumber.value
     assert origin(SetWarmupNumber.value.state, {}) == WARMUP  # its ✖️: back to 🔥 Прогрев
 
@@ -597,10 +604,41 @@ def _busy_slot() -> JobManager:
     lambda cb, pool, manager: router.warmup_run(cb, pool, {}, manager),
     lambda cb, pool, manager: spamblock.run_status(cb, pool, {}, manager, None),
     lambda cb, pool, manager: proxies.proxy_start(cb, State(), pool, manager),
-    lambda cb, pool, manager: upload.files_start(cb, State(), manager),
+    lambda cb, pool, manager: upload.files_start(cb, State(), manager, pool),
 ], ids=["warmup", "spamblock", "proxy", "files"])
 def test_a_button_tapped_while_the_slot_is_busy_says_so_in_a_pop_up(tap):
     callback = _callback()
     asyncio.run(tap(callback, _Pool(_Storage(["a.session"])), _busy_slot()))
     assert callback.alerts == [BUSY]
     assert callback.message.answers == [] and callback.message.edits == []
+
+
+def test_the_channel_step_turns_on_only_with_its_post_and_a_comment_s_link_is_no_post():
+    from bot.states import SetWarmupPost, origin
+
+    pool = _Pool(_Storage(["a.session"]))
+    settings = lambda: warmup.load_settings(conftest.home())  # noqa: E731
+    assert settings()["steps"]["channel"] == warmup.OFF  # off by default: it needs its post
+    callback = _callback()
+    asyncio.run(router.setting_next(callback, WarmupCB(action="set", value="channel", project=3), pool, IDLE,
+                                    ns(project_id=3)))
+    assert "Сначала задайте пост для канала" in callback.alert and settings()["steps"]["channel"] == warmup.OFF
+
+    state = _FormState()
+    asyncio.run(router.post_ask(_callback(), state, pool))
+    assert state.state == SetWarmupPost.link
+    assert origin(SetWarmupPost.link.state, {}) == WARMUP_STEPS  # ✖️: back where its 🔗 Пост is
+    comment = _Typed("https://t.me/src/5?comment=2")
+    asyncio.run(router.post_typed(comment, state, pool, ns(project_id=3)))
+    assert "не на комментарий" in comment.answers[-1][0] and settings()["channel_post"] == ""
+
+    typed = _Typed("https://t.me/src/5")
+    asyncio.run(router.post_typed(typed, state, pool, ns(project_id=3)))
+    text, markup = typed.answers[-1]
+    assert text.startswith("✅ Пост для канала: https://t.me/src/5") and "🔗 Пост" in button_texts(markup)
+    assert settings()["channel_post"] == "https://t.me/src/5" and state.state is None
+
+    callback = _callback()
+    asyncio.run(router.setting_next(callback, WarmupCB(action="set", value="channel", project=3), pool, IDLE,
+                                    ns(project_id=3)))
+    assert settings()["steps"]["channel"] == warmup.ON and "✅ 📺 Канал" in button_texts(callback.message.edits[-1][1])

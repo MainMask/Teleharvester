@@ -21,11 +21,12 @@ from scraper.channels import CHAT_FORMAT
 
 STALE_LIST = f"Кнопка устарела — откройте {PROJECTS} заново."
 CHANNELS_ASK = (f"Пришлите каналы или группы через запятую ({CHAT_FORMAT}).\n"
-                "Их названия проверятся при скрапе, на выбранном для него аккаунте.")
+                "Их названия проверятся при парсинге, на выбранном для него аккаунте.")
 NEW_PROJECT = "➕ Новый проект"
-FROM_SCRAPE = "📥 Из готового скрапа"  # a project made of a finished scrape's files
+FROM_SCRAPE = "📥 Из готового парсинга"  # a project made of a finished scrape's files
 # a project without channels: by its button under the channels' prompt, never typed
-NO_CHANNELS = {"new": (Projects.channels, "📭 Без каналов"), "edit": (Projects.edit, "📭 Убрать все каналы")}
+NO_CHANNELS = {"new": (Projects.channels, "📭 Без каналов"), "edit": (Projects.edit, "📭 Убрать все каналы"),
+               "edit_ok": (Projects.edit, "📭 Да, убрать все")}  # the channels dropped: asked first
 
 
 def channels_kb(step: str):
@@ -75,11 +76,13 @@ async def show_list(message: Message, state: FSMContext, note: str = "", edit: b
     await state.clear()
     await state.update_data(project_names=[p.name for p in items])  # buttons carry an index into this
     if items:
-        text = f"{screens.title_line(PROJECTS)} — у каждого свои аккаунты, прокси и база. ⏸ — есть незавершённый скрап."
+        text = (f"{screens.title_line(PROJECTS)}\n\n"
+                + screens.fold("У каждого проекта свои аккаунты, прокси и база. ⏯ — есть незавершённый парсинг: его "
+                               "можно продолжить."))
     else:
-        text = (f"{screens.title_line(PROJECTS)} — пока ни одного. У проекта свои аккаунты и прокси и своя "
-                "аудитория: каналы для скрапа, участники групп или список. Готовые файлы скрапа станут проектом через "
-                f"«{FROM_SCRAPE}».")
+        text = (f"{screens.title_line(PROJECTS)} — пока ни одного.\n\n"
+                + screens.fold("У проекта свои аккаунты и прокси и своя аудитория: каналы для парсинга, участники "
+                               f"групп или список. Готовые файлы парсинга станут проектом через «{FROM_SCRAPE}»."))
     listed = paged_kb("prj", [(project_card.label(p), str(i)) for i, p in enumerate(items)], page)
     actions = [(NEW_PROJECT, "new")]
     if scraped_files.scrape_names(limit=1):  # which of them can be a project: asked on the button

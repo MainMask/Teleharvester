@@ -113,13 +113,13 @@ class Broadcast(TelethonFunction):
                 )
                 self._stickers[id(session)] = stickers.documents
             documents = self._stickers[id(session)]
-            await self.safe_call(lambda: session.send_file(peer, random.choice(documents)))
+            await self.safe_call(lambda: session.send_file(peer, random.choice(documents)), session)
 
         await rich_message.send(session, peer, content, self.safe_call, report=report, **kwargs)
 
     def configure(self, choice, mention_all=False, mention_mode=None, sticker_set=None, content=None):
-        """Set campaign parameters without prompting (used by the bot); the delay stays the live
-        settings.delay (see BaseFunction.delay), so one changed in ⚙️ applies to a running campaign."""
+        """Set campaign parameters without prompting (used by the bot); the pause between sends stays the live
+        settings.worker_gap (see BaseFunction.gap), so one changed in ⚙️ applies to a running campaign."""
         self.choice = choice
         self.content = content
         self.mention_all = mention_all
@@ -209,14 +209,15 @@ class Broadcast(TelethonFunction):
                 self.progress_ok()
                 await report(f"[{me.first_name}] отправлено, всего: {count}")
 
-            # delay between sends only; a break (limit / 3 errors) skips it, as does the last send
+            # a pause between sends only; a break (limit / 3 errors) skips it, as does the last send
             if not (self.messages_count and count >= self.messages_count):
-                await self.delay()
+                await self.gap()
 
         if self.messages_count:  # stopped early: its unsent rest leaves the total
             self.progress_drop(self.messages_count - count)
 
-    async def handle(self, session, report):
+    async def handle(self, session, report, start=0):
+        """`start`: the seconds this worker waits after a trigger before its first send (BaseFunction.starts)."""
         # chats this worker is broadcasting to now: Telethon runs handlers concurrently, so a
         # repeated trigger there would start a second loop and double the rate; it is ignored
         active = set()
@@ -239,6 +240,7 @@ class Broadcast(TelethonFunction):
                 reply_to = message.reply_to.reply_to_msg_id if message.reply_to else None
 
                 try:
+                    await asyncio.sleep(start)
                     await self.broadcast(
                         session,
                         message.chat_id,

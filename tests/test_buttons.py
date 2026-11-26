@@ -98,20 +98,34 @@ def test_every_analysis_tool_is_described():
 
 def test_menu_path_finds_functions_and_screen_buttons():
     # all the work is a project's: in its card's screens; the card is opened by its name
-    assert menu_path("status") == "📁 Проекты → проект → 🤖 Аккаунты → 📋 Список → 🩺 SpamBot"
+    assert menu_path("status") == "📁 Проекты → проект → 🤖 Аккаунты → 📋 Все аккаунты → 🩺 Ограничения"
     assert menu_path("2fa") == "📁 Проекты → проект → 🤖 Аккаунты → 🔐 Безопасность → 🔒 Пароль 2FA"
-    assert menu_path("invite") == "📁 Проекты → проект → 💬 Активность → 🤝 Инвайтинг"
+    assert menu_path("invite") == "📁 Проекты → проект → 💬 Активность → 👋 В чатах → 🤝 Пригласить в чат"
+    assert menu_path("cap_pm") == "⚙️ Настройки → 📏 Лимиты в день → 📨 ЛС"
+    assert menu_path("🚫 Стоп-лист") == "⚙️ Настройки → 🔕 Кому не писать → 🚫 Стоп-лист"
     assert trail(AUTOREPLY) == ["📁 Проекты", "📁 Проект", "📮 Входящие", "📬 Автоответ"]  # each project's
-    assert menu_path("members") == "📁 Проекты → проект → 📥 Сбор → 👥 Участники"
-    assert menu_path("pmmailing") == "📁 Проекты → проект → 📣 Рассылки → 📨 Рассылка"
+    assert menu_path("members") == "📁 Проекты → проект → 📥 Сбор → 👥 Участники групп"
+    assert menu_path("pmmailing") == "📁 Проекты → проект → 📣 Рассылки → 📨 Рассылка в ЛС"
     # 🧹: the base's, on the card, and the dialogs', on a worker's screen — two keys, two places
     assert menu_path("clearbase") == "📁 Проекты → проект → 🎯 База → 🧹 Очистить базу"
-    assert menu_path("clear") == "📁 Проекты → проект → 🤖 Аккаунты → 🔐 Безопасность → 🧹 Очистить диалоги"
+    assert menu_path("clear") == "📁 Проекты → проект → 🤖 Аккаунты → 🔐 Безопасность → 🧨 Стереть диалоги"
     assert menu_path("channels") == "📁 Проекты → проект → 📥 Сбор → 📢 Каналы"
     assert "projects" not in BOT_FUNCTIONS_BY_KEY  # 📁 Проекты: a main-menu button
     assert menu_path(ADD) == "📁 Проекты → проект → 🤖 Аккаунты → ➕ Добавить"
     actions = {b.action for screen in SCREENS.values() for b in screen.buttons}
     assert not actions & set(BOT_FUNCTIONS_BY_KEY)  # one key, one place
+
+
+def test_every_kind_of_button_has_a_prefix_of_its_own():
+    """Two CallbackData of one prefix would take each other's taps: only their fields' count tells them apart."""
+    from aiogram.filters.callback_data import CallbackData
+
+    from bot import callbacks
+
+    kinds = [value for value in vars(callbacks).values()
+             if isinstance(value, type) and issubclass(value, CallbackData) and value is not CallbackData]
+    prefixes = [kind.__prefix__ for kind in kinds]
+    assert len(prefixes) == len(set(prefixes)), sorted(prefixes)
 
 
 def test_every_menu_button_s_callback_fits_telegram_s_64_bytes():
@@ -174,7 +188,7 @@ def _sources(*roots):
 
 
 def test_no_message_names_a_button_by_hand():
-    """A button's title typed in a message («▶️ Скрап») outlives the button renamed: messages take it
+    """A button's title typed in a message («▶️ Начать парсинг») outlives the button renamed: messages take it
     from the registry (registry.title, its constants)."""
     from modules.registry import ADD_CHANNELS
 
@@ -273,9 +287,10 @@ def test_every_screen_of_the_main_menu_starts_with_an_emoji(monkeypatch, tmp_pat
 
     deps = dict(pool=types.SimpleNamespace(count=lambda: 1, storage=types.SimpleNamespace(directory=str(tmp_path))),
                 personal=None, settings=types.SimpleNamespace(
-        delay=[2, 5], profile_pause=[60, 180], trigger="go", messages_count=0, per_account_daily=40,
-        invite_per_account_daily=0, contacts_per_account_daily=0, comments_per_account_daily=0,
-        followup_per_account_daily=10, cross_project_days=30,
+        delay=[2, 5], worker_gap=[60, 180], pm_gap=[600, 1200], profile_pause=[60, 180], trigger="go", messages_count=0,
+        per_account_daily=[40],
+        invite_per_account_daily=[0], contacts_per_account_daily=[0], comments_per_account_daily=[0],
+        followup_per_account_daily=[10], cross_project_days=30, inactive_days=0,
                   autoreply_enabled=False, autoreply_text=""),
         workspace=types.SimpleNamespace(project_id=0))  # a project opened: its screens
 

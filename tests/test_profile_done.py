@@ -12,7 +12,7 @@ import pytest
 
 from telethon.tl.functions.account import CheckUsernameRequest
 from telethon.tl.functions.photos import DeletePhotosRequest, UploadProfilePhotoRequest
-from telethon.tl.types import Photo
+from telethon.tl.types import MessageActionChannelCreate, Photo
 
 from bot.callbacks import ChoiceCB, FunctionCB
 from bot.services.delegation import WorkerPool
@@ -319,7 +319,7 @@ class TestProfilePhotoSkipsHiddenFiles:
         (photos / ".DS_Store").write_bytes(b"\x00")
         (photos / "a.jpg").write_bytes(b"jpg")
 
-        fn = ChangeProfilePhotoFunc(Storage([object()] * 5), ns(delay=[0], profile_pause=[0]))
+        fn = ChangeProfilePhotoFunc(Storage([object()] * 5), ns(delay=[0], worker_gap=[60], profile_pause=[0]))
         picked = []
 
         async def set_profile_photo(session, pick, report):
@@ -334,7 +334,7 @@ class TestProfilePhotoSkipsHiddenFiles:
 
 def test_changebio():
     from functions.changebio import ChangeBioFunc
-    fn = ChangeBioFunc(Storage(), ns(delay=[0], profile_pause=[0]))
+    fn = ChangeBioFunc(Storage(), ns(delay=[0], worker_gap=[60], profile_pause=[0]))
     fn.sessions = [Session()]
     msgs, report = collect()
     asyncio.run(fn.run(report, bio="hello"))
@@ -348,7 +348,7 @@ class TestChangePhotoFromChat:
         monkeypatch.chdir(tmp_path)  # no photos folder here: none must be read
         storage = Storage()
         storage.sessions = [Session("A"), Session("B")]
-        fn = ChangeProfilePhotoFunc(storage, ns(delay=[1], profile_pause=[0]))
+        fn = ChangeProfilePhotoFunc(storage, ns(delay=[1], worker_gap=[60], profile_pause=[0]))
         used = []
 
         async def fake_set(session, pick, report):
@@ -484,7 +484,7 @@ def test_names_button_from_the_project_s_region_list(tmp_path, monkeypatch):
     asyncio.run(profile.picker_start(Callback(), FunctionCB(key="name"), state, worker_pool()))
     _pick("all", state, worker_pool())
     callback = _pick("go", state, worker_pool())
-    assert button_texts(callback.message.answers[0][1]) == [f"📄 Из {content.path('ru', 'names.txt')} (3)", "✖️ Отмена"]
+    assert button_texts(callback.message.answers[0][1]) == ["📄 Из списка региона (3)", "✖️ Отмена"]
 
     manager, runs = _launches()
     asyncio.run(profile.text_from_file(Callback(), State({"pick_key": "name"}), worker_pool(),
@@ -585,7 +585,7 @@ def test_picker_notes_scraping_and_restricted_workers():
     pool, callback = _jpool(_A, _B), Callback()
     pool.scraping = ns(path=_B, label="B")
     asyncio.run(profile.picker_start(callback, FunctionCB(key="bio"), State(), pool))
-    assert button_texts(callback.message.shown[0][1])[:2] == ["✅ @a ⛔", "✅ @b 🚫 до 01.11.2026 ⏳ занят скрапом"]
+    assert button_texts(callback.message.shown[0][1])[:2] == ["✅ @a ⛔", "✅ @b 🚫 до 01.11.2026 ⏳ занят парсингом"]
 
 
 def test_picker_pages():
@@ -864,6 +864,283 @@ class TestClearPersonalChannel:
         assert any("не удалось убрать канал: boom" in m for m in reports)
 
 
+class TestSetPersonalChannel:
+    SOURCE = types.SimpleNamespace(id=7, title="Src", username="src", photo=types.SimpleNamespace(photo_id=11),
+                                   noforwards=False)
+
+    @staticmethod
+    def message(id, action=None, forwarded=None, text="Пост"):
+        """A channel's message as Telethon's: `forwarded` (channel id, post id) — a forward of that post."""
+        fwd = types.SimpleNamespace(from_id=types.SimpleNamespace(channel_id=forwarded[0]), channel_post=forwarded[1]) \
+            if forwarded else None
+        return types.SimpleNamespace(id=id, action=action, fwd_from=fwd, message=text, photo=None, document=None,
+                                     noforwards=False)
+
+    class _Session:
+        """Answers the flow's requests, each one logged; the request named `fail` raises. `owned`: the worker's public
+        channels; `messages`: its channel's; `post`: get_messages' answer for the post (an exception: raised)."""
+        def __init__(self, source=None, fail=None, owned=(), messages=None, post=None, flood=None):
+            self.source, self.fail, self.owned = source or TestSetPersonalChannel.SOURCE, fail, list(owned)
+            self.flood = dict(flood or {})  # a request's FloodWait seconds, raised once
+            self.messages = [TestSetPersonalChannel.message(1, MessageActionChannelCreate(title="x")),
+                             TestSetPersonalChannel.message(2)] if messages is None else messages
+            self.post = TestSetPersonalChannel.message(5) if post is None else post
+            self.requests = []
+
+        async def get_me(self):
+            return types.SimpleNamespace(first_name="Acc")
+
+        async def download_profile_photo(self, entity, file=None):
+            return b"avatar" if getattr(entity.photo, "photo_id", None) else None
+
+        async def upload_file(self, file):
+            return types.SimpleNamespace(uploaded=file)
+
+        async def get_messages(self, chat, limit=None, ids=None):
+            if ids is not None:  # the post, asked before the run
+                if isinstance(self.post, Exception):  # once: the check before the run fails, the run goes on
+                    error, self.post = self.post, TestSetPersonalChannel.message(5)
+                    raise error
+                return self.post or None
+            assert limit is None  # all of them
+            return self.messages
+
+        async def __call__(self, request):
+            self.requests.append(request)
+            name = type(request).__name__
+            if name == self.fail:
+                raise RuntimeError("boom")
+            if name in self.flood:
+                from telethon.errors import FloodWaitError
+                raise FloodWaitError(request=None, capture=self.flood.pop(name))
+            if name == "GetFullChannelRequest":
+                chat = self.source if request.channel == "src" else request.channel
+                about = "Src about" if chat is self.source else chat.about
+                return types.SimpleNamespace(chats=[chat], full_chat=types.SimpleNamespace(id=chat.id, about=about))
+            if name == "GetAdminedPublicChannelsRequest":
+                return types.SimpleNamespace(chats=self.owned)
+            if name == "CreateChannelRequest":
+                return types.SimpleNamespace(chats=[types.SimpleNamespace(id=50, title=request.title, username=None)])
+            return True  # CheckUsernameRequest: free
+
+        def names(self):
+            return [type(request).__name__ for request in self.requests]
+
+        def request(self, name):
+            return next(r for r in self.requests if type(r).__name__ == name)
+
+        def all(self, name):
+            return [r for r in self.requests if type(r).__name__ == name]
+
+    @pytest.fixture(autouse=True)
+    def _worker(self, monkeypatch):
+        monkeypatch.setattr(profile_done, "worker_key", lambda storage, path: "w")  # the ledger's key
+        from modules import warmup
+        monkeypatch.setattr(warmup, "unique_photo", lambda photo: ("unique", photo))  # no Pillow on fake bytes
+
+    def _run(self, sessions, path=None, **kwargs):
+        @contextlib.asynccontextmanager
+        async def ainitialize_session(session):
+            yield
+
+        storage = types.SimpleNamespace(sessions=list(sessions), ainitialize_session=ainitialize_session,
+                                        get_session_path=lambda session: path)
+        from functions.set_personal_channel import SetPersonalChannelFunc
+        fn = SetPersonalChannelFunc(storage, types.SimpleNamespace(delay=[1], profile_pause=[0]))
+        reports = []
+
+        async def report(msg):
+            reports.append(msg)
+
+        asyncio.run(fn.run(report, "https://t.me/src/5", **kwargs))
+        return reports
+
+    @staticmethod
+    def _made(avatar="src:11", **fields):
+        """The channel an earlier run made: in the ledger and the worker's."""
+        profile_done.mark("w", "SetPersonalChannelFunc", {"id": 50, "avatar": avatar})
+        return types.SimpleNamespace(**{"id": 50, "title": "Src", "about": "Src about", "username": "src24", **fields})
+
+    def test_a_first_run_makes_the_channel_like_the_posts_one(self):
+        session = self._Session()
+        reports = self._run([session])
+
+        assert session.names() == ["GetFullChannelRequest",  # the post checked once, before the run
+                                   "GetFullChannelRequest", "CheckUsernameRequest", "CreateChannelRequest",
+                                   "UpdateUsernameRequest", "EditPhotoRequest", "DeleteMessagesRequest",
+                                   "ForwardMessagesRequest",
+                                   "UpdatePersonalChannelRequest"]  # the post last: the one a profile shows
+        create = session.request("CreateChannelRequest")
+        assert (create.title, create.about, create.broadcast) == ("Src", "Src about", True)
+        assert session.request("UpdateUsernameRequest").username == "src"
+        unique, photo = session.request("EditPhotoRequest").photo.file.uploaded
+        assert unique == "unique" and photo.getvalue() == b"avatar"  # the source's, a little different per worker
+        assert session.request("DeleteMessagesRequest").id == [2]  # «photo updated»; «channel created» can't go
+        forward = session.request("ForwardMessagesRequest")
+        assert (forward.from_peer, forward.id) == ("src", [5])
+        assert profile_done.value("w", "SetPersonalChannelFunc") == {"id": 50, "avatar": "src:11"}
+        assert any("канал @src создан и стоит в профиле" in m for m in reports)
+
+    def test_own_values_win(self, tmp_path):
+        picture = tmp_path / "a.jpg"
+        picture.write_bytes(b"own")
+        session = self._Session()
+        self._run([session], title="Мой", about="", base="mine", photo_path=str(picture))
+
+        create = session.request("CreateChannelRequest")
+        assert (create.title, create.about) == ("Мой", "")  # "": no description
+        assert session.request("UpdateUsernameRequest").username == "mine"
+        assert session.request("EditPhotoRequest").photo.file.uploaded == ("unique", str(picture))
+        assert profile_done.value("w", "SetPersonalChannelFunc")["avatar"].startswith("file:")
+
+    def test_a_run_again_edits_the_channel_made_before(self):
+        made = self._made(title="Old", about="old about")
+        messages = [self.message(1, MessageActionChannelCreate(title="x")), self.message(4),
+                    self.message(5, action=object())]
+        session = self._Session(owned=[types.SimpleNamespace(id=9), made], messages=messages)
+        reports = self._run([session])
+
+        assert "CreateChannelRequest" not in session.names()
+        assert session.request("EditTitleRequest").title == "Src"
+        assert session.request("EditChatAboutRequest").about == "Src about"
+        assert "UpdateUsernameRequest" not in session.names()  # src24: already on the post's channel's base
+        assert "EditPhotoRequest" not in session.names()  # the same source photo as set before
+        assert session.request("DeleteMessagesRequest").id == [4, 5]  # the old post, a «… changed»
+        assert session.request("UpdatePersonalChannelRequest").channel is made
+        assert any("канал @src24 обновлён и стоит в профиле" in m for m in reports)
+
+    def test_the_same_post_unchanged_is_left_as_it_is(self):
+        messages = [self.message(1, MessageActionChannelCreate(title="x")), self.message(8, forwarded=(7, 5))]
+        session = self._Session(owned=[self._made()], messages=messages)
+        reports = self._run([session])
+        assert "ForwardMessagesRequest" not in session.names() and "DeleteMessagesRequest" not in session.names()
+        assert session.names()[-1] == "UpdatePersonalChannelRequest"
+        assert any("канал @src24 без изменений и стоит в профиле" in m for m in reports)  # nothing to do: said so
+
+    def test_only_what_is_not_the_post_goes_when_the_post_is_the_same(self):
+        messages = [self.message(1, MessageActionChannelCreate(title="x")), self.message(8, forwarded=(7, 5)),
+                    self.message(9, action=object())]  # «title changed» after it: the post would not be the last
+        session = self._Session(owned=[self._made(title="Old")], messages=messages)
+        reports = self._run([session])
+        assert session.request("DeleteMessagesRequest").id == [9] and "ForwardMessagesRequest" not in session.names()
+        assert any("канал @src24 обновлён" in m for m in reports)  # its name was edited
+
+    @pytest.mark.parametrize("copy", [
+        pytest.param(dict(forwarded=(7, 5), text="Пост до правки"), id="the-original-edited-since"),
+        pytest.param(dict(forwarded=(7, 4)), id="another-post"),
+        pytest.param(dict(forwarded=(70, 5)), id="another-channel-s"),
+    ])
+    def test_a_post_not_the_same_is_forwarded_anew(self, copy):
+        messages = [self.message(1, MessageActionChannelCreate(title="x")), self.message(8, **copy)]
+        session = self._Session(owned=[self._made()], messages=messages)
+        self._run([session])
+        assert session.request("DeleteMessagesRequest").id == [8] and "ForwardMessagesRequest" in session.names()
+
+    def test_another_source_photo_is_set_again(self):
+        session = self._Session(owned=[self._made(avatar="src:99")])
+        self._run([session])
+        assert "EditPhotoRequest" in session.names()
+        assert profile_done.value("w", "SetPersonalChannelFunc")["avatar"] == "src:11"
+
+    def test_an_unchanged_name_and_description_are_left_alone_a_new_base_is_not(self):
+        session = self._Session(owned=[self._made(username="other7")])
+        self._run([session])
+
+        assert "EditTitleRequest" not in session.names() and "EditChatAboutRequest" not in session.names()
+        assert session.request("UpdateUsernameRequest").username == "src"  # another post's channel: its base
+
+    def test_a_channel_gone_since_is_made_anew(self):
+        self._made()  # in the ledger, but no longer the worker's
+        session = self._Session(owned=[])
+        self._run([session])
+        assert "CreateChannelRequest" in session.names()
+        assert "EditPhotoRequest" in session.names()  # a new channel: its avatar, whatever the old one had
+
+    def test_names_and_descriptions_from_lists_differ_and_stay(self):
+        sessions = [self._Session(), self._Session()]
+        self._run(sessions, title=["A", "B"], about=["x", "y"])
+        assert sorted(s.request("CreateChannelRequest").title for s in sessions) == ["A", "B"]
+        assert sorted(s.request("CreateChannelRequest").about for s in sessions) == ["x", "y"]
+        assert len([s.request("EditPhotoRequest") for s in sessions]) == 2  # each its own unique_photo
+
+        again = self._Session(owned=[self._made(title="B", about="y")])
+        self._run([again], title=["A", "B"], about=["x", "y"])
+        assert "EditTitleRequest" not in again.names() and "EditChatAboutRequest" not in again.names()
+
+    def test_a_source_without_a_photo_leaves_the_avatar_out(self):
+        session = self._Session(source=types.SimpleNamespace(id=7, title="Src", username="src", photo=None,
+                                                             noforwards=False))
+        self._run([session])
+        assert "EditPhotoRequest" not in session.names()
+        assert session.names()[-1] == "UpdatePersonalChannelRequest"
+
+    def test_a_source_without_a_username_needs_a_base(self):
+        session = self._Session(source=types.SimpleNamespace(id=7, title="Src", username=None, photo=None,
+                                                             noforwards=False))
+        reports = self._run([session])
+        assert "CreateChannelRequest" not in session.names()
+        assert any("канал не установлен (канал поста): у канала поста нет username" in m for m in reports)
+
+    @pytest.mark.parametrize("source, post, why", [
+        pytest.param(types.SimpleNamespace(id=7, title="Src", username="src", photo=None, noforwards=True), None,
+                     "в канале поста запрещена пересылка", id="channel-forbids"),
+        pytest.param(None, types.SimpleNamespace(noforwards=True), "в канале поста запрещена пересылка",
+                     id="post-forbids"),
+        pytest.param(None, False, "такого поста нет", id="no-post"),
+    ])
+    def test_a_post_no_worker_could_forward_stops_the_run_at_once(self, source, post, why):
+        sessions = [self._Session(source=source, post=post), self._Session(source=source, post=post)]
+        reports = self._run(sessions)
+        assert reports == [f"Каналы не установлены: {why} (https://t.me/src/5)"]  # said once
+        assert not sessions[1].requests and "CreateChannelRequest" not in sessions[0].names()
+
+    def test_a_check_that_failed_itself_holds_nothing_up(self):
+        session = self._Session(post=ConnectionError("offline"))
+        self._run([session])
+        assert session.names()[-1] == "UpdatePersonalChannelRequest"
+
+    @pytest.mark.parametrize("fail, step", [("UpdateUsernameRequest", "username"), ("EditPhotoRequest", "аватар"),
+                                            ("ForwardMessagesRequest", "пересылка поста")])
+    def test_a_half_made_channel_is_deleted(self, fail, step):
+        failed, next_one = self._Session(fail=fail), self._Session()
+        reports = self._run([failed, next_one])
+
+        assert failed.names()[-2:] == [fail, "DeleteChannelRequest"]
+        assert any(f"канал не установлен ({step}): boom" in m for m in reports)
+        assert next_one.names()[-1] == "UpdatePersonalChannelRequest"  # the next worker still goes
+
+    def test_a_worker_with_no_known_id_has_its_channel_edited_too(self, monkeypatch):
+        monkeypatch.setattr(profile_done, "worker_key", lambda storage, path: None)  # a StringSession worker
+        self._run([self._Session()], path="sessions/x.session")
+        assert profile_done.value("sessions/x.session", "SetPersonalChannelFunc")["id"] == 50  # by its file
+
+        again = self._Session(owned=[types.SimpleNamespace(id=50, title="Src", about="Src about", username="src")])
+        self._run([again], path="sessions/x.session")
+        assert "CreateChannelRequest" not in again.names()  # not another channel each run
+
+    def test_a_short_flood_wait_is_waited_out_a_long_one_fails_the_worker(self, monkeypatch):
+        import functions.base.base as base
+        waits = []
+
+        async def sleep(seconds):
+            waits.append(seconds)
+
+        monkeypatch.setattr(base.asyncio, "sleep", sleep)
+        session = self._Session(flood={"CreateChannelRequest": 3})
+        self._run([session])
+        assert waits == [4] and session.names()[-1] == "UpdatePersonalChannelRequest"
+
+        long_wait = self._Session(flood={"CreateChannelRequest": 9999})
+        reports = self._run([long_wait])
+        assert any("канал не установлен (создание канала): флуд-лимит 9999 с" in m for m in reports)
+
+    def test_a_failed_edit_keeps_the_channel_made_before(self):
+        session = self._Session(owned=[self._made()], fail="ForwardMessagesRequest")
+        reports = self._run([session])
+        assert "DeleteChannelRequest" not in session.names()
+        assert any("канал не установлен (пересылка поста): boom" in m for m in reports)
+
+
 class TestHideLastSeen:
     _Session = TestClearPersonalChannel._Session
 
@@ -933,3 +1210,184 @@ class TestHidePhone:
     def test_error_is_reported(self):
         reports = self._run([self._Session(error=RuntimeError("boom"))])
         assert any("не удалось скрыть номер: boom" in m for m in reports)
+
+
+# --- 📺 Канал в профиль's form: a post's link, then the card of the channels' fields ---
+
+class _ChannelManager:
+    """A JobManager stand-in: records each run's kwargs; the photo, if any, exists while the job runs."""
+    active, project_id = False, 0
+
+    def __init__(self):
+        self.runs = []
+
+    async def run(self, bot, chat_id, pool, instance, bot_function, job, header, cleanup=None, only=None):
+        async def run(report, **kwargs):
+            if kwargs.get("photo_path"):
+                assert os.path.exists(kwargs["photo_path"])
+            self.runs.append((kwargs, only))
+
+        await job(ns(run=run), None)
+        if cleanup is not None:
+            cleanup()
+
+
+def _channel_state():
+    from bot.states import ProfileChannel
+    return State({"pick_key": "setchannel", "workers": ["w1", "w2"]}, ProfileChannel.link)
+
+
+def _channel_tap(value, state, manager=None):
+    from bot.routers import profile
+
+    callback = Callback()
+    asyncio.run(profile.channel_card_tap(callback, ChoiceCB(scope="chan", value=value), state, ns(),
+                                         {"SetPersonalChannelFunc": object}, manager or _ChannelManager()))
+    return callback
+
+
+def _channel_send(state, message):
+    from bot.routers import profile
+
+    asyncio.run(profile.channel_value(message, state))
+    return message
+
+
+def test_the_channel_card_starts_as_the_posts_channel():
+    from bot.routers import profile
+    from bot.states import ProfileChannel
+
+    state, msg = _channel_state(), Message(text="https://t.me/src/5")
+    asyncio.run(profile.channel_link(msg, state))
+
+    text, markup = msg.answers[0]
+    assert state.state == ProfileChannel.card and "воркеры: 2" in text
+    assert all(f"{name}: " in text for name in ("Название", "Описание", "Аватар", "Username"))
+    assert text.count("как у канала поста") == 3 and "по username канала поста" in text
+    assert button_texts(markup) == ["✏️ Название", "📝 Описание", "🖼 Аватар", "🔤 Username", "▶️ Создать каналы",
+                                    "✖️ Отмена"]
+
+    manager = _ChannelManager()
+    _channel_tap("go", state, manager)
+    assert manager.runs == [({"link": "https://t.me/src/5", "photo_path": None}, ["w1", "w2"])]  # all as the source
+
+
+def test_each_field_can_be_given_its_own():
+    from bot.routers import profile
+    from bot.states import ProfileChannel
+
+    state = _channel_state()
+    asyncio.run(profile.channel_link(Message(text="https://t.me/src/5"), state))
+    for key, typed in (("title", "Мой канал"), ("about", "-"), ("base", "@mine")):
+        callback = _channel_tap(key, state)
+        assert state.state == ProfileChannel.value and callback.message.edits  # its prompt, in the card's place
+        msg = _channel_send(state, Message(text=typed))
+    text = msg.answers[-1][0]
+    assert "Название: «Мой канал»" in text and "Описание: без описания" in text and "Username: «mine»" in text
+
+    manager = _ChannelManager()
+    _channel_tap("go", state, manager)
+    assert manager.runs[0][0] == {"link": "https://t.me/src/5", "photo_path": None, "title": "Мой канал",
+                                  "about": "", "base": "mine"}
+
+
+def test_a_field_s_prompt_goes_back_to_the_card_with_the_fields_kept():
+    from bot.routers import profile
+    from bot.states import ProfileChannel
+
+    state = _channel_state()
+    asyncio.run(profile.channel_link(Message(text="https://t.me/src/5"), state))
+    _channel_tap("title", state)
+    _channel_send(state, Message(text="Мой канал"))
+    callback = _channel_tap("about", state)
+    assert button_texts(callback.message.edits[-1][1]) == ["⬅️ К каналу", "✖️ Отмена"]
+
+    asyncio.run(profile.channel_back(callback, state))
+    text, markup = callback.message.edits[-1]  # the card again, in the prompt's place
+    assert state.state == ProfileChannel.card and "Название: «Мой канал»" in text
+    assert state.data["channel_link"] == "https://t.me/src/5" and "▶️ Создать каналы" in button_texts(markup)
+
+
+def test_a_title_over_telegrams_cap_is_asked_again():
+    from bot.routers import profile
+    from bot.states import ProfileChannel
+
+    state = _channel_state()
+    asyncio.run(profile.channel_link(Message(text="https://t.me/src/5"), state))
+    _channel_tap("title", state)
+    msg = _channel_send(state, Message(text="x" * 129))
+    assert state.state == ProfileChannel.value and "до 128 символов" in msg.answers[0][0]
+
+
+def test_an_own_avatar_is_downloaded_for_the_run_and_removed_after(monkeypatch, tmp_path):
+    from bot.routers import profile
+
+    monkeypatch.setattr(profile, "PHOTO_TMP_DIR", str(tmp_path / "photo"))
+
+    class _DlBot(Bot):
+        async def download(self, source, destination, timeout=None):
+            assert source == "photo-id"  # only its file_id was kept by the form
+            with open(destination, "wb") as fileobj:
+                fileobj.write(b"img")
+
+    state = _channel_state()
+    asyncio.run(profile.channel_link(Message(text="https://t.me/src/5"), state))
+    _channel_tap("photo", state)
+    not_image = Message(text="hi")
+    not_image.photo = None  # as aiogram's: a text has none
+    assert "Нужна картинка" in _channel_send(state, not_image).answers[0][0]
+    photo = Message()
+    photo.photo = [ns(file_id="small"), ns(file_id="photo-id")]
+    assert "Аватар: своя картинка" in _channel_send(state, photo).answers[-1][0]
+
+    manager = _ChannelManager()
+    callback = Callback(bot=_DlBot())
+    asyncio.run(profile.channel_card_tap(callback, ChoiceCB(scope="chan", value="go"), state, ns(),
+                                         {"SetPersonalChannelFunc": object}, manager))
+    [(kwargs, _)] = manager.runs
+    assert kwargs["photo_path"].startswith(str(tmp_path / "photo"))
+    assert not os.path.exists(kwargs["photo_path"])  # cleaned up once the job is over
+
+
+def test_a_comment_s_link_is_asked_again():
+    from bot.routers import profile
+    from bot.states import ProfileChannel
+
+    state, msg = _channel_state(), Message(text="https://t.me/src/5?comment=12")
+    asyncio.run(profile.channel_link(msg, state))
+    assert "не на комментарий" in msg.answers[0][0] and state.state == ProfileChannel.link
+
+
+def test_a_name_list_from_a_txt_gives_each_worker_one():
+    from bot.routers import profile
+
+    state = _channel_state()
+    asyncio.run(profile.channel_link(Message(text="https://t.me/src/5"), state))
+    _channel_tap("title", state)
+    too_long = Message(document=ns(file_id="f", file_size=200), file=("A\n" + "x" * 129).encode())
+    assert "строка из 129" in _channel_send(state, too_long).answers[0][0]
+    sent = _channel_send(state, Message(document=ns(file_id="f", file_size=20), file="Альфа\n\nБета\n".encode()))
+    assert "Название: из списка (2)" in sent.answers[-1][0]
+
+    manager = _ChannelManager()
+    _channel_tap("go", state, manager)
+    assert manager.runs[0][0]["title"] == ["Альфа", "Бета"]
+
+
+def test_the_channel_s_picker_marks_fresh_workers_and_leaves_them_unticked():
+    from bot.routers import profile
+    from modules import warmup
+
+    _seeded("a", "b")
+    pool = _jpool(_A, _B)
+    for path in (_A, _B):  # registered long ago: not young
+        pool.storage.jsessions_paths[path].account.registered_at = 1.5e9
+        pool.storage.jsessions_paths[path].account.registration_month = None
+    warmup.update("a", status=warmup.WARMED)  # b: never warmed
+    callback = Callback()
+    asyncio.run(profile.picker_start(callback, FunctionCB(key="setchannel"), State(), pool))
+    text, markup = callback.message.shown[0]
+    assert button_texts(markup)[:2] == ["✅ @a", "⬜ @b 🌡 не прогрет"] and "🌡 — свежий аккаунт" in text
+
+    asyncio.run(profile.picker_start(callback := Callback(), FunctionCB(key="bio"), State(), pool))
+    assert button_texts(callback.message.shown[0][1])[:2] == ["✅ @a", "✅ @b"]  # only 📺 minds it

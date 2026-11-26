@@ -1,10 +1,12 @@
 import asyncio
+import itertools
 import random
 import re
 from urllib.parse import parse_qs, urlparse
 from telethon import types
 from telethon.errors import (
     FloodWaitError as RateLimitError,
+    FrozenMethodInvalidError,
     PeerFloodError as PeerLimitError,
     SlowModeWaitError,
     UserBannedInChannelError,
@@ -13,8 +15,8 @@ from telethon.errors import (
 )
 
 from modules.registry import menu_path
-from modules import restricted_workers
-from modules.account_limits import AccountLimited  # here too: the functions import it from this module
+from modules import flood_quarantine, restricted_workers
+from modules.account_limits import AccountLimited, SpamLimited  # here too: the functions import them from this module
 
 
 def pick_seconds(pause) -> int:
@@ -25,8 +27,18 @@ def pick_seconds(pause) -> int:
 POST_LINK_HINT = "Нужна ссылка на пост: t.me/name/123 или t.me/c/…/123."
 _TME_LINK = re.compile(r"(?i)(?:https?://)?(?:www\.)?(?:t\.me|telegram\.(?:me|dog))/")  # a post's link starts so
 
-_END = object()  # sentinel for "no more items" (so a real None item isn't mistaken for the end)
 SKIPPED = object()  # returned by a rotation action that skipped an item without any request
+# a channel's setup (📺, the warmup's), whose FloodWait is its method's alone, as a profile's (_benches)
+_CHANNEL_SETUP = {"CreateChannelRequest", "UpdateUsernameRequest", "CheckUsernameRequest", "EditPhotoRequest",
+                  "EditTitleRequest", "DeleteChannelRequest"}
+
+
+def _benches(request) -> bool:
+    """A long FloodWait on `request` rests the worker from every job (modules/flood_quarantine.py) — Telegram's wait
+    is that method's alone: a profile's or a channel's setup (account.*, photos.*, _CHANNEL_SETUP) leaves its PMs,
+    contacts and joins be, only the run leaves it; any other request does, an unknown one (None) too."""
+    area = type(request).__module__.rsplit(".", 1)[-1]
+    return not (area in ("account", "photos") or area == "channels" and type(request).__name__ in _CHANNEL_SETUP)
 
 
 def _problems_only(report):
@@ -43,6 +55,7 @@ class BaseFunction:
     progress = None        # the bot's Progress for the running job (the 📊 button); None outside a job
     on_hold = []           # workers the bot keeps out of this run for now (the one the scraper runs
                            # on, see WorkerPool.delegate): not gone, their people wait for them
+    turn_gap = "worker_gap"  # the settings' pause between one worker's actions in run_in_turn
 
     def progress_prepare(self):  # the total comes after some prep (a check, a parse)
         if self.progress is not None:
@@ -113,9 +126,11 @@ class BaseFunction:
         comment = parse_qs(urlparse(link.strip()).query).get("comment")
         return int(comment[0]) if comment and comment[0].isdigit() else None
 
-    async def safe_call(self, make_awaitable):
+    async def safe_call(self, make_awaitable, session=None):
         """Run make_awaitable() (a no-arg callable returning a coroutine), waiting out
-        short rate-limit waits and flagging inactive accounts via AccountLimited."""
+        short rate-limit waits and flagging inactive accounts via AccountLimited. `session`: the
+        worker it runs on, which a longer FloodWait rests and a long one counts towards its quarantine
+        (modules/flood_quarantine.py) — but a profile's or a channel's setup's (_benches)."""
         retries = 0
 
         while True:
@@ -127,48 +142,77 @@ class BaseFunction:
                     await asyncio.sleep(err.seconds + 1)
                     continue
 
-                raise AccountLimited(f"флуд-лимит {err.seconds} с")
-            # UserBannedInChannel: the account is spam-restricted from all groups/channels
-            except (PeerLimitError, AccountDeactivatedError, AccountRestrictedError,
-                    UserBannedInChannelError) as err:
+                why = f"флуд-лимит {err.seconds} с"
+                # slow mode is the chat's, not the account's
+                if isinstance(err, RateLimitError) and err.seconds > self.rate_wait_limit and session is not None \
+                        and _benches(err.request):
+                    path = self.storage.get_session_path(session)
+                    if path is not None and not flood_quarantine.rest(path, err.seconds) \
+                            and err.seconds >= flood_quarantine.LONG and (end := flood_quarantine.record(path)):
+                        why += f" — 🧊 карантин до {flood_quarantine.text(end)}"
+                raise AccountLimited(why)
+            except AccountDeactivatedError as err:
                 raise AccountLimited(str(err))
+            # UserBannedInChannel: the account is spam-restricted from all groups/channels
+            except (PeerLimitError, AccountRestrictedError, UserBannedInChannelError) as err:
+                raise SpamLimited(str(err))
+            except FrozenMethodInvalidError:  # frozen: it can do next to nothing, every next request fails alike
+                raise SpamLimited("аккаунт заморожен Telegram")
 
     async def call(self, session, request):
         """session(request) through safe_call: short rate-limit waits waited out, an exhausted account flagged."""
-        return await self.safe_call(lambda: session(request))
+        return await self.safe_call(lambda: session(request), session)
 
-    async def run_with_rotation(self, items, action, sessions=None):
-        """Process items with one account, rotating to the next when it gets limited.
+    async def run_in_turn(self, queues, action, on_out) -> int:
+        """`queues`' rows, the workers in turn: the next to act is the worker whose pause (the settings' `turn_gap`:
+        worker_gap, a PM mailing's pm_gap; read at each step: a change in ⚙️ applies to a running job) ended first,
+        settings.delay between any two actions — no worker does its whole share within minutes, the next one's after it.
+        `queues`: [[takers, rows, the next row's index], …], the index advanced here; a worker takes the first of them
+        it is among the takers of with rows left (its own queue before a shared one). `action(worker, row)` acts
+        (SKIPPED: no request, no pause). A worker out (AccountLimited) acts no more this run: its row stays first in its
+        queue, for the queue's other takers, and `on_out(worker, err, queues)` says what becomes of the rest. Each
+        worker is connected at its first turn, released once out or at the end. Returns the rows processed."""
+        loop = asyncio.get_running_loop()
+        workers = list({id(worker): worker for takers, _, _ in queues for worker in takers}.values())
+        ready = dict.fromkeys(map(id, workers), 0.0)  # loop time each one may act again
+        out, connected = set(), {}
+        processed, next_action = 0, 0.0
 
-        `action(session, item)` does the per-item work (via `safe_call`); on
-        `AccountLimited` the same item is retried on the next account. `sessions`
-        defaults to all of self.sessions.
+        def queue_of(worker):
+            return next((queue for queue in queues
+                         if any(taker is worker for taker in queue[0]) and queue[2] < len(queue[1])), None)
 
-        Returns the number of items processed; a caller with a known total can tell
-        when the accounts ran out before the list did.
-        """
-        items = iter(items)
-        item = next(items, _END)
-        processed = 0
+        async def release(worker):
+            if (context := connected.pop(id(worker), None)) is not None:
+                await context.__aexit__(None, None, None)
 
-        for session in self.sessions if sessions is None else sessions:
-            if item is _END:
-                break
-
-            async with self.storage.ainitialize_session(session):
-                while item is not _END:
-                    try:
-                        result = await action(session, item)
-                    except AccountLimited:
-                        break
-
-                    processed += 1
-                    self.progress_step()
-                    item = next(items, _END)
-                    # no trailing delay after the final item, nor after one skipped without a request
-                    if item is not _END and result is not SKIPPED:
-                        await self.delay()
-
+        try:
+            while able := [worker for worker in workers if id(worker) not in out and queue_of(worker)]:
+                worker = min(able, key=lambda one: ready[id(one)])
+                if (wait := max(ready[id(worker)], next_action) - loop.time()) > 0:
+                    await asyncio.sleep(wait)
+                if id(worker) not in connected:
+                    connected[id(worker)] = context = self.storage.ainitialize_session(worker)
+                    await context.__aenter__()
+                queue = queue_of(worker)
+                try:
+                    result = await action(worker, queue[1][queue[2]])
+                except AccountLimited as err:  # its try may have reached Telegram (PeerFlood): the delay all the same
+                    next_action = loop.time() + pick_seconds(self.settings.delay)
+                    out.add(id(worker))
+                    await on_out(worker, err, queues)
+                    await release(worker)
+                    continue
+                queue[2] += 1
+                processed += 1
+                self.progress_step()
+                if result is not SKIPPED:
+                    now = loop.time()
+                    ready[id(worker)] = now + pick_seconds(getattr(self.settings, self.turn_gap))
+                    next_action = now + pick_seconds(self.settings.delay)
+        finally:
+            for worker in [one for one in workers if id(one) in connected]:
+                await release(worker)
         return processed
 
     async def gather_in_order(self, work, report, sessions=None):
@@ -221,8 +265,8 @@ class BaseFunction:
 
         Firing the same action on every account within the same second (as gather_in_order
         does) marks the accounts as one operated cluster: profile-wide edits (name, bio,
-        username, 2FA, photo) use the big profile_pause; engagement (reactions, votes) passes
-        the shorter settings.delay. Either way, spacing the actions out breaks the pattern.
+        username, 2FA, photo) use profile_pause; engagement on one target (reactions, votes, reports, a PM) passes
+        worker_gap — seconds apart would still be the pattern. Either way, spacing the actions out breaks it.
         """
         sessions = self.sessions if sessions is None else sessions
         self.progress_total(len(sessions))
@@ -231,7 +275,7 @@ class BaseFunction:
         for index, session in enumerate(sessions):
             if index:
                 seconds = pick_seconds(getattr(self.settings, pause))
-                await report(f"Пауза перед следующим аккаунтом: {seconds} с")
+                await report(f"Пауза перед следующим воркером: {seconds} с")
                 await asyncio.sleep(seconds)
             results.append(await work(session, report))
             self.progress_step()
@@ -342,3 +386,13 @@ class BaseFunction:
 
     async def delay(self):
         await asyncio.sleep(pick_seconds(self.settings.delay))
+
+    async def gap(self):
+        """settings.worker_gap: the pause between one worker's touches of people (PMs, contact adds, invites), its
+        sends into one chat, and between the workers' turns at one target (a join, a report)."""
+        await asyncio.sleep(pick_seconds(self.settings.worker_gap))
+
+    def starts(self, count: int) -> list[int]:
+        """Seconds each of `count` workers at one chat or post at once waits before its first send: worker_gap after
+        the one before it — all of them starting in the same second is the cluster's tell."""
+        return [0, *itertools.accumulate(pick_seconds(self.settings.worker_gap) for _ in range(count - 1))]

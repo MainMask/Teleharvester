@@ -21,7 +21,9 @@ PATH = os.path.join("stats", "profile_done.json")
 
 TRACKED = (
     "ChangeNameFunc", "ChangeUsernameFunc", "ChangeBioFunc", "ChangeProfilePhotoFunc",
-    "ClearPersonalChannelFunc", "HideLastSeenFunc", "SetPasswordFunc", "TerminateSessionsFunc",
+    "SetPersonalChannelFunc", "ClearPersonalChannelFunc", "HideLastSeenFunc", "SetPasswordFunc",
+    "TerminateSessionsFunc",
+    "ReissueSessionFunc", "ReserveSessionFunc",
 )
 SEEDED = ""  # done before the ledger was kept
 
@@ -52,6 +54,11 @@ def mark(key: str | None, classname: str, value: str | None = None):
     if value is not None:
         ledger["values"].setdefault(classname, {})[key] = value
     json_file.save(PATH, ledger)
+
+
+def value(key: str | None, classname: str):
+    """The value the function last set on the worker (📺's: its channel's id), or None."""
+    return load()["values"].get(classname, {}).get(key) if key is not None else None
 
 
 def used(classname: str) -> list:

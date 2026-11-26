@@ -1,4 +1,4 @@
-"""💾 The daily backup (bot/services/backup.py): the bot's data as one ZIP to every admin, once a day."""
+"""💾 The weekly backup (bot/services/backup.py): the bot's data as one ZIP to every admin, once a week."""
 import asyncio
 import io
 import os
@@ -46,7 +46,7 @@ def test_the_archive_holds_the_workers_projects_stats_and_config_and_no_secrets_
     assert (written, skipped) == (6, 0)
 
 
-def test_it_goes_to_every_admin_once_a_day_from_its_time_on(monkeypatch):
+def test_it_goes_to_every_admin_once_a_week_from_its_time_on(monkeypatch):
     monkeypatch.setattr(backup, "build", lambda: (b"zip", 3, 0))
     bot = Bot()
     asyncio.run(backup.run_due(bot, [1, 2], NOW.replace(hour=3)))
@@ -57,7 +57,11 @@ def test_it_goes_to_every_admin_once_a_day_from_its_time_on(monkeypatch):
     assert document.filename == f"teleharvester_backup_{NOW:%Y-%m-%d}.zip" and "файлов 3" in caption
     asyncio.run(backup.run_due(bot, [1, 2], NOW + timedelta(minutes=30)))  # a restart: not twice
     assert len(bot.documents) == 2
-    asyncio.run(backup.run_due(bot, [1, 2], NOW + timedelta(days=1)))
+    asyncio.run(backup.run_due(bot, [1, 2], NOW + timedelta(days=6)))  # not a week yet
+    assert len(bot.documents) == 2
+    asyncio.run(backup.run_due(bot, [1, 2], (NOW + timedelta(days=7)).replace(hour=3)))  # its day, before its time
+    assert len(bot.documents) == 2
+    asyncio.run(backup.run_due(bot, [1, 2], NOW + timedelta(days=7)))
     assert len(bot.documents) == 4
 
 

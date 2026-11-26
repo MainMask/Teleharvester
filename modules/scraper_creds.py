@@ -37,6 +37,7 @@ def build_credentials(client) -> Credentials:
             "app_version": init.app_version,
             "lang_code": init.lang_code,
             "system_lang_code": init.system_lang_code,
+            "lang_pack": init.lang_pack,  # no TelegramClient argument: scrape.connect sets it
         },
     )
 
@@ -88,7 +89,7 @@ def card_lines(storage, account: ScrapeAccount) -> list[str]:
     def code(value):
         return f"<code>{html_text.escape(str(value))}</code>"
 
-    kind = "👤 Личный (только для скрапа)" if account.personal else "🤖 Воркер"
+    kind = "👤 Личный (только для парсинга)" if account.personal else "🤖 Воркер"
     lines = [f"{kind}: {esc(account.label)}"]
     js = storage.jsessions_paths.get(account.path) if storage is not None else None
     if js is not None:
@@ -107,7 +108,7 @@ def card_lines(storage, account: ScrapeAccount) -> list[str]:
     if not account.personal:
         lines.append(esc(restricted_workers.classify(account.path, set(restricted_workers.load()),
                                                      restricted_workers.load_status())[1]))
-    lines.append(f"📄 {code(account.path)}")
+    lines.append(f"📄 {code(os.path.basename(account.path))}")  # its file; the folder is the project's
     return lines
 
 

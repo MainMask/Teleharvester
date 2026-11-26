@@ -82,6 +82,13 @@ def nav_button(text: str, screen: str, project: int = 0, fresh: bool = False) ->
     return InlineKeyboardButton(text=text, callback_data=NavCB(screen=screen, project=project, fresh=fresh).pack())
 
 
+def open_kb(*screens: tuple[str, int, str]) -> InlineKeyboardMarkup:
+    """A notice's way to what it tells of: (screen, its project, the label — "" for the screen's title) each, a row
+    each, «… ›»; opened as a new message, the notice stays (NavCB.fresh)."""
+    return InlineKeyboardMarkup(inline_keyboard=[[nav_button(f"{label or screen} ›", screen, project, fresh=True)]
+                                                 for screen, project, label in screens])
+
+
 def back_kb(screen: str, project: int = 0, fresh: bool = True) -> InlineKeyboardMarkup:
     """⬅️ to the screen a job or a form was started from, once it is over (its project's: `project`); `fresh`:
     the screen comes as a new message, this one (a report) stays."""

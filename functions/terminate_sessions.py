@@ -7,7 +7,7 @@ from functions.base import TelethonFunction
 
 
 class TerminateSessionsFunc(TelethonFunction):
-    """Terminate other authorized sessions"""
+    """Terminate other authorized sessions; the worker's reserve (🛟) stays"""
 
     async def terminate_sessions(self, session: TelegramClient, report):
         async with self.storage.ainitialize_session(session):
@@ -18,9 +18,11 @@ class TerminateSessionsFunc(TelethonFunction):
                 await report(f"[!] не удалось получить список сессий: {error}")
                 return
 
+            json_session = self.storage.jsessions_paths.get(self.storage.get_session_path(session))
+            reserve = json_session.account.reserve_hash if json_session is not None else None
             failed = False
             for authorization in authorizations.authorizations:
-                if authorization.hash != 0:
+                if authorization.hash not in (0, reserve):
                     try:
                         await session(ResetAuthorizationRequest(hash=authorization.hash))
                     except Exception as error:

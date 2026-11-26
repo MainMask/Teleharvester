@@ -3,9 +3,12 @@ import asyncio
 import json
 import os
 from datetime import datetime, timedelta
+from types import SimpleNamespace as ns
 
+from bot.callbacks import NavCB
 from bot.services import digest
 from modules import autopilot, batches, costs, outreach
+from modules.registry import CARD
 
 import conftest
 
@@ -26,8 +29,9 @@ class Bot:
     def __init__(self):
         self.sent = []
 
-    async def send_message(self, chat_id, text, parse_mode=None):
+    async def send_message(self, chat_id, text, parse_mode=None, reply_markup=None):
         self.sent.append((chat_id, text))
+        self.markup = reply_markup
 
 
 def test_a_project_s_day_its_sends_answers_payments_autopilot_workers_and_money():
@@ -51,25 +55,28 @@ def test_a_project_s_day_its_sends_answers_payments_autopilot_workers_and_money(
 
     lines = digest.project_lines(home, directory, NOW)
     text = "\n".join(lines)
-    assert "📨 отправлено 3 · 💬 ответили 2 · 🙅 отказов 1 · 💰 оплат 1 на 3000" in text  # the answers of the day
+    # the answers of the day
+    assert "📨 Sent 3 · 💬 Leads 2 · 🙅 Not interested 1 · 💰 Customers 1 · Revenue 3000" in text
     assert "✈️ Автопилот: дожим ⚠️ сегодня не было · рассылка ✅" in text
     assert "💀 умерли 1 · ⛔ ограничены бессрочно 0" in text
-    assert "потрачено 1000 · выручка 3000 · ROI +200%" in text
+    assert "За всё время: 💸 Spend 1000 ₽ · Revenue 3000 ₽ · Profit +2000 ₽ · ROI +200%" in text
 
 
 def test_a_day_with_nothing_is_one_line_and_a_quiet_project_is_left_out():
     assert digest.project_lines(conftest.home(), os.path.join(conftest.home(), "sessions"), NOW) == []
-    message, = digest.text_blocks(conftest.Workspaces(), NOW)
-    assert f"Итоги дня — {NOW:%d.%m.%Y}" in message and "За день ничего" in message
+    (message,), told = digest.text_blocks(conftest.Workspaces(), NOW)
+    assert f"Итоги дня — {NOW:%d.%m.%Y}" in message and "За день ничего" in message and told == []
 
 
 def test_it_goes_to_every_admin_once_a_day_from_its_time_on(monkeypatch):
-    monkeypatch.setattr(digest, "text_blocks", lambda workspaces, now: ["итоги"])
+    monkeypatch.setattr(digest, "text_blocks", lambda workspaces, now: (["итоги"], [1]))
     bot = Bot()
     asyncio.run(digest.run_due(bot, None, [1, 2], NOW.replace(hour=20)))
     assert bot.sent == []  # before its time
     asyncio.run(digest.run_due(bot, None, [1, 2], NOW))
     assert bot.sent == [(1, "итоги"), (2, "итоги")]
+    [[card]] = bot.markup.inline_keyboard  # the project told of: its card a tap away, the summary stays
+    assert card.text.endswith(" ›") and NavCB.unpack(card.callback_data) == NavCB(screen=CARD, project=1, fresh=True)
     asyncio.run(digest.run_due(bot, None, [1, 2], NOW + timedelta(minutes=30)))  # a restart: not twice
     assert len(bot.sent) == 2
     asyncio.run(digest.run_due(bot, None, [1, 2], NOW + timedelta(days=1)))
@@ -82,7 +89,8 @@ def test_a_long_summary_is_split_between_messages(monkeypatch):
             return [conftest.Workspaces().workspace] * 40
 
     monkeypatch.setattr(digest, "project_lines", lambda home, directory, now: ["x" * 300])
-    messages = digest.text_blocks(Many(), NOW)
+    messages, told = digest.text_blocks(Many(), NOW)
+    assert told == [1] * 40  # each told of: its card's › under the last message
     assert len(messages) > 1 and all(len(m) <= digest.MAX_MESSAGE for m in messages)
     assert sum(m.count("x" * 300) for m in messages) == 40
 
@@ -92,7 +100,7 @@ def test_an_autopilot_its_guard_switched_off_today_is_said_with_why():
     autopilot.turn_on(home, autopilot.MAILING, {"chat": 1, "sources": []})
     autopilot.brake(home, autopilot.MAILING, "попросили не писать 3.0% из 300 последних отправок (порог 2%)")
     text = "\n".join(digest.project_lines(home, os.path.join(home, "sessions"), NOW))
-    assert "🛑 Автопилот: рассылка выключен — попросили не писать 3.0%" in text
+    assert "🛑 Автопилот (рассылка) выключен — попросили не писать 3.0%" in text
     assert "🛑" not in "\n".join(digest.project_lines(home, os.path.join(home, "sessions"), NOW + timedelta(days=1)))
 
 
@@ -109,18 +117,44 @@ def test_a_worker_paused_today_and_the_leads_marked_and_due_are_said():
     inbox.remind(home, "w.jsession", 1, 0, now=NOW - timedelta(hours=1))
     text = "\n".join(digest.project_lines(home, os.path.join(home, "sessions"), NOW))
     assert "⏸ На паузе рассылки: w.jsession — отказались 6.0%" in text and "old.jsession" not in text
-    assert "🔖 Лиды за день: 💡 Интерес 1 · ❌ Потерян 1" in text
+    assert "🔖 Стадии за день: 💡 Interested 1 · ❌ Lost 1" in text
     assert "⏰ Напоминаний о лидах на сегодня: 1" in text
 
 
 def test_a_summary_no_admin_got_is_sent_again_on_the_next_round(monkeypatch):
-    monkeypatch.setattr(digest, "text_blocks", lambda workspaces, now: ["итоги"])
+    monkeypatch.setattr(digest, "text_blocks", lambda workspaces, now: (["итоги"], [1]))
 
     class Down(Bot):
-        async def send_message(self, chat_id, text, parse_mode=None):
+        async def send_message(self, chat_id, text, parse_mode=None, reply_markup=None):
             raise ConnectionError("Bot API down")
 
     asyncio.run(digest.run_due(Down(), None, [1, 2], NOW))
     bot = Bot()
     asyncio.run(digest.run_due(bot, None, [1, 2], NOW + timedelta(minutes=5)))
     assert bot.sent == [(1, "итоги"), (2, "итоги")]
+
+
+def test_the_numbers_abbreviations_are_named_under_them_and_a_quiet_day_leads_to_the_projects(monkeypatch):
+    from modules.registry import PROJECTS
+
+    monkeypatch.setattr(digest, "project_lines",
+                        lambda home, directory, now: ["📨 Sent 3 · 💬 Leads 2 · 🙅 Not interested 1"])
+    workspaces = ns(all=lambda: [ns(project_id=1, pool=ns(storage=ns(home="h", directory="d")))])
+    (message,), _ = digest.text_blocks(workspaces, NOW)
+    # folded under the numbers (screens.fold)
+    assert message.endswith("<blockquote expandable><i>Sent — отправлено · Not interested — отказы · Leads — лиды</i>"
+                            "</blockquote>")
+
+    monkeypatch.setattr(digest, "text_blocks", lambda workspaces, now: (["тихо"], []))
+    bot = Bot()
+    asyncio.run(digest.run_due(bot, None, [1], NOW))
+    [[projects]] = bot.markup.inline_keyboard  # nothing to tell of a project: the list a tap away all the same
+    assert NavCB.unpack(projects.callback_data) == NavCB(screen=PROJECTS, fresh=True)
+
+
+def test_a_hypothesis_whose_data_judge_it_is_due_every_day(monkeypatch):
+    """D (🧪 Гипотезы): its result is the next step — said each day until it is concluded."""
+    home = conftest.home()
+    monkeypatch.setattr(outreach, "due", lambda h, numbers: [4, 7])
+    text = "\n".join(digest.project_lines(home, os.path.join(home, "sessions"), NOW))
+    assert "🧪 Пора подвести итог (D · Data): #4, #7 — 🧪 Гипотезы → 🏁 Итог" in text

@@ -31,13 +31,13 @@ class JoinerFunc(TelethonFunction):
             except UserAlreadyParticipantError:  # only an invite raises it: the worker is in the chat already
                 return True
             except AccountLimited as error:
-                await report(f"[!] [аккаунт {index + 1}] лимит: {error}")
+                await report(f"[!] [воркер {index + 1}] лимит: {error}")
                 return False
             except Exception as error:
-                await report(f"[!] [аккаунт {index + 1}] {error}")
+                await report(f"[!] [воркер {index + 1}] {error}")
                 return False
             if isinstance(updates, types.messages.ChatInviteJoinResultWebView):
-                await report(f"[!] [аккаунт {index + 1}] чат требует подтверждения вступления в web-app бота")
+                await report(f"[!] [воркер {index + 1}] чат требует подтверждения вступления в web-app бота")
                 return False
             return True
 
@@ -47,21 +47,21 @@ class JoinerFunc(TelethonFunction):
                 linked_id = full.full_chat.linked_chat_id
 
                 if not linked_id:
-                    await report(f"[!] [аккаунт {index + 1}] у канала нет привязанного чата")
+                    await report(f"[!] [воркер {index + 1}] у канала нет привязанного чата")
                     return False
 
                 chat = next((c for c in full.chats if c.id == linked_id), None)
 
                 if chat is None:
-                    await report(f"[!] [аккаунт {index + 1}] привязанный чат не найден")
+                    await report(f"[!] [воркер {index + 1}] привязанный чат не найден")
                     return False
 
                 await self.call(session, JoinChannelRequest(chat))
             except AccountLimited as error:
-                await report(f"[!] [аккаунт {index + 1}] лимит: {error}")
+                await report(f"[!] [воркер {index + 1}] лимит: {error}")
                 return False
             except Exception as error:
-                await report(f"[!] [аккаунт {index + 1}] {error}")
+                await report(f"[!] [воркер {index + 1}] {error}")
                 return False
             return True
 
@@ -80,13 +80,13 @@ class JoinerFunc(TelethonFunction):
             joined = await self.join(session, link, index, mode, report)
 
             if joined:
-                await report(f"[аккаунт {index + 1}] вступил")
+                await report(f"[воркер {index + 1}] вступил")
                 try:
                     await asyncio.wait_for(clicked.wait(), CAPTCHA_WAIT)
                 except asyncio.TimeoutError:
-                    await report(f"[аккаунт {index + 1}] капчи не было {CAPTCHA_WAIT} с")
+                    await report(f"[воркер {index + 1}] капчи не было {CAPTCHA_WAIT} с")
                 else:
-                    await report(f"[аккаунт {index + 1}] капча пройдена")
+                    await report(f"[воркер {index + 1}] капча пройдена")
 
             return joined
         finally:
@@ -104,7 +104,7 @@ class JoinerFunc(TelethonFunction):
                 else:
                     is_joined = await self.join(session, link, index, mode, report)
                     if is_joined:
-                        await report(f"[аккаунт {index + 1}] вступил")
+                        await report(f"[воркер {index + 1}] вступил")
 
                 if is_joined:
                     joined += 1
@@ -114,9 +114,9 @@ class JoinerFunc(TelethonFunction):
 
             self.progress_step()
             if index < len(self.sessions) - 1:  # no trailing wait after the last account
-                await self.delay()
+                await self.gap()
 
-        await report(f"Итого: {joined}/{len(self.sessions)} аккаунтов")
+        await report(f"Итого: {joined}/{len(self.sessions)} воркеров")
 
     async def on_message(self, msg: types.Message):
         """Click the first callback button of a message mentioning this account; True if clicked."""

@@ -14,7 +14,7 @@ from aiogram.types import CallbackQuery, FSInputFile, Message
 from bot.callbacks import ChoiceCB
 from bot.keyboards.common import cancel_kb, choice_kb, page_of, paged_kb
 from bot.keyboards.menu import back_kb
-from bot.routers._common import PERSONAL_BUSY, pick_from, require_text, send_chunked, stale_tap
+from bot.routers._common import PERSONAL_BUSY, ask_again, pick_from, require_text, send_chunked, stale_tap
 from bot.services import scraping
 from bot.services.delegation import WorkerPool, borrow
 from bot.services.jobs import JobManager, busy
@@ -23,7 +23,7 @@ from bot.services.screens import head
 from modules import projects, scraped_files
 from modules.registry import ADD, COLLECT, menu_path, title
 from modules.scraper_creds import find_account, scrape_accounts
-from scraper.channels import CHAT_LOOKUP_TIMEOUT, chat_block, chat_label, lookup_on
+from scraper.channels import CHAT_LOOKUP_TIMEOUT, LONG, chat_block, chat_label, finished, lookup_on
 from scraper.scrape import parse_date
 
 router = Router()
@@ -52,11 +52,16 @@ async def to_collect(message: Message, text: str, slot: JobManager):
 
 
 async def drop_button(status):
-    """The job is over: left in place, its 📊 button would show whatever job runs next."""
+    """The job is over: its status says so (finished), without its buttons — left, its 📊 would show whatever job runs
+    next."""
     if status is None:
         return
     try:
-        await status.edit_reply_markup(reply_markup=None)
+        text = getattr(status, "html_text", None)  # as sent: its account's label escaped, its title bold
+        if text and LONG in text:
+            await status.edit_text(finished(text), parse_mode="HTML", reply_markup=None)
+        else:
+            await status.edit_reply_markup(reply_markup=None)
     except Exception:
         pass
 
@@ -83,7 +88,7 @@ async def send_files(bot, chat_id, paths):
 # account (personal_sessions/, never a worker), with its own client, in its own job slot
 # (`scrapes`): it never drives the worker pool, so it doesn't hold up the other tasks.
 
-PERSONAL_WARNING = ("⚠️ Это ваш личный аккаунт: скрапер только читает, но большой скрап с реакциями может "
+PERSONAL_WARNING = ("⚠️ Это ваш личный аккаунт: парсер только читает, но большой парсинг с реакциями может "
                     "дать ему лимиты.")
 
 
@@ -100,7 +105,7 @@ WORKER_BUSY = ("⛔ Этот воркер сейчас занят задачей
                "или дождитесь её окончания.")
 
 # a personal account is every project's: another one's scrape may run on it
-PERSONAL_SCRAPING = ("⛔ На этом личном аккаунте идёт скрап другого проекта. Выберите другой аккаунт или "
+PERSONAL_SCRAPING = ("⛔ На этом личном аккаунте идёт парсинг другого проекта. Выберите другой аккаунт или "
                      "дождитесь его окончания.")
 
 
@@ -269,7 +274,7 @@ async def date_or_ask(message: Message, raw: str | None, end_of_day: bool = Fals
     try:
         parse_date(raw, end_of_day=end_of_day)
     except SystemExit as err:
-        await message.answer(f"{err} Пришлите дату ещё раз:")
+        await ask_again(message, f"{err} Пришлите дату ещё раз:")
         return False
     return True
 

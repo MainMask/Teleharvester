@@ -2,9 +2,9 @@
 answers and the refusals, the payments, the ROI so far (with expenses entered), the autopilot's runs (and the ones
 its guard switched off that day, with why), the workers that died or were restricted for good or paused by their
 numbers (modules/paused_workers.py), the proxies dead or ending, the people waiting for an answer (📮 Входящие), the
-leads' stages marked and their ⏰ due today (🗂 Воронка). A project with nothing of these is left out; a day with
-nothing at all is one line. The day it was sent is kept (stats/digest.json): a restart doesn't send it twice, and a
-bot started after AT sends that day's at once.
+leads' stages marked and their ⏰ due today (🗂 Воронка), the hypotheses whose data judge them (D: 🧪 Гипотезы). A
+project with nothing of these is left out; a day with nothing at all is one line. The day it was sent is kept
+(stats/digest.json): a restart doesn't send it twice, and a bot started after AT sends that day's at once.
 """
 import asyncio
 import datetime
@@ -16,9 +16,10 @@ from bot.routers._common import MAX_MESSAGE
 from bot.services import periodic
 from bot.services.admins import tell
 from bot.services.proxy_daily import alert, proxies_of
-from bot.services.screens import head, project_label
+from bot.keyboards.menu import open_kb
+from bot.services.screens import fold, head, project_label
 from modules import autopilot, batches, inbox, outreach, paused_workers
-from modules.registry import AUTOPILOT
+from modules.registry import AUTOPILOT, CARD, HYPOTHESES, PROJECTS
 
 log = logging.getLogger(__name__)
 
@@ -35,14 +36,14 @@ def project_lines(home: str, directory: str, now: datetime.datetime) -> list[str
     n = outreach.day_numbers([s for group in numbers.values() for s in group["sends"]], day)
     lines = []
     if n["sent"] or n["replied"] or n["refused"] or n["paid"]:
-        lines.append(f"📨 отправлено {n['sent']} · 💬 ответили {n['replied']} · 🙅 отказов {n['refused']}"
-                     + (f" · 💰 оплат {n['paid']} на {outreach.money(n['revenue'])}" if n["paid"] else ""))
+        lines.append(f"📨 Sent {n['sent']} · 💬 Leads {n['replied']} · {outreach.NOT_INTERESTED} {n['refused']}"
+                     + (f" · 💰 Customers {n['paid']} · Revenue {outreach.money(n['revenue'])}" if n["paid"] else ""))
     state = autopilot.load(home)
     if runs := [f"{name} {'✅' if state[kind].get('auto_day') == day else '⚠️ сегодня не было'}"
                 for kind, name in KINDS.items() if kind in state]:
         lines.append(f"{AUTOPILOT}: " + " · ".join(runs))
     for kind, why in autopilot.stopped_on(home, day).items():  # by its guard: it shows no more above
-        lines.append(f"🛑 Автопилот: {KINDS[kind]} выключен — {html.escape(why)}")
+        lines.append(f"🛑 Автопилот ({KINDS[kind]}) выключен — {html.escape(why)}")
     died, restricted = batches.fallen(directory, day)
     if died or restricted:
         lines.append(f"🤖 Воркеры за день: 💀 умерли {died} · ⛔ ограничены бессрочно {restricted}")
@@ -55,8 +56,11 @@ def project_lines(home: str, directory: str, now: datetime.datetime) -> list[str
         pool, spare = [], []
     if problems := alert(home, pool + spare, now.date()):
         lines.append(f"🌐 Прокси: {problems}")
+    if due := outreach.due(home, numbers):  # every day until concluded: its result is the next step
+        lines.append(f"🧪 Пора подвести итог ({outreach.HADI['D']}): {', '.join(f'#{n}' for n in due)} — "
+                     f"{HYPOTHESES} → 🏁 Итог")
     if moves := outreach.stage_moves(home, day):
-        lines.append("🔖 Лиды за день: " + " · ".join(f"{outreach.STAGES[stage]} {n}" for stage, n in moves.items()))
+        lines.append("🔖 Стадии за день: " + " · ".join(f"{outreach.STAGES[stage]} {n}" for stage, n in moves.items()))
     if reminders := inbox.due_reminders(home, now.replace(hour=23, minute=59, second=59)):
         lines.append(f"⏰ Напоминаний о лидах на сегодня: {len(reminders)}")
     if waiting := inbox.queue(home):
@@ -65,14 +69,14 @@ def project_lines(home: str, directory: str, now: datetime.datetime) -> list[str
     if lines:  # with something to tell: the money so far beside it
         eco, _ = outreach.project_economy(home, numbers, now)
         if eco and eco["roi"] is not None:
-            lines.append(f"💸 За всё время: потрачено {outreach.money(eco['spent'])} · выручка "
-                         f"{outreach.money(eco['revenue'])} · ROI {eco['roi']:+.0f}%")
+            lines.append(f"За всё время: {outreach.economy_line(eco)}")
     return lines
 
 
-def text_blocks(workspaces, now: datetime.datetime) -> list[str]:
-    """The summary's messages (HTML), each within a message's size."""
-    blocks = []
+def text_blocks(workspaces, now: datetime.datetime) -> tuple[list[str], list[int]]:
+    """The summary's messages (HTML), each within a message's size; the projects told of (their cards' › under the
+    last)."""
+    blocks, told = [], []
     for workspace in workspaces.all():
         storage = workspace.pool.storage
         try:
@@ -82,24 +86,32 @@ def text_blocks(workspaces, now: datetime.datetime) -> list[str]:
             lines = [f"⚠️ не прочитано: {html.escape(str(err))}"]
         if lines:
             blocks.append("\n".join([head(project_label(workspace.project_id)), *lines]))
+            told.append(workspace.project_id)
     title = head(f"📋 Итоги дня — {now:%d.%m.%Y}")
     if not blocks:
-        return [f"{title}\nЗа день ничего: ни отправок, ни ответов, ни выбывших воркеров, ни проблем с прокси."]
+        return [f"{title}\nЗа день ничего: ни отправок, ни ответов, ни выбывших воркеров, ни проблем с прокси."], []
+    # the abbreviations the numbers show (Sent, Leads, ROI…), named under the last project: in the summary's own words
+    if legend := outreach.legend("\n".join(blocks)):
+        blocks[-1] += "\n\n" + fold(f"<i>{html.escape(legend)}</i>")
     messages, current = [], title
     for block in blocks:
         if len(current) + len(block) + 2 > MAX_MESSAGE:
             messages.append(current)
             current = ""
         current += ("\n\n" if current else "") + block
-    return messages + [current]
+    return messages + [current], told
 
 
 async def run_due(bot, workspaces, admins, now: datetime.datetime):
     if not periodic.daily_due(PATH, AT, now):
         return
-    messages = await asyncio.to_thread(text_blocks, workspaces, now)  # the logs read off the event loop
-    for message in messages:
-        if not await tell(bot, admins, message, parse_mode="HTML"):
+    messages, told = await asyncio.to_thread(text_blocks, workspaces, now)  # the logs read off the event loop
+    # the projects told of; on a quiet day the projects' list: never a message without a way on
+    cards = open_kb(*((CARD, project, project_label(project)) for project in told)) if told else \
+        open_kb((PROJECTS, 0, ""))
+    for i, message in enumerate(messages):
+        markup = cards if i == len(messages) - 1 else None
+        if not await tell(bot, admins, message, parse_mode="HTML", reply_markup=markup):
             return  # no admin got it (the Bot API down): the summary again on the next round
     periodic.daily_done(PATH, now)
 

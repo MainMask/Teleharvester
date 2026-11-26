@@ -21,6 +21,8 @@ from telethon import TelegramClient
 from telethon.sessions import SQLiteSession, StringSession
 
 from modules import account_age, json_file, login, proxy_geo, tdata_import
+from modules.generators import update
+from modules.generators.application import lang_code, present
 from modules.types.account_settings import AccountSettings
 
 IMPORT_DIR = "session_import"  # sessions/add_session.py's: the .session (+ .json) files to import
@@ -43,6 +45,11 @@ def collect(root: str) -> list[tuple[str, dict]]:
                 meta = {}
             found.append((os.path.join(dirpath, name), meta if isinstance(meta, dict) else {}))
     return found
+
+
+def number(path: str, meta: dict) -> str:
+    """The account's number if the seller gave it: its .json's, or the file's name (maybe no number at all)."""
+    return str(meta.get("phone") or "") or os.path.splitext(os.path.basename(path))[0]
 
 
 def read_key(path: str) -> str:
@@ -68,21 +75,28 @@ async def convert(path: str, meta: dict, proxy, sessions_dir: str,
         if (phone := tdata_import.existing_worker(int(user_id), sessions_dir)) is not None:
             return phone, False
 
-    generator = random.choice(login.GENERATORS)
-    lang = meta.get("system_lang_pack") or meta.get("system_lang_code") or generator.system_lang_code()
+    # the app of its api_id, if the seller gave one of theirs: what the .json misses comes from that app
+    generator = update.app_of(meta.get("app_id")) or random.choice(login.GENERATORS)
+    lang = (meta.get("system_lang_pack") or meta.get("system_lang_code")
+            or generator.system_lang_code(number(path, meta)))
+    given = (meta.get("device") or meta.get("device_model"), meta.get("sdk") or meta.get("system_version"),
+             meta.get("app_version"))
+    # the seller's device whole, or a generated one whole: never one's phone with another's system
+    device, system, version = given if all(given) else generator.profile()
     client = TelegramClient(
         StringSession(key),
         meta.get("app_id") or generator.api_id,
         meta.get("app_hash") or generator.api_hash,
-        device_model=meta.get("device") or meta.get("device_model") or generator.device(),
-        app_version=meta.get("app_version") or generator.app_version(),
-        system_version=meta.get("sdk") or meta.get("system_version") or generator.sdk(),
-        lang_code=lang,  # as SessionsStorage.build_jsession_client loads it back
+        device_model=device,
+        app_version=version,
+        system_version=system,
+        lang_code=lang_code(lang),  # as SessionsStorage.build_jsession_client loads it back
         system_lang_code=lang,
         proxy=proxy.as_telethon() if proxy else None,
     )
+    lang_pack = meta.get("lang_pack") or generator.lang_pack
     password = meta.get("twoFA") or meta.get("2fa") or meta.get("password")
-    return await tdata_import.save_worker(client, proxy, password, meta.get("lang_pack") or generator.lang_pack,
+    return await tdata_import.save_worker(present(client, lang_pack), proxy, password, lang_pack,
                                           sessions_dir, registered_at(meta), problems)
 
 
@@ -150,19 +164,20 @@ def _done(path: str):
             os.replace(source, os.path.join(done, os.path.basename(source)))
 
 
-async def import_all(root: str, storage, problems: dict | None = None) -> tuple[list[str], list[tuple[str, str]]]:
+async def import_all(root: str, storage, problems: dict | None = None,
+                     proxyless: bool = False) -> tuple[list[str], list[tuple[str, str]]]:
     """Every .session under `root` into the project of `storage` (its live pool too): (the new .jsession files,
-    [(file, why)] of the rest). `problems`: {new .jsession: what its setup missed}, for the ones that missed any."""
+    [(file, why)] of the rest). `problems`: {new .jsession: what its setup missed}, for the ones that missed any.
+    `proxyless`: with no proxy list, imported with none all the same (login.role_proxy)."""
     added, failed = [], []
     await proxy_geo.ensure(storage.home)  # the pool's countries known first: role_proxy picks by them
     for path, meta in collect(root):
         name = os.path.basename(path)
-        # its number, if the seller gave it (the .json, or a file named by it): a proxy of its country first
-        known = str(meta.get("phone") or "") or os.path.splitext(name)[0]
         missed = []
-        try:  # a pool proxy, counting the accounts added just before (role_proxy reads the live pool)
-            phone, new = await convert(path, meta, login.role_proxy("worker", storage, known), storage.directory,
-                                       missed)
+        try:  # a pool proxy, counting the accounts added just before (role_proxy reads the live pool),
+            # of its number's country first
+            phone, new = await convert(path, meta, login.role_proxy("worker", storage, number(path, meta), proxyless),
+                                       storage.directory, missed)
         except Exception as err:
             failed.append((name, str(err)))
             continue

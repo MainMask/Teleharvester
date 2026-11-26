@@ -32,7 +32,7 @@ def name_problem(name: str) -> str | None:
     if "/" in name or "\\" in name or name in (".", ".."):
         return "имя станет частью имени файла: без / и \\"
     if marker := next((m for m in FILE_MARKERS if m in name), None):
-        return f"в имени не должно быть «{marker}» — так размечаются файлы скрапа"
+        return f"в имени не должно быть «{marker}» — так размечаются файлы парсинга"
     return None
 
 

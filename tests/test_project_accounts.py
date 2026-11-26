@@ -51,7 +51,7 @@ def test_an_account_with_a_scrape_to_continue_is_not_moved():
     write_jsession(Path(projects.sessions_dir(green)), "111", "w1")
     path = os.path.join(projects.sessions_dir(green), "111.jsession")
     json_file.save(scraped_files.SCRAPE_MARKER, {projects.home(green): {"account": path}})
-    with pytest.raises(ValueError, match="незавершённый скрап"):
+    with pytest.raises(ValueError, match="незавершённый парсинг"):
         projects.move_account(path, projects.sessions_dir(blue))
     assert os.path.exists(path)
 

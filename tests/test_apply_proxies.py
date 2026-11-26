@@ -1,4 +1,4 @@
-"""SessionsStorage.apply_proxies: distribute proxies across .jsession accounts (3 per proxy),
+"""SessionsStorage.apply_proxies: distribute proxies across .jsession accounts (5 per proxy),
 persist them, and rebuild each client with the new proxy."""
 
 import json
@@ -30,25 +30,25 @@ def _storage(tmp_path, count):
     return SessionsStorage(str(tmp_path), 2040, "h")
 
 
-def test_apply_proxies_distributes_three_per_proxy(tmp_path):
-    storage = _storage(tmp_path, 4)
+def test_apply_proxies_distributes_five_per_proxy(tmp_path):
+    storage = _storage(tmp_path, 6)
     proxies = [Proxy("socks5", "10.0.0.0", 1080), Proxy("socks5", "10.0.0.1", 1080)]
 
     summary = storage.apply_proxies(proxies)
 
-    assert summary == {"accounts": 4, "proxies_used": 2, "restricted": 0, "string_sessions_skipped": 0}
+    assert summary == {"accounts": 6, "proxies_used": 2, "restricted": 0, "string_sessions_skipped": 0}
 
     paths = sorted(storage.jsessions_paths)
     ips = [json.loads(open(p).read())["proxy"]["ip"] for p in paths]
-    assert ips == ["10.0.0.0", "10.0.0.0", "10.0.0.0", "10.0.0.1"]
+    assert ips == ["10.0.0.0"] * 5 + ["10.0.0.1"]
 
     # clients were rebuilt with the new proxy
     assert storage.full_sessions[paths[0]]._proxy == proxies[0].as_telethon()
-    assert storage.full_sessions[paths[3]]._proxy == proxies[1].as_telethon()
+    assert storage.full_sessions[paths[5]]._proxy == proxies[1].as_telethon()
 
 
 def test_apply_proxies_errors_when_too_few(tmp_path):
-    storage = _storage(tmp_path, 4)
+    storage = _storage(tmp_path, 6)
     with pytest.raises(ValueError):
         storage.apply_proxies([Proxy("socks5", "10.0.0.0", 1080)])
 
@@ -98,18 +98,18 @@ def _ips(storage):
 
 
 def test_apply_proxies_puts_the_restricted_on_their_own_proxies(tmp_path):
-    storage = _storage(tmp_path, 4)
+    storage = _storage(tmp_path, 6)
     restricted = {sorted(storage.jsessions_paths)[0]}
 
-    summary = storage.apply_proxies(MAIN[:1], SPARE, restricted)  # 3 others: one pool proxy is enough
+    summary = storage.apply_proxies(MAIN[:1], SPARE, restricted)  # 5 others: one pool proxy is enough
 
-    assert summary["accounts"] == 3 and summary["restricted"] == 1 and summary["proxies_used"] == 1
-    assert list(_ips(storage).values()) == ["10.9.9.9", "10.0.0.0", "10.0.0.0", "10.0.0.0"]
+    assert summary["accounts"] == 5 and summary["restricted"] == 1 and summary["proxies_used"] == 1
+    assert list(_ips(storage).values()) == ["10.9.9.9"] + ["10.0.0.0"] * 5
 
 
 def test_rehome_moves_only_the_restricted_off_the_pool(tmp_path):
-    storage = _storage(tmp_path, 4)
-    storage.apply_proxies(MAIN)  # 3 on the first, 1 on the second
+    storage = _storage(tmp_path, 6)
+    storage.apply_proxies(MAIN)  # 5 on the first, 1 on the second
     paths = sorted(storage.jsessions_paths)
     before = _ips(storage)
 
@@ -125,7 +125,7 @@ def test_rehome_moves_only_the_restricted_off_the_pool(tmp_path):
 
 
 def test_rehome_brings_one_clean_again_back_or_reports_it_stuck(tmp_path):
-    storage = _storage(tmp_path, 4)
+    storage = _storage(tmp_path, 6)
     storage.apply_proxies(MAIN[:1], SPARE, {sorted(storage.jsessions_paths)[0]})
     first = sorted(storage.jsessions_paths)[0]
 
@@ -143,7 +143,7 @@ def test_rehome_without_proxies_for_the_restricted_does_nothing(tmp_path):
 
 
 def test_rehome_moves_the_restricted_out_first_so_one_clean_again_takes_its_place(tmp_path):
-    storage = _storage(tmp_path, 4)
+    storage = _storage(tmp_path, 6)
     paths = sorted(storage.jsessions_paths)
     # paths[0] clean again on the spare proxy; paths[3] newly restricted, on the full pool proxy
     storage.apply_proxies(MAIN[:1], SPARE, {paths[0]})
@@ -156,7 +156,7 @@ def test_rehome_moves_the_restricted_out_first_so_one_clean_again_takes_its_plac
 
 
 def test_rehome_finds_the_ones_on_a_replaced_list(tmp_path):
-    storage = _storage(tmp_path, 4)
+    storage = _storage(tmp_path, 6)
     paths = sorted(storage.jsessions_paths)
     storage.apply_proxies(MAIN, SPARE, {paths[0], paths[1]})
     new = [Proxy("socks5", "10.8.8.8", 1080)]
@@ -176,9 +176,9 @@ def test_a_pool_proxy_is_never_off_the_pool_and_a_foreign_one_is(tmp_path):
     home = tmp_path / "home"
     home.mkdir()
     (home / "proxies.txt").write_text("socks5://10.0.0.0:1080\nsocks5://10.9.9.9:1080\n")  # an old spare, now pool
-    _storage(tmp_path, 4)
+    _storage(tmp_path, 6)
     storage = SessionsStorage(str(tmp_path), 2040, "h", home=str(home))
-    storage.apply_proxies(MAIN[:1] + SPARE)  # 3 on 10.0.0.0, 1 on 10.9.9.9
+    storage.apply_proxies(MAIN[:1] + SPARE)  # 5 on 10.0.0.0, 1 on 10.9.9.9
     assert spamblock.rehome(storage, dry_run=True) == {"out": [], "back": [], "stuck": [], "busy": []}
 
     moved_in = sorted(storage.jsessions_paths)[3]
@@ -187,7 +187,7 @@ def test_a_pool_proxy_is_never_off_the_pool_and_a_foreign_one_is(tmp_path):
 
 
 def test_rehome_leaves_a_busy_worker_as_it_is(tmp_path):
-    storage = _storage(tmp_path, 4)
+    storage = _storage(tmp_path, 6)
     storage.apply_proxies(MAIN)
     paths = sorted(storage.jsessions_paths)
     before = _ips(storage)
@@ -199,7 +199,7 @@ def test_rehome_leaves_a_busy_worker_as_it_is(tmp_path):
 
 
 def test_with_no_list_for_them_the_restricted_come_back_too(tmp_path):
-    storage = _storage(tmp_path, 4)
+    storage = _storage(tmp_path, 6)
     paths = sorted(storage.jsessions_paths)
     storage.apply_proxies(MAIN[:1], SPARE, {paths[0]})
 

@@ -103,6 +103,10 @@ class TestAccountSettingsRoundTrip:
             "password": None,
             "registered_at": None,
             "registration_month": None,
+            "old_auth_key": None,
+            "own_key": False,
+            "reserve_auth_key": None,
+            "reserve_hash": None,
         }
 
     @pytest.mark.parametrize("proxy", [
@@ -154,3 +158,52 @@ class TestAccountSettingsRoundTrip:
             settings.save(path)
 
             assert os.stat(path).st_mode & 0o777 == 0o600
+
+
+class TestAppUpdate:
+    """An account stored with an app version of another MTProto layer than Telethon's: its app "updated" once, its
+    device kept (modules/generators/update.py)."""
+
+    @pytest.mark.parametrize("stored, now", [
+        ((2040, "7.2.9 x64", "Windows 10"), ("7.4.4 x64", "Windows 10 x64")),  # opentele's tdata profile
+        ((2040, "3.7.3 x64", "Linux dwm X11 glibc 2.32"), ("7.4.4", "Linux dwm X11 glibc 2.32")),  # no x64 on Linux
+        ((6, "8.8.5", "11 R? (30)"), ("13.2.2 (7303)", "SDK 30")),  # the old generator's
+        ((6, "10.14.5 (5000)", "SDK 33"), ("13.2.2 (7303)", "SDK 33")),  # a seller's
+        ((6, "13.2.1 (7291)", "SDK 36"), ("13.2.1 (7291)", "SDK 36")),  # current: as it is
+        ((2040, "7.4.0 x64", "Windows 11 x64"), ("7.4.0 x64", "Windows 11 x64")),
+        ((21724, "0.26.1", "SDK 33"), ("0.26.1", "SDK 33")),  # an app not known here: as it is
+    ])
+    def test_updated(self, stored, now):
+        from modules.generators.update import updated
+        assert updated(*stored) == now
+
+    def test_the_storage_saves_it_once_and_keeps_the_device(self, tmp_path):
+        import json
+        from modules.storages.sessions_storage import SessionsStorage
+
+        data = TestAccountSettingsRoundTrip()._base_dict(None)
+        data["auth_key"] = StringSession.save(_string_session())
+        data["application"].update(api_id=2040, device_name="Desktop", app_version="7.2.9 x64", sdk="Windows 10",
+                                   system_lang_code="en-US")
+        path = tmp_path / "123456789.jsession"
+        path.write_text(json.dumps(data))
+
+        storage = SessionsStorage(str(tmp_path), 1, "hash", home=conftest.home())
+        saved = json.loads(path.read_text())["application"]
+        assert (saved["device_name"], saved["app_version"], saved["sdk"]) == ("Desktop", "7.4.4 x64", "Windows 10 x64")
+        client = storage.full_sessions[str(path)]
+        init = client._init_request
+        assert (init.app_version, init.system_version) == ("7.4.4 x64", "Windows 10 x64")
+        # as TDesktop sends them: its lang_pack (Telethon's own is empty), the app's language apart from the system's
+        assert (init.lang_pack, init.lang_code, init.system_lang_code) == ("tdesktop", "en", "en-US")
+        before = path.stat().st_mtime_ns
+        SessionsStorage(str(tmp_path), 1, "hash", home=conftest.home())
+        assert path.stat().st_mtime_ns == before  # current now: not written again
+
+
+def _string_session():
+    from telethon.crypto import AuthKey
+    session = StringSession()
+    session.set_dc(2, "149.154.167.51", 443)
+    session.auth_key = AuthKey(b"k" * 256)
+    return session

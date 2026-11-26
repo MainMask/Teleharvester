@@ -18,28 +18,35 @@ import os
 import random
 import re
 
-from modules import content, json_file, profile_done, projects, restricted_workers
+from modules import account_age, content, json_file, profile_done, projects, restricted_workers
 from modules.registry import title
 
 STATE_PATH = os.path.join("stats", "warmup.json")
 SETTINGS_NAME = "warmup.json"  # in the project's folder (projects.home)
 # (key, title, what it does): the profile and the account's security, once (until done); the day's activity
 PROFILE = (
-    ("name", "👤 Имя", "случайное из names.txt"),
-    ("username", "🔤 Username", "из имени: olga_petrova, opetrova92…"),
-    ("photo", "🖼 Аватарки", "из photos/, каждая слегка уникализирована; прежние удаляются"),
-    ("bio", "📝 Bio", "случайное из bios.txt"),
-    ("music", "🎵 Музыка", "трек из music/ в профиле"),
-    ("stickers", "🎨 Стикеры", "стикерпак из stickers.txt"),
+    ("name", title("name"), "случайное из списка имён региона"),
+    ("username", title("username"), "из имени: olga_petrova, opetrova92…"),
+    ("photo", title("photo"), "из фото региона, каждое слегка уникализировано; прежние удаляются"),
+    ("bio", title("bio"), "случайное из списка bio региона"),
+    ("music", "🎵 Музыка", "трек из музыки региона — в профиль"),
+    ("stickers", "🧸 Стикеры", "стикерпак из списка региона"),
+    ("channel", "📺 Канал", "свой канал как у канала поста из настройки ниже, пост в нём — в профиль"),
 )
 SECURITY = (
-    ("lastseen", "🙈 Скрыть визит", "«был(а) недавно» вместо точного времени"),
-    ("2fa", "🔒 Пароль 2FA", "случайный, сохраняется в файле сессии; уже стоящий не меняется"),
-    ("terminate", "📴 Чужие сессии", "выкидывает другие устройства; новой сессии Telegram даёт это через 24 ч"),
+    ("lastseen", title("lastseen"), "«был(а) недавно» вместо точного времени"),
+    ("2fa", title("2fa"), "пароль из .env (WARMUP_2FA_PASSWORD); пароль продавца и его почта снимаются"),
+    ("terminate", title("terminate"), "выкидывает другие устройства; новой сессии Telegram даёт это через 24 ч"),
+    # last: the old session (long signed in, likely) has thrown the seller's others out first, so none of them can
+    # throw out the new one, fresh for 24 h
+    ("reissue", title("reissue"), "вход заново с тем же устройством (невозможное — с реальным) и прокси; сессия, "
+                                  "общая с продавцом, закрывается"),
+    # after it, a day later: only a key of the bot's own is put aside, no seller's copy of it
+    ("reserve", title("reserve"), "текущая сессия — в запас; если Telegram завершит рабочую, бот выпустит новую"),
 )
 ACTIVITY = (
-    ("channels", "📢 Каналы", "вступает в каналы из channels.txt, читает их и прежние"),
-    ("bots", "🤖 Боты", "/start боту из bots.txt"),
+    ("channels", "📢 Каналы", "вступает в каналы из списка региона, читает их и прежние"),
+    ("bots", "🤖 Боты", "/start боту из списка региона"),
     ("notes", "🗒 Заметки", "1–3 заметки в «Избранное», одна закрепляется"),
 )
 GROUPS = (("Оформление", PROFILE), ("Безопасность", SECURITY), ("Активность — каждый день", ACTIVITY))
@@ -62,7 +69,9 @@ CYCLES = {
 }
 DEFAULTS = {
     "region": "ru", "days": 14, "threads": 1, "daily": False,
-    "steps": {**dict.fromkeys(STEPS, ON), "username": KEEP},
+    # 📺 off: on only with its post (channel_post, set on 🧩's screen)
+    "steps": {**dict.fromkeys(STEPS, ON), "username": KEEP, "channel": OFF},
+    "channel_post": "",  # the post 📺's channel is made like and holds
     "avatars": "1", "music_chance": 30, "stickers_chance": 50, "bots_chance": 30, "channels_count": "0-3",
     "chat": 0,       # where the daily run reports: the chat that switched it on
     "auto_day": "",  # the day the daily run last started
@@ -198,10 +207,34 @@ def categories(storage) -> dict[str, list[str]]:
     return found
 
 
+def fresh(storage, path: str, state: dict) -> str | None:
+    """Why the account is too fresh yet for what shows it off (📺's channel): young by its registration
+    (account_age.young, as TelethonFunction.daily_limited has it), or not warmed (`state`: load_state's); None:
+    neither."""
+    json_session = storage.jsessions_paths.get(path)
+    account = json_session.account if json_session else None
+    if (age := account_age.young(account.registered_at if account else None,
+                                 account.account.user_id if account else None,
+                                 account.registration_month if account else None)) is not None:
+        return f"молод ({age})"
+    if category(state.get(key(storage, path))) != WARMED:
+        return "не прогрет"
+    return None
+
+
+def _proxyless(storage, path: str) -> bool:
+    """A .jsession worker with no proxy (added without one: modules/login.role_proxy): it would warm from the
+    server's IP, as all such ones — warmed once a proxy list moves it onto one (modules/proxy_geo). A StringSession
+    `.session` one can hold no proxy: warmed as it is."""
+    json_session = storage.jsessions_paths.get(path)
+    return json_session is not None and json_session.account.proxy is None
+
+
 def due(storage, paths: list[str]) -> list[str]:
-    """The ones to warm today: not warmed yet, not today already, not permanently restricted."""
+    """The ones to warm today: not warmed yet, not today already, not permanently restricted, not left without a
+    proxy (_proxyless)."""
     state, restricted, now = load_state(), set(restricted_workers.load()), today()
-    return [path for path in paths if path not in restricted
+    return [path for path in paths if path not in restricted and not _proxyless(storage, path)
             and (entry := state.get(key(storage, path)) or {}).get("status") != WARMED and entry.get("last") != now]
 
 
@@ -215,7 +248,7 @@ def warmed_counts(storage) -> tuple[int, int]:
 
 def summary(storage) -> str:
     """The project's warmup in a line — "✅ Прогрето 8 из 12 (сегодня 2) · ⛔ 1 · 💀 3" —, for 🔥 Прогрев, 🤖 Аккаунты
-    and the project's card (📋 Список lists them); "" without accounts."""
+    and the project's card (📋 Все аккаунты lists them); "" without accounts."""
     found = categories(storage)
     alive = sum(len(paths) for name, paths in found.items() if name != DEAD)
     if not alive and not found[DEAD]:
@@ -256,9 +289,10 @@ def username_candidates(first: str, last: str | None) -> list[str]:
                               if _USERNAME.fullmatch(name) and "__" not in name and not name.endswith("_")))
 
 
-def unique_photo(path: str) -> io.BytesIO:
-    """The photo a little different each time — cropped 1–4 % at the edges, re-encoded, no EXIF —, so the same
-    picture on two accounts is not the same file: a JPEG in memory, for upload_file."""
+def unique_photo(path: str | io.BytesIO) -> io.BytesIO:
+    """The photo (its path, or the picture in memory) a little different each time — cropped 1–4 % at the edges,
+    re-encoded, no EXIF —, so the same picture on two accounts is not the same file: a JPEG in memory, for
+    upload_file."""
     from PIL import Image  # only here: the rest of the module is read without Pillow
 
     with Image.open(path) as image:

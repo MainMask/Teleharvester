@@ -10,7 +10,6 @@ import os
 import types
 from contextlib import asynccontextmanager
 from datetime import date
-from types import SimpleNamespace as ns
 from unittest.mock import patch
 
 import pytest
@@ -23,17 +22,17 @@ from functions.pmmailing import PmMailingFunc
 from modules.rich_message import RichContent
 
 import conftest
-from fakes import Storage, collect, no_sleep
 
 
 def _fn():
     storage = types.SimpleNamespace(sessions=[], home=conftest.home())
-    settings = types.SimpleNamespace(delay=[0], per_account_daily=30, account_pause=[0])
+    settings = types.SimpleNamespace(delay=[0], per_account_daily=[30], pm_gap=[0])
     return PmMailingFunc(storage, settings)
 
 
-def _run_campaign(n_recipients, cap=10_000):
-    """One worker mails n recipients; returns the recipients it sent to."""
+def _run_campaign(n_recipients, cap=(10_000,)):
+    """One worker (id 1) mails n recipients under `cap` ([limits] per_account_daily); returns the recipients it sent
+    to."""
     @asynccontextmanager
     async def ctx(session):
         yield
@@ -45,8 +44,9 @@ def _run_campaign(n_recipients, cap=10_000):
         return None
 
     session = types.SimpleNamespace(get_me=get_me, send_message=anoop)
-    storage = types.SimpleNamespace(sessions=[session], ainitialize_session=ctx, home=conftest.home())
-    settings = types.SimpleNamespace(delay=[0], per_account_daily=cap, account_pause=[0])
+    storage = types.SimpleNamespace(sessions=[session], ainitialize_session=ctx, home=conftest.home(),
+                                    jsessions_paths={}, get_session_path=lambda s: None)  # a .session worker
+    settings = types.SimpleNamespace(delay=[0], per_account_daily=list(cap), pm_gap=[0])
     fn = PmMailingFunc(storage, settings)
 
     recipients = [f"user{i}" for i in range(n_recipients)]
@@ -60,14 +60,30 @@ class TestDailyCap:
     def test_account_stops_at_its_cap_and_it_is_saved(self, tmp_path, monkeypatch):
         monkeypatch.setattr(pm, "LIMITS_PATH", str(tmp_path / "account_limits.json"))
 
-        assert _run_campaign(3, cap=1) == ["user0"]
+        assert _run_campaign(3, cap=[1]) == ["user0"]
         saved = json.loads((tmp_path / "account_limits.json").read_text())
         assert saved == {"1": {"date": date.today().isoformat(), "count": 1}}
 
     def test_zero_means_unlimited(self, tmp_path, monkeypatch):
         monkeypatch.setattr(pm, "LIMITS_PATH", str(tmp_path / "account_limits.json"))
 
-        assert len(_run_campaign(3, cap=0)) == 3
+        assert len(_run_campaign(3, cap=[0])) == 3
+
+    def test_a_range_stops_the_account_at_its_own_number_for_the_day(self, tmp_path, monkeypatch):
+        from modules.account_limits import day_cap
+
+        monkeypatch.setattr(pm, "LIMITS_PATH", str(tmp_path / "account_limits.json"))
+
+        assert len(_run_campaign(10, cap=[2, 5])) == day_cap([2, 5], "1")
+
+    @pytest.mark.unwarmed
+    def test_a_never_warmed_account_writes_to_no_one(self, tmp_path, monkeypatch):
+        from modules import warmup
+
+        monkeypatch.setattr(pm, "LIMITS_PATH", str(tmp_path / "account_limits.json"))
+        assert _run_campaign(2, cap=[0]) == []
+        warmup.update("1", status=warmup.WARMED)
+        assert len(_run_campaign(2, cap=[0])) == 2
 
 
 class TestFilterUnsent:
@@ -200,8 +216,9 @@ class _Worker:
         return self.answer(ids)
 
 
-def _run_workers(tmp_path, monkeypatch, recipients, workers, cap=0):
-    """The workers mail `recipients`, in this order; returns (reports, stats)."""
+def _run_workers(tmp_path, monkeypatch, recipients, workers, cap=0, gap=0, added=None, run_id=None):
+    """The workers mail `recipients`, in this order; returns (reports, stats). `gap`: pm_gap; `added`: {worker's
+    uid: its added_at} (else 0: long with the bot); `run_id`: the outreach run the sends are logged under."""
     monkeypatch.setattr(pm, "LIMITS_PATH", str(tmp_path / "account_limits.json"))
     reports = []
 
@@ -215,12 +232,13 @@ def _run_workers(tmp_path, monkeypatch, recipients, workers, cap=0):
 
     # worker_id() reads a worker's user id from its .jsession: the base's owner is found by it
     jsessions = {w.path: types.SimpleNamespace(account=types.SimpleNamespace(
-        account=types.SimpleNamespace(user_id=w.uid))) for w in workers}
+        account=types.SimpleNamespace(user_id=w.uid, added_at=(added or {}).get(w.uid, 0)),
+        registered_at=None, registration_month=None)) for w in workers}
     storage = types.SimpleNamespace(sessions=list(workers), ainitialize_session=ctx, home=conftest.home(),
                                     jsessions_paths=jsessions, get_session_path=lambda s: s.path)
-    settings = types.SimpleNamespace(delay=[0], per_account_daily=cap, account_pause=[0])
+    settings = types.SimpleNamespace(delay=[0], per_account_daily=[cap], pm_gap=[gap])
     fn = PmMailingFunc(storage, settings)
-    asyncio.run(fn.run(recipients, RichContent(text="hi"), report))
+    asyncio.run(fn.run(recipients, RichContent(text="hi"), report, run_id))
     return reports, fn.stats
 
 
@@ -284,6 +302,26 @@ class TestContactRequirements:
             tmp_path, monkeypatch, ["bob"], refuse=errors.ForbiddenError(None, "PRIVACY_PREMIUM_REQUIRED"))
         assert sent == [] and stats == {}
         assert "[A] не отправлено: bob — пишут только контакты и Premium" in reports
+
+
+class TestBlockedTheWorker:
+    """A send told the person blocked the worker: on the stop list ("closed"), no project writes to them again."""
+
+    def test_a_base_row_goes_on_the_stop_list(self, tmp_path, monkeypatch):
+        from modules import stop_list
+
+        _checks, sent, reports, _stats = _run_base(
+            tmp_path, monkeypatch, [{"user_id": 1, "access_hash": 11, "username": "ann"}],
+            lambda ids: [tl_types.RequirementToContactEmpty()] * len(ids), refuse=errors.UserIsBlockedError(None))
+        entry = stop_list.load()["1"]
+        assert sent == [] and entry["reason"] == stop_list.CLOSED and entry["username"] == "ann"
+        assert f"[A] не отправлено: ann — {pm.CLOSED}" in reports
+
+    def test_a_list_s_name_has_no_id_to_keep(self, tmp_path, monkeypatch):
+        from modules import stop_list
+
+        _run_base(tmp_path, monkeypatch, ["bob"], refuse=errors.UserIsBlockedError(None))
+        assert stop_list.load() == {}
 
 
 class TestGoneRecipients:
@@ -421,34 +459,45 @@ def _named(n):
 class TestPremiumHandoff:
     """A shared-queue recipient refused as "Premium only" goes to a Premium worker of the run."""
 
+    # the workers write in turn — A: u1, B: u2, A: u3 … —: "Premium only" at 3 is A's to meet
     def test_a_premium_worker_takes_them(self, tmp_path, monkeypatch):
-        plain = _Worker(1, "A", answer=_premium_only_for(2))
-        premium = _Worker(2, "B", premium=True, answer=_premium_only_for(2))
+        plain = _Worker(1, "A", answer=_premium_only_for(3))
+        premium = _Worker(2, "B", premium=True, answer=_premium_only_for(3))
         reports, stats = _run_workers(tmp_path, monkeypatch, _named(3), [plain, premium])
 
-        assert plain.sent == [1, 3] and premium.sent == [2]
+        assert plain.sent == [1] and premium.sent == [2, 3]
         assert set(stats) == {"1", "2", "3"}
-        assert "[A] пропущено: u2 — пишут только контакты и Premium, передаю Premium-воркеру" in reports
+        assert "[A] пропущено: u3 — пишут только контакты и Premium, передаю Premium-воркеру" in reports
         assert "Ищу Premium-воркера для 1 получателей «только Premium»" in reports
         assert not any(r.startswith("Пропущено по настройкам") for r in reports)
 
-    def test_the_pass_checks_only_the_handed_over(self, tmp_path, monkeypatch):
-        plain = _Worker(1, "A", answer=_premium_only_for(2, 4))
-        premium = _Worker(2, "B", premium=True, answer=_premium_only_for(2, 4))
+    def test_the_pass_asks_nothing_its_worker_knows(self, tmp_path, monkeypatch):
+        plain = _Worker(1, "A", answer=_premium_only_for(3, 5))
+        premium = _Worker(2, "B", premium=True, answer=_premium_only_for(3, 5))
         _run_workers(tmp_path, monkeypatch, _named(6), [plain, premium])
 
-        assert premium.checks == [[2, 4]] and premium.sent == [2, 4]
+        # B checked the queue from its first turn on: the pass sends to 3 with no second check
+        assert premium.checks == [[2, 3, 4, 5, 6]] and sorted(premium.sent) == [2, 3, 5]
+        assert plain.sent == [1, 4, 6]
 
     def test_without_a_premium_worker_they_stay_unsent(self, tmp_path, monkeypatch):
-        plain = _Worker(1, "A", answer=_premium_only_for(2))
-        other = _Worker(2, "B", answer=_premium_only_for(2))  # not polled yet: asked in the pass
+        plain = _Worker(1, "A", answer=_premium_only_for(3))
+        other = _Worker(2, "B", answer=_premium_only_for(3))  # polled at its first turn: no Premium
         reports, stats = _run_workers(tmp_path, monkeypatch, _named(3), [plain, other])
 
-        assert plain.sent == [1, 3] and other.sent == [] and "2" not in stats
-        assert "Ищу Premium-воркера для 1 получателей «только Premium»" in reports
-        assert "Нет свободного Premium-воркера: 1 получателей «только Premium» не отправлены" in reports
+        assert plain.sent == [1] and other.sent == [2] and "3" not in stats
+        assert "[A] пропущено: u3 — пишут только контакты и Premium" in reports
         assert "Пропущено по настройкам получателя: только Premium — 1, платные — 0" in reports
         assert plain.connects == 1 and other.connects == 1  # A, polled without Premium, sits the pass out
+
+    def test_a_worker_the_pass_finds_without_premium_is_not_said(self, tmp_path, monkeypatch):
+        plain = _Worker(1, "A", answer=_premium_only_for(1))
+        unasked = _Worker(3, "C", answer=_premium_only_for(1))  # no turn in the first pass: asked in the Premium one
+        premium = _Worker(2, "B", premium=True, answer=_premium_only_for(1))
+        reports, _ = _run_workers(tmp_path, monkeypatch, _named(1), [plain, unasked, premium])
+
+        assert premium.sent == [1] and unasked.sent == [] and unasked.connects == 1
+        assert not any(pm.NO_PREMIUM in r for r in reports)
 
     def test_a_lone_worker_without_premium_hands_over_nothing(self, tmp_path, monkeypatch):
         _checks, sent, reports, _stats = _run_base(tmp_path, monkeypatch, _named(1), _premium_only_for(1))
@@ -506,7 +555,7 @@ class TestCachedMe:
         good = types.SimpleNamespace(get_me=get_me)
         assert asyncio.run(fn.cached_me(good)).id == 7
         assert asyncio.run(fn.cached_me(good)).id == 7 and len(calls) == 1
-        for session, why in ((types.SimpleNamespace(get_me=broken), "не удалось опросить аккаунт: proxy down"),
+        for session, why in ((types.SimpleNamespace(get_me=broken), "не удалось опросить воркера: proxy down"),
                              (types.SimpleNamespace(get_me=dead), "сессия мертва")):
             try:
                 asyncio.run(fn.cached_me(session))
@@ -558,6 +607,13 @@ class TestOutreachLog:
         asyncio.run(fn._log_send(self._session(), {"user_id": 5, "access_hash": 1, "group": "@cats"}, None))
         assert self._logged(tmp_path)[0]["source"] == "@cats"
 
+    def test_a_base_row_s_premium_is_logged_when_known(self, tmp_path):
+        fn = self._fn(tmp_path)
+        asyncio.run(fn._log_send(self._session(), {"user_id": 5, "access_hash": 1, "premium": True}, None))
+        asyncio.run(fn._log_send(self._session(), {"user_id": 6, "access_hash": 1}, None))  # an older base's
+        asyncio.run(fn._log_send(self._session(77), "@Bob", "@Bob"))
+        assert [e.get("premium") for e in self._logged(tmp_path)] == [True, None, None]
+
     def test_a_run_outside_the_analytics_logs_nothing(self, tmp_path):
         fn = self._fn(tmp_path, run_id=None)
         asyncio.run(fn._log_send(self._session(), "@bob", "@bob"))
@@ -605,7 +661,7 @@ class TestAbRun:
 
         storage = types.SimpleNamespace(sessions=list(workers), ainitialize_session=ctx, home=str(tmp_path),
                                         jsessions_paths={}, get_session_path=lambda s: s.path)
-        fn = PmMailingFunc(storage, types.SimpleNamespace(delay=[0], per_account_daily=6, account_pause=[0]))
+        fn = PmMailingFunc(storage, types.SimpleNamespace(delay=[0], per_account_daily=[6], pm_gap=[0]))
         people = [f"@u{i}" for i in range(12)]  # a cap of 6: each worker writes to 6 of them
         asyncio.run(fn.run(people, RichContent(text="A text"), report, run_id=1, content_b=RichContent(text="B text")))
 
@@ -625,15 +681,215 @@ class TestAbRun:
         assert "variant" not in entry and entry["msg"] == 9  # an album: its last message
 
 
-class TestPmMailingPause:
-    def test_reversed_range(self, monkeypatch):
-        from functions.pmmailing import PmMailingFunc
+class TestInTurn:
+    """The workers write in turn, each one pm_gap apart — not a worker's whole share at once."""
 
-        monkeypatch.setattr("functions.pmmailing.asyncio.sleep", no_sleep)
-        fn = PmMailingFunc(Storage(), ns(delay=[0], account_pause=[60, 30]))
-        msgs, fn._report = collect()
-        fn._active_accounts = {"first"}
+    def test_the_workers_alternate_each_its_pause_apart(self, tmp_path, monkeypatch):
+        waits = []
 
-        asyncio.run(fn.pause_between_accounts("second", "B"))  # randint(60, 30) used to raise
+        async def sleep(seconds):
+            waits.append(seconds)
 
-        assert any("пауза" in m for m in msgs)
+        monkeypatch.setattr(pm.asyncio, "sleep", sleep)
+        a, b = _Worker(1, "A", answer=_premium_only_for()), _Worker(2, "B", answer=_premium_only_for())
+        reports, _ = _run_workers(tmp_path, monkeypatch, _named(4), [a, b], gap=100)
+
+        assert [r.split("]")[0] for r in reports if "отправлено" in r] == ["[A", "[B", "[A", "[B"]
+        assert a.sent == [1, 3] and b.sent == [2, 4]
+        # B's first at once; then each waits out its own pause (the clock barely moves here)
+        assert len(waits) == 2 and all(99 < seconds <= 100 for seconds in waits)
+        assert a.connects == b.connects == 1  # each connected once for the run
+
+    def test_a_new_account_writes_its_ramp_s_share_the_others_the_rest(self, tmp_path, monkeypatch):
+        from datetime import datetime, timedelta
+
+        new, old = _Worker(1, "N", answer=_premium_only_for()), _Worker(2, "O", answer=_premium_only_for())
+        added = {1: (datetime.now() - timedelta(days=4)).timestamp()}  # with the bot 4 days: 5 PMs today
+        reports, stats = _run_workers(tmp_path, monkeypatch, _named(14), [new, old], cap=30, added=added)
+
+        assert len(new.sent) == 5 and len(old.sent) == 9 and len(stats) == 14
+        assert "[N] новый аккаунт (у бота 4 дн.): сегодня до 5 ЛС — в этом запуске больше не пишет" in reports
+
+    def test_its_first_days_a_new_account_writes_none(self, tmp_path, monkeypatch):
+        from datetime import datetime
+
+        new = _Worker(1, "N", answer=_premium_only_for())
+        reports, stats = _run_workers(tmp_path, monkeypatch, _named(2), [new],
+                                      added={1: datetime.now().timestamp()})
+        assert new.sent == [] and not stats
+        assert "[N] новый аккаунт (у бота 0 дн.): с 4-го дня — в этом запуске больше не пишет" in reports
+
+
+def test_a_frozen_account_is_out_of_the_run_at_once():
+    from telethon.errors import FrozenMethodInvalidError
+
+    from functions.base.base import AccountLimited
+
+    fn = PmMailingFunc(types.SimpleNamespace(sessions=[]), types.SimpleNamespace())
+
+    async def frozen():
+        raise FrozenMethodInvalidError(request=None)
+
+    with pytest.raises(AccountLimited, match="заморожен"):
+        asyncio.run(fn.safe_call(frozen))
+
+
+class TestSpamStop:
+    """Workers restricted by Telegram in one run: at max(2, a quarter of its workers) the whole run stops."""
+
+    @staticmethod
+    def _workers(flooded: str):
+        return [_Worker(i, name, answer=_premium_only_for(),
+                        refuse=errors.PeerFloodError(request=None) if name in flooded else None)
+                for i, name in enumerate("ABCD", 1)]
+
+    def test_two_of_four_restricted_stop_the_run_and_it_is_logged(self, tmp_path, monkeypatch):
+        from modules import outreach
+
+        run = outreach.add_run(conftest.home(), None, "s", "hi", 0, 20)
+        workers = self._workers("AB")
+        reports, _ = _run_workers(tmp_path, monkeypatch, _named(20), workers, run_id=run)
+
+        assert all(w.sent == [] for w in workers)  # A and B out on u1, C and D never wrote
+        stop = [r for r in reports if r.startswith("🛑")]
+        assert stop == ["🛑 Рассылка остановлена: 2 воркеров получили ограничение Telegram за этот запуск — скорее "
+                        "всего, дело в тексте или базе. Смените их, прежде чем запускать снова. Не отправлено: 20."]
+        entry = outreach.load(conftest.home())["runs"][0]
+        assert entry["blocked"] == ["A.session", "B.session"]
+        assert entry["stopped"] == "2 воркеров получили ограничение Telegram"
+
+    def test_one_restricted_or_capped_ones_go_on(self, tmp_path, monkeypatch):
+        workers = self._workers("A")
+        reports, _ = _run_workers(tmp_path, monkeypatch, _named(9), workers)
+        assert sorted(i for w in workers for i in w.sent) == list(range(1, 10))  # A's u1 taken by another
+        assert not any(r.startswith("🛑") for r in reports)
+
+        reports, _ = _run_workers(tmp_path, monkeypatch, _named(9), self._workers(""), cap=1)  # all at their cap
+        assert not any(r.startswith("🛑") for r in reports)
+
+    def test_a_stopped_run_hands_nothing_to_premium_and_says_no_accounts_ran_out(self, tmp_path, monkeypatch):
+        plain = _Worker(1, "A", answer=_premium_only_for(1))  # u1 kept for a Premium worker
+        flooded = [_Worker(i, name, answer=_premium_only_for(), refuse=errors.PeerFloodError(request=None))
+                   for i, name in ((2, "B"), (3, "C"))]
+        premium = _Worker(4, "D", premium=True)
+        reports, _ = _run_workers(tmp_path, monkeypatch, _named(9), [plain, *flooded, premium])
+
+        assert any(r.startswith("🛑 Рассылка остановлена") for r in reports)
+        assert 1 not in premium.sent and not any(r.startswith("Ищу Premium-воркера") for r in reports)
+        assert not any("воркеры исчерпали лимиты" in r for r in reports)
+
+    def test_one_restricted_in_the_premium_pass_is_logged(self, tmp_path, monkeypatch):
+        from modules import outreach
+
+        class _FloodsOn(_Worker):  # Premium, restricted by Telegram at its send to u3 only
+            async def send_message(self, peer, text, **kwargs):
+                if peer == "u3" or getattr(peer, "user_id", None) == 3:
+                    raise errors.PeerFloodError(request=None)
+                return await super().send_message(peer, text, **kwargs)
+
+        run = outreach.add_run(conftest.home(), None, "s", "hi", 0, 3)
+        plain = _Worker(1, "A", answer=_premium_only_for(3))
+        premium = _FloodsOn(2, "B", premium=True, answer=_premium_only_for(3))
+        _run_workers(tmp_path, monkeypatch, _named(3), [plain, premium], run_id=run)
+
+        assert premium.sent == [2] and outreach.load(conftest.home())["runs"][0]["blocked"] == ["B.session"]
+
+
+    def test_the_premium_pass_s_restrictions_count_with_the_run_s_and_stop_it(self, tmp_path, monkeypatch):
+        """C restricted in the run, B in its Premium pass: two of three — the run stops, as with both in one pass."""
+        from modules import outreach
+
+        class _FloodsOn(_Worker):  # Premium, restricted by Telegram at its send to u3 only
+            async def send_message(self, peer, text, **kwargs):
+                if getattr(peer, "user_id", None) == 3:
+                    raise errors.PeerFloodError(request=None)
+                return await super().send_message(peer, text, **kwargs)
+
+        run = outreach.add_run(conftest.home(), None, "s", "hi", 0, 3)
+        plain = _Worker(1, "A", answer=_premium_only_for(3))
+        premium = _FloodsOn(2, "B", premium=True, answer=_premium_only_for(3))
+        flooded = _Worker(3, "C", answer=_premium_only_for(), refuse=errors.PeerFloodError(request=None))
+        reports, _ = _run_workers(tmp_path, monkeypatch, _named(3), [plain, premium, flooded], run_id=run)
+
+        entry = outreach.load(conftest.home())["runs"][0]
+        assert entry["blocked"] == ["C.session", "B.session"] and entry["stopped"]
+        assert any(r.startswith("🛑 Рассылка остановлена: 2 воркеров") for r in reports)
+        assert not any(r.startswith("Нет свободного Premium-воркера") for r in reports)
+
+def test_a_run_stopped_by_its_button_is_marked_so_not_as_stopped(tmp_path, monkeypatch):
+    """⏹ mid-run: run["cancelled"] — the report says so; not run["stopped"], which brakes the guard and fails a
+    pilot."""
+    from modules import outreach
+
+    run = outreach.add_run(conftest.home(), None, "s", "hi", 0, 3)
+    worker = _Worker(1, "A", answer=_premium_only_for(), refuse=asyncio.CancelledError())
+    with pytest.raises(asyncio.CancelledError):
+        _run_workers(tmp_path, monkeypatch, _named(3), [worker], run_id=run)
+    entry = outreach.load(conftest.home())["runs"][0]
+    assert entry["cancelled"] is True and "stopped" not in entry
+    assert "⏹ остановлен вручную" in outreach.report_md(conftest.home(), "Green")
+
+
+def test_a_restarted_worker_writes_few_at_first(tmp_path, monkeypatch):
+    """After a restriction (account_limits.restart) a worker long with the bot is on RESTART_RAMP again."""
+    from modules import account_limits
+
+    account_limits.restart(1)
+    worker = _Worker(1, "A", answer=_premium_only_for())
+    reports, _ = _run_workers(tmp_path, monkeypatch, _named(8), [worker], cap=30)
+
+    assert worker.sent == [1, 2, 3, 4, 5]
+    assert "[A] после ограничения (0 дн.): сегодня до 5 ЛС — в этом запуске больше не пишет" in reports
+
+
+@pytest.mark.parametrize("hour, day", [(9, False), (10, True), (20, True), (21, False), (3, False)])
+def test_daytime_is_first_to_last_hour(monkeypatch, hour, day):
+    from datetime import datetime as real
+    from modules import outreach
+
+    class Clock(real):
+        @classmethod
+        def now(cls, tz=None):
+            return real(2026, 1, 1, hour, 59)
+
+    monkeypatch.setattr(outreach, "FIRST_HOUR", 10)
+    monkeypatch.setattr(outreach, "LAST_HOUR", 21)
+    monkeypatch.setattr(pm, "datetime", Clock)
+    if day:
+        PmMailingFunc.check_daytime()
+    else:
+        with pytest.raises(pm.NightPause):
+            PmMailingFunc.check_daytime()
+
+
+@pytest.mark.parametrize("start, sent", [(20, [1, 2]), (23, [])])
+def test_a_mailing_stops_for_the_night(tmp_path, monkeypatch, start, sent):
+    """At LAST_HOUR (or launched at night) the run stops, not sleeps till morning — asleep, it would hold the
+    project's slot all night: the rest unsent, said once, no worker named as out."""
+    from datetime import datetime as real
+    from modules import outreach
+
+    hour, total = [start], []
+
+    class Clock(real):
+        @classmethod
+        def now(cls, tz=None):
+            return real(2026, 1, 1, hour[0], 30)
+
+    class Late(_Worker):
+        async def send_message(self, peer, text, **kwargs):
+            await super().send_message(peer, text, **kwargs)
+            total.append(peer)
+            if len(total) == 2:  # the run's second PM, by either worker
+                hour[0] = 21
+
+    monkeypatch.setattr(outreach, "FIRST_HOUR", 10)
+    monkeypatch.setattr(outreach, "LAST_HOUR", 21)
+    monkeypatch.setattr(pm, "datetime", Clock)
+    workers = [Late(1, "A", answer=_premium_only_for()), Late(2, "B", answer=_premium_only_for())]
+    reports, stats = _run_workers(tmp_path, monkeypatch, _named(5), workers)
+
+    assert sorted(workers[0].sent + workers[1].sent) == sent and set(stats) == {str(i) for i in sent}
+    night = [r for r in reports if r.startswith("🌙 Ночная пауза")]
+    assert len(night) == 1 and f"Не отправлено: {5 - len(sent)}" in night[0]
+    assert not any(r.startswith("Внимание") or "больше не пишет" in r for r in reports)

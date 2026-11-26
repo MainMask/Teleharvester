@@ -41,7 +41,7 @@ def _run_broadcast(outcomes, messages_count, delays=None, progress=None):
     """Run Broadcast.broadcast where each _send yields the next outcome (None = sent);
     delays, if given, gets one entry per delay slept."""
     session = _Session()
-    settings = types.SimpleNamespace(delay=[0], messages_count=messages_count, messages=["hi"])
+    settings = types.SimpleNamespace(delay=[0], worker_gap=[0], messages_count=messages_count, messages=["hi"])
     fn = Broadcast(_storage([session]), settings)
     fn.configure(choice=0, content=RichContent(text="hi"))
     fn.progress = progress
@@ -60,7 +60,7 @@ def _run_broadcast(outcomes, messages_count, delays=None, progress=None):
             delays.append(1)
 
     fn._send = _send
-    fn.delay = _no_delay
+    fn.gap = _no_delay
 
     reports = []
 
@@ -130,8 +130,9 @@ class TestDelayBetweenSendsOnly:
 
         monkeypatch.setattr(broadcast_comments.rich_message, "send", send)
         fn = CommentsBroadcastFunc(_storage([_Session()]),
-                                   types.SimpleNamespace(delay=[0], messages_count=2, comments_per_account_daily=0))
-        fn.delay = delay
+                                   types.SimpleNamespace(delay=[0], worker_gap=[0],
+                                                         messages_count=2, comments_per_account_daily=[0]))
+        fn.gap = delay
 
         async def report(text):
             pass
@@ -144,7 +145,7 @@ class TestDelayBetweenSendsOnly:
 class TestPmBroadcastPhone:
     def test_resolve_failure_on_one_account_does_not_abort_others(self, monkeypatch):
         bad, good = _Session("bad"), _Session("good")
-        fn = PmBroadcastFunc(_storage([bad, good]), types.SimpleNamespace(delay=[0]))
+        fn = PmBroadcastFunc(_storage([bad, good]), types.SimpleNamespace(delay=[0], worker_gap=[0]))
 
         async def import_phone_contact(session, phone):
             if session is bad:
@@ -175,7 +176,7 @@ class TestPmBroadcastPhone:
             async def get_me(self):
                 raise RuntimeError("auth key")
 
-        fn = PmBroadcastFunc(_storage([_Broken()]), types.SimpleNamespace(delay=[0]))
+        fn = PmBroadcastFunc(_storage([_Broken()]), types.SimpleNamespace(delay=[0], worker_gap=[0]))
 
         reports = []
 
@@ -184,7 +185,7 @@ class TestPmBroadcastPhone:
 
         asyncio.run(fn.run("user", RichContent(text="hi"), False, report))
 
-        assert any("не удалось опросить аккаунт" in r and "auth key" in r for r in reports)
+        assert any("не удалось опросить воркера" in r and "auth key" in r for r in reports)
 
 
 class TestBroadcastMediaUpload:
@@ -203,7 +204,7 @@ class TestBroadcastMediaUpload:
                 return types.SimpleNamespace(media=uploaded)
 
         session = _Sender()
-        settings = types.SimpleNamespace(delay=[0], messages_count=3, messages=["hi"])
+        settings = types.SimpleNamespace(delay=[0], worker_gap=[0], messages_count=3, messages=["hi"])
         fn = Broadcast(_storage([session]), settings)
         fn.configure(choice=2, content=RichContent(text="hi", media=[MediaItem(path=str(photo))]))
 
@@ -213,14 +214,14 @@ class TestBroadcastMediaUpload:
         async def report(text):
             pass
 
-        fn.delay = _no_delay
+        fn.gap = _no_delay
         asyncio.run(fn.broadcast(session, "chat", report))
 
         assert session.files == [str(photo), uploaded, uploaded]
 
 
 def test_pm_broadcast_names_a_recipients_settings_refusal(monkeypatch):
-    fn = PmBroadcastFunc(_storage([_Session("acc")]), types.SimpleNamespace(delay=[0]))
+    fn = PmBroadcastFunc(_storage([_Session("acc")]), types.SimpleNamespace(delay=[0], worker_gap=[0]))
 
     async def refused(*args, **kwargs):
         raise ForbiddenError(None, "PRIVACY_PREMIUM_REQUIRED")
@@ -241,7 +242,7 @@ def test_pm_broadcast_names_a_recipients_settings_refusal(monkeypatch):
 def test_a_running_campaign_keeps_its_own_count_and_trigger_when_another_project_changes_them():
     """config.toml's trigger and count are every project's: another project's run writes them while this one
     runs — this one keeps the ones it was started with."""
-    settings = types.SimpleNamespace(delay=[0], messages_count=2, trigger="go")
+    settings = types.SimpleNamespace(delay=[0], worker_gap=[0], messages_count=2, trigger="go")
     fn = Broadcast(_storage([_Session()]), settings)
     fn.configure(choice=0, content=RichContent(text="hi"))
     sends = []
@@ -253,7 +254,7 @@ def test_a_running_campaign_keeps_its_own_count_and_trigger_when_another_project
     async def _no_delay():
         pass
 
-    fn._send, fn.delay = _send, _no_delay
+    fn._send, fn.gap = _send, _no_delay
 
     async def report(text):
         pass
@@ -310,8 +311,9 @@ class TestCommentsErrorReset:
             async def get_me(self):
                 return ns(first_name="A")
 
-        fn = CommentsBroadcastFunc(Storage(), ns(delay=[0], messages_count=2, comments_per_account_daily=0))
-        fn.delay = no_sleep
+        fn = CommentsBroadcastFunc(Storage(), ns(delay=[0], worker_gap=[0],
+                                                 messages_count=2, comments_per_account_daily=[0]))
+        fn.gap = no_sleep
         _, report = collect()
         asyncio.run(fn.broadcast(_S(), "chan", 1, variants([None]), report))
 
@@ -332,7 +334,7 @@ class TestStickerRequest:
             async def send_file(self, *a, **k):
                 return None
 
-        fn = Broadcast(Storage(), ns(delay=[0], messages_count=0))
+        fn = Broadcast(Storage(), ns(delay=[0], worker_gap=[0], messages_count=0))
         fn.configure(choice=4, sticker_set="https://t.me/addstickers/Pack", content=None)
 
         async def no_send(*a, **k):
@@ -361,10 +363,10 @@ class TestBasicGroupAdmins:
             async def get_participants(self, peer, filter=None):
                 return members  # a basic group: Telethon ignores the filter
 
-        fn = Broadcast(Storage(), ns(delay=[0], messages_count=1, messages=["hi"]))
+        fn = Broadcast(Storage(), ns(delay=[0], worker_gap=[0], messages_count=1, messages=["hi"]))
         fn.configure(choice=0, mention_all=True, mention_mode="admins",
                      content=ns(text="hi", entities=[], media=[], sent_media={}))
-        fn.delay = no_sleep
+        fn.gap = no_sleep
 
         async def send(session, peer, content, report, reply_to=None):
             mentioned.extend(e.user_id for e in content.entities)
@@ -390,7 +392,7 @@ def test_sticker_set_fetched_once_per_worker():
             self.requests.append(args)
 
     session = _Chat(ns(id=1, first_name="w"))
-    fn = Broadcast(Storage([session]), ns(messages_count=3, delay=[0]))
+    fn = Broadcast(Storage([session]), ns(messages_count=3, delay=[0], worker_gap=[0]))
     fn.configure(4, sticker_set="https://t.me/addstickers/Pack", content=RichContent(text="hi"))
     msgs, report = collect()
 
@@ -402,7 +404,8 @@ def test_sticker_set_fetched_once_per_worker():
 def test_broadcast_comments():
     from functions.broadcast_comments import CommentsBroadcastFunc
     from modules.rich_message import RichContent
-    fn = CommentsBroadcastFunc(Storage(), ns(delay=[0], messages_count=1, comments_per_account_daily=0))
+    fn = CommentsBroadcastFunc(Storage(), ns(delay=[0], worker_gap=[0],
+                                             messages_count=1, comments_per_account_daily=[0]))
     fn.sessions = [Session()]
     msgs, report = collect()
     asyncio.run(fn.run("t.me/chan/5", [RichContent(text="hi")], report))
@@ -418,7 +421,8 @@ def test_broadcast_comments_says_why_it_stopped():
         async def send_message(*a, **k):
             raise RuntimeError("CHAT_WRITE_FORBIDDEN")
 
-    fn = CommentsBroadcastFunc(Storage(), ns(delay=[0], messages_count=0, comments_per_account_daily=0))
+    fn = CommentsBroadcastFunc(Storage(), ns(delay=[0], worker_gap=[0],
+                                             messages_count=0, comments_per_account_daily=[0]))
     fn.sessions = [_Failing()]
     msgs, report = collect()
     asyncio.run(fn.run("t.me/chan/5", [RichContent(text="hi")], report))
@@ -451,7 +455,7 @@ class TestBroadcastHandleCleanup:
     def test_handler_removed_after_listener_ends(self):
         from functions.broadcast import Broadcast
 
-        b = Broadcast(Storage(), ns(trigger="go", messages=["m"], delay=[0], messages_count=1))
+        b = Broadcast(Storage(), ns(trigger="go", messages=["m"], delay=[0], worker_gap=[0], messages_count=1))
         session = _ListenSession()
 
         async def report(_text):
@@ -478,7 +482,7 @@ class TestBroadcastHandleCleanup:
             async def disconnect(self):
                 type(self).disconnects += 1
 
-        b = Broadcast(Storage(), ns(trigger="go", messages=["m"], delay=[0], messages_count=1))
+        b = Broadcast(Storage(), ns(trigger="go", messages=["m"], delay=[0], worker_gap=[0], messages_count=1))
         session = Listening()
 
         async def report(_text):
@@ -499,7 +503,7 @@ class TestBroadcastHandleCleanup:
         from functions.broadcast import Broadcast
 
         monkeypatch.setattr(bc, "LISTENER_ENTITY_LIMIT", 3)
-        b = Broadcast(Storage(), ns(trigger="go", messages=["m"], delay=[0], messages_count=1))
+        b = Broadcast(Storage(), ns(trigger="go", messages=["m"], delay=[0], worker_gap=[0], messages_count=1))
         session = _ListenSession()
         session.session = ns(_entities={1, 2, 3})
 
@@ -521,7 +525,7 @@ class TestListenerSafety:
     def _broadcast(self, trigger="go"):
         from functions.broadcast import Broadcast
 
-        return Broadcast(Storage(), ns(trigger=trigger, messages=["m"], delay=[0], messages_count=1))
+        return Broadcast(Storage(), ns(trigger=trigger, messages=["m"], delay=[0], worker_gap=[0], messages_count=1))
 
     def _handler(self, b):
         session = _ListenSession()
@@ -666,7 +670,7 @@ class TestBroadcastMentionFailure:
         from functions.broadcast import Broadcast
         from modules.rich_message import RichContent
 
-        b = Broadcast(Storage(), ns(trigger="go", messages=["m"], delay=[0], messages_count=1))
+        b = Broadcast(Storage(), ns(trigger="go", messages=["m"], delay=[0], worker_gap=[0], messages_count=1))
         b.configure(0, mention_all=True, mention_mode="admins", content=RichContent(text="hi"))
 
         class _S(Session):
@@ -684,7 +688,7 @@ class TestBroadcastMentionFailure:
     ("+7 999 123-45-67", True, "+79991234567"), ("79991234567", True, "+79991234567"), ("@durov", False, "@durov"),
     ("durov", False, "durov"), ("https://t.me/durov", False, "https://t.me/durov"), ("+12", False, "+12")])
 def test_pm_to_a_person_sees_a_number_or_a_username(peer, by_phone, kept):
-    """✉️ ЛС человеку asks no «по username / по номеру»: what was sent says which."""
+    """✉️ Написать человеку asks no «по username / по номеру»: what was sent says which."""
     from bot.routers import pm_broadcast
     from bot.states import PmBroadcast
 
@@ -712,10 +716,10 @@ def test_a_message_mentions_as_many_as_its_button_says(mode):
         async def get_participants(self, peer, filter=None):
             return members[:20] if filter is not None else members
 
-    fn = Broadcast(Storage(), types.SimpleNamespace(delay=[0], messages_count=1, messages=["hi"]))
+    fn = Broadcast(Storage(), types.SimpleNamespace(delay=[0], worker_gap=[0], messages_count=1, messages=["hi"]))
     fn.configure(choice=0, mention_all=True, mention_mode=mode,
                  content=types.SimpleNamespace(text="hi", entities=[], media=[], sent_media={}))
-    fn.delay = no_sleep
+    fn.gap = no_sleep
 
     async def send(session, peer, content, report, reply_to=None):
         mentioned.extend(e.user_id for e in content.entities)
@@ -723,3 +727,21 @@ def test_a_message_mentions_as_many_as_its_button_says(mode):
     fn._send = send
     asyncio.run(fn.broadcast(_Session(), "chat", collect()[1]))
     assert len(mentioned) == (MENTION_ADMINS if mode == "admins" else MENTION_USERS)
+
+
+def test_the_workers_at_one_chat_start_worker_gap_apart(monkeypatch):
+    """⚡ / 🗨 / 🔔: not every worker in the same second — each one worker_gap after the one before it."""
+    from functions.broadcast_instant import InstantBroadcastFunc
+
+    fn = InstantBroadcastFunc(Storage(), ns(worker_gap=[60], messages_count=1))
+    assert fn.starts(1) == [0] and fn.starts(3) == [0, 60, 120]
+
+    waited = []
+
+    async def one(broadcast, session, link, report, start):
+        waited.append(start)
+
+    monkeypatch.setattr(fn, "_one", one)
+    fn.sessions = ["a", "b", "c"]
+    asyncio.run(fn.run(1, False, None, None, RichContent(text="hi"), "chat", collect()[1]))
+    assert waited == [0, 60, 120]

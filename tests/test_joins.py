@@ -60,8 +60,8 @@ def test_a_link_it_can_t_see_is_said_and_the_others_still_go(tmp_path):
     lines = asyncio.run(joins.gather(client, str(tmp_path), ["https://t.me/+gone", "https://t.me/+stranger",
                                                              "https://t.me/+ok"]))
     assert lines == ["https://t.me/+gone: INVITE_HASH_EXPIRED",
-                     "https://t.me/+stranger: основной аккаунт не состоит в этом чате",
+                     "https://t.me/+stranger: личный аккаунт не состоит в этом чате",
                      "https://t.me/+ok: вступили 1, новых 1"]
     client = _Client({"ok": _already()}, admin=False)
     assert asyncio.run(joins.gather(client, str(tmp_path), ["https://t.me/+ok"])) == [
-        "https://t.me/+ok: основной аккаунт не админ этого чата"]
+        "https://t.me/+ok: личный аккаунт не админ этого чата"]

@@ -59,12 +59,12 @@ def _load_saved(pattern: str, group: str) -> pd.DataFrame:
             print(f"  - skipped {p.name}: not a posts file")
             continue
         if keyword := df.attrs.get("keyword"):  # its posts without the word were left out on purpose
-            raise SystemExit(f"{p.name}: скрап собран с фильтром по слову «{keyword}» — верификация сверяет "
-                             "полный скрап и покажет каждый пост без этого слова как пропущенный. "
-                             "Проверяйте скрап без фильтра.")
+            raise SystemExit(f"{p.name}: парсинг собран с фильтром по слову «{keyword}» — верификация сверяет "
+                             "полный парсинг и покажет каждый пост без этого слова как пропущенный. "
+                             "Проверяйте парсинг без фильтра.")
         frames.append(df)
     if not frames:
-        raise SystemExit(f"{pattern}: нет файла постов скрапа — укажите файл *_posts, а не *_reactors")
+        raise SystemExit(f"{pattern}: нет файла постов парсинга — укажите файл *_posts, а не *_reactors")
     df = pd.concat(frames, ignore_index=True)
     if "Group" in df.columns:  # a multi-channel scrape: ids of other channels are not ours
         groups = df["Group"].astype(str)

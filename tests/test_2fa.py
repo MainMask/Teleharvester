@@ -6,6 +6,8 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from types import SimpleNamespace as ns
 
+import pytest
+
 from modules.storages.sessions_storage import SessionsStorage
 
 from fakes import Bot
@@ -24,14 +26,22 @@ class _Me:
 
 
 class _Session:
-    def __init__(self):
-        self.called_with = None
+    """A worker: its password and recovery email as Telegram keeps them (`email_stays`: one that never goes)."""
+
+    def __init__(self, has_password=True, has_recovery=True, email_stays=False):
+        self.calls, self.has_password, self.has_recovery = [], has_password, has_recovery
+        self.email_stays = email_stays
 
     async def get_me(self):
         return _Me()
 
+    async def __call__(self, request):  # GetPasswordRequest
+        return ns(has_password=self.has_password, has_recovery=self.has_recovery)
+
     async def edit_2fa(self, current_password=None, new_password=None):
-        self.called_with = (current_password, new_password)
+        self.calls.append((current_password, new_password))
+        self.has_password = new_password is not None
+        self.has_recovery = self.has_recovery and (self.has_password or self.email_stays)
 
 
 class _Storage:
@@ -50,7 +60,9 @@ class _Storage:
         yield
 
 
-def test_edit_2fa_uses_stored_password_and_persists(tmp_path, monkeypatch):
+def _change(tmp_path, monkeypatch, session):
+    """🔐 2FA's change to "new_pw" of a worker whose stored password is "old_pw": (the reports, the .jsession, the
+    passwords written next to its tdata)."""
     SetPasswordFunc = _load_func()
     from modules import tdata_import
 
@@ -80,20 +92,34 @@ def test_edit_2fa_uses_stored_password_and_persists(tmp_path, monkeypatch):
     func.settings = None
     func.sessions = []
 
-    session = _Session()
     reports = []
 
     async def report(text):
         reports.append(text)
 
     asyncio.run(func.edit_2fa(session, "new_pw", report))
+    return reports, json.loads(Path.read_text()), written
 
-    assert session.called_with == ("old_pw", "new_pw")
-    assert any("пароль изменён" in r for r in reports)
-    # new password persisted to disk
-    assert json.loads(Path.read_text())["password"] == "new_pw"
-    # and next to the account's tdata
-    assert written == [("1", "new_pw")]
+
+def test_the_old_password_goes_with_its_recovery_email_and_the_new_one_is_kept(tmp_path, monkeypatch):
+    session = _Session()
+    reports, on_disk, written = _change(tmp_path, monkeypatch, session)
+    assert session.calls == [("old_pw", None), (None, "new_pw")] and not session.has_recovery
+    assert any(r.endswith("пароль изменён") for r in reports)
+    assert on_disk["password"] == "new_pw"  # persisted to disk
+    assert written == [("1", "new_pw")]  # and next to the account's tdata
+
+
+def test_with_no_password_there_the_new_one_is_just_set(tmp_path, monkeypatch):
+    session = _Session(has_password=False, has_recovery=False)  # the stored "old_pw" is stale
+    reports, on_disk, _ = _change(tmp_path, monkeypatch, session)
+    assert session.calls == [(None, "new_pw")] and on_disk["password"] == "new_pw"
+
+
+def test_a_recovery_email_still_there_is_told(tmp_path, monkeypatch):
+    session = _Session(email_stays=True)
+    reports, on_disk, _ = _change(tmp_path, monkeypatch, session)
+    assert any("почта восстановления осталась" in r for r in reports) and on_disk["password"] == "new_pw"
 
 
 class TestTwoFaDeletesPassword:
@@ -171,3 +197,30 @@ class TestTwoFaDeletesPassword:
         (m,) = self._type(state, manager, "   ")
         assert any("пустым" in r for r in m.replies)
         assert state.step is None and not manager.runs  # still at the password step
+
+
+def test_a_new_password_failing_after_the_old_one_went_says_the_account_has_none(tmp_path, monkeypatch):
+    """The old password taken off, the new one's call fails (a FloodWait): not a plain «не изменён» — it has none."""
+    session = _Session()
+    edit = session.edit_2fa
+
+    async def failing(current_password=None, new_password=None):
+        if new_password is not None:
+            raise ConnectionError("flood")
+        await edit(current_password, new_password)
+
+    session.edit_2fa = failing
+    reports, on_disk, written = _change(tmp_path, monkeypatch, session)
+    assert not session.has_password
+    assert any("старый пароль снят, новый не поставлен" in r and "flood" in r for r in reports)
+    assert written == []
+
+
+def test_a_password_the_bot_doesn_t_know_is_refused_before_anything():
+    """Telethon would take nothing off without it: said plainly, not «аккаунт сейчас без 2FA»."""
+    from modules import two_step
+
+    session = _Session()
+    with pytest.raises(ValueError, match="боту он неизвестен"):
+        asyncio.run(two_step.set_password(session, None, "new_pw", has_password=True))
+    assert session.calls == [] and session.has_password

@@ -12,7 +12,7 @@ from aiogram.types import CallbackQuery, Message
 from bot.callbacks import ChoiceCB
 from bot.keyboards.common import cancel_kb, choice_kb, stop_kb
 from bot.keyboards.menu import back_kb
-from bot.routers._common import require_text, typed_channels
+from bot.routers._common import ask_again, require_text, typed_channels
 from bot.routers.scraping import common
 from bot.services import scraping, screens
 from bot.services.delegation import WorkerPool
@@ -29,6 +29,7 @@ router = Router()
 
 SCRAPE = title("scrape")
 MORE = "🎛 Дополнительно"  # the summary's button: the run's options
+TO_SUMMARY = "⬅️ К сводке"  # 🎛's way back to the summary, what was set kept
 KEYWORD = "🔎 Фильтр по слову"
 MAX_POSTS = "🔢 Максимум постов"
 
@@ -80,7 +81,7 @@ async def topup_project(message: Message, state: FSMContext, project, plan, deps
     """A project's top-up (bot/routers/projects/card.py): the previous scrape's channels, keyword and
     dates come from its posts file (modules/projects.topup); the account is asked, then the summary."""
     if pending_resume(common.DEFAULT_OUT, project.name) is not None:  # a fresh run would drop its checkpoint
-        await common.to_collect(message, f"У проекта незавершённый скрап — сначала продолжите его: «{SCRAPE}».",
+        await common.to_collect(message, f"У проекта незавершённый парсинг — сначала продолжите его: «{SCRAPE}».",
                                 deps["scrapes"])
         return
     await state.clear()
@@ -99,7 +100,7 @@ async def _scrape_named(message: Message, state: FSMContext, deps: dict):
         fresh = bool(parse_channels(data["channels"]))
         await state.set_state(Scrape.resume)
         await message.edit_text(  # in 📥 Сбор's place, as the account's question
-            f"{head(SCRAPE)} — есть незавершённый скрап «{html.escape(meta['name'])}».\n\n"
+            f"{head(SCRAPE)} — есть незавершённый парсинг «{html.escape(meta['name'])}».\n\n"
             f"Каналы:\n\n{project_card.chat_list(projects.find(data['name']), meta['channels'])}\n\n"
             f"Период: {meta['date_min'][:10]} – {meta['date_max'][:10]}\n"
             f"Уже собрано постов: {meta.get('t_index', 0)}"
@@ -107,7 +108,7 @@ async def _scrape_named(message: Message, state: FSMContext, deps: dict):
             parse_mode="HTML",
             reply_markup=cancel_kb(Scrape.resume, choice_kb("scrape_resume", [
                 ("▶️ Продолжить", "continue"),
-                *([("🆕 Начать заново (собранное удалится)", "fresh")] if fresh else []),
+                *([("🆕 Заново (собранное удалится)", "fresh")] if fresh else []),
             ])),
         )
         return
@@ -126,7 +127,7 @@ async def scrape_resume(callback: CallbackQuery, callback_data: ChoiceCB, state:
     await state.clear()
     meta = pending_resume(data["out_dir"], data["name"])
     if meta is None:  # finished or removed meanwhile
-        await common.to_collect(callback.message, "Незавершённый скрап уже не найден.", scrapes)
+        await common.to_collect(callback.message, "Незавершённый парсинг уже не найден.", scrapes)
         return
     params = resume_params(meta, data["out_dir"])
     if not params.account:  # a checkpoint from before accounts were stored: ask, then continue
@@ -142,7 +143,7 @@ async def _resume_on_chosen(message: Message, state: FSMContext, deps: dict):
     await state.clear()
     meta = pending_resume(data["out_dir"], data["name"])
     if meta is None:
-        await common.to_collect(message, "Незавершённый скрап уже не найден.", deps["scrapes"])
+        await common.to_collect(message, "Незавершённый парсинг уже не найден.", deps["scrapes"])
         return
     params = resume_params(meta, data["out_dir"])
     params.account = data["account"]
@@ -214,19 +215,20 @@ async def scrape_run(message: Message, state: FSMContext):
     try:
         params = _scrape_params(data)
     except (Exception, SystemExit) as err:
-        await message.answer(f"⚠️ Неверные параметры: {err}")  # the date can be sent again
+        await ask_again(message, f"⚠️ Неверные параметры: {err}. Пришлите дату «по» ещё раз:")  # the step stays
         return
 
     if params.date_min > params.date_max:
-        await message.answer(common.DATES_REVERSED)
+        await ask_again(message, common.DATES_REVERSED)
         return
 
     await state.update_data(date_max=date_max)
     await _ask_go(message, state)
 
 
-async def _ask_go(message: Message, state: FSMContext, deps: dict | None = None):
-    """The summary before a scrape starts: ▶️ Запустить or 🎛 Дополнительно (a top-up's, too)."""
+async def _ask_go(message: Message, state: FSMContext, deps: dict | None = None, edit: bool = False):
+    """The summary before a scrape starts: ▶️ Запустить or 🎛 Дополнительно (a top-up's, too); `edit`: in the
+    message's place (🎛's ⬅️ К сводке)."""
     data = await state.get_data()
     await state.set_state(Scrape.confirm)
     folder = html.escape(f"{data['out_dir']}/{data['name']}")
@@ -237,7 +239,7 @@ async def _ask_go(message: Message, state: FSMContext, deps: dict | None = None)
     else:
         files = (f"Файлы: {folder}_…\n\n"
                  f"«{MORE}» — комментарии, реакции, база участников, фильтр по слову, лимит постов.")
-    await message.answer(
+    await screens.send(message, edit)(
         f"{head(title('topup') if data.get('extend') else SCRAPE)} — каналы:\n\n"
         f"{project_card.chat_list(projects.find(data['name']), parse_channels(data['channels']))}"
         "\n\n"
@@ -260,14 +262,14 @@ def option_items(options: dict, extend: bool) -> list[tuple[str, str]]:
         (f"🗨 Комментарии {mark('comments')}", "comments"),
         (f"❤️ Реакции (медленно) {mark('reactors')}", "reactors"),
         (f"👥 База участников {mark('participants')}", "participants"),
-        *([] if extend else [(f"{KEYWORD}: {keyword[:24]}", "keyword")]),
+        *([] if extend else [(f"{KEYWORD}: {keyword[:16]}", "keyword")]),  # its whole: on the summary
         (f"{MAX_POSTS}: {limit}", "max"),
     ]
 
 
 def _settings_kb(data: dict):
     return cancel_kb(Scrape.confirm, choice_kb("scrape_opt", [*option_items(data, bool(data.get("extend"))),
-                                                              ("▶️ Запустить", "run")]))
+                                                              ("▶️ Запустить", "run"), (TO_SUMMARY, "summary")]))
 
 
 async def _show_settings(message: Message, state: FSMContext, edit: bool = False):
@@ -308,6 +310,8 @@ async def scrape_option(callback: CallbackQuery, callback_data: ChoiceCB, state:
         await callback.message.edit_text(f"{head(MAX_POSTS)} — пришлите число или нажмите «♾ Все»:",
                                          parse_mode="HTML", reply_markup=cancel_kb(Scrape.max_messages, choice_kb(
                                              "scrape_any", [("♾ Все", "max_messages")])))
+    elif option == "summary":  # ⬅️ К сводке: the summary again, what was set kept
+        await _ask_go(callback.message, state, edit=True)
     elif option == "run":
         await _start_scrape(callback, state, pool, personal, scrapes)
 
@@ -337,7 +341,7 @@ async def scrape_max(message: Message, state: FSMContext):
     elif raw.isdecimal() and int(raw) > 0:
         await state.update_data(max_messages=int(raw))
     else:
-        await message.answer("Нужно число больше 0 — или «♾ Все» выше. Пришлите ещё раз:")
+        await ask_again(message, "Нужно число больше 0 — или «♾ Все» выше. Пришлите ещё раз:")
         return
     await _show_settings(message, state)
 
@@ -363,7 +367,7 @@ async def _run_scrape(bot, chat_id: int, scrapes: JobManager, pool: WorkerPool, 
 
     account = common.run_account(pool, personal, params.account)
     if account is None:
-        await menu(f"⚠️ Аккаунт {Path(params.account).stem} не найден: скрап с него можно продолжить только "
+        await menu(f"⚠️ Аккаунт {Path(params.account).stem} не найден: парсинг с него можно продолжить только "
                    "на нём.")
         return
 
@@ -394,12 +398,12 @@ async def _run_scrape(bot, chat_id: int, scrapes: JobManager, pool: WorkerPool, 
         # which exits before any output file is written
         if isinstance(err.code, str) and err.code:
             _drop_marker(pool.storage.home)
-            await menu(f"⚠️ Скрап не выполнен: {err}")
+            await menu(f"⚠️ Парсинг не выполнен: {err}")
         elif stop.is_set() and not common.shutting_down:  # the operator's ⏹
             _drop_marker(pool.storage.home)
-            await menu(f"⏹ Скрап остановлен. Собранное сохранено: нажмите «{SCRAPE}» — бот предложит продолжить.")
+            await menu(f"⏹ Парсинг остановлен. Собранное сохранено: нажмите «{SCRAPE}» — бот предложит продолжить.")
         elif not common.shutting_down:  # interrupted: the marker stays for a restart to continue it
-            await menu(f"⚠️ Скрап прерван (сеть / флуд-бан). Собранное сохранено: нажмите «{SCRAPE}» — бот "
+            await menu(f"⚠️ Парсинг прерван (сеть / флуд-бан). Собранное сохранено: нажмите «{SCRAPE}» — бот "
                        "предложит продолжить.")
         return
     except Exception as err:  # e.g. the scrape's process killed (out of memory)
@@ -416,9 +420,9 @@ async def _run_scrape(bot, chat_id: int, scrapes: JobManager, pool: WorkerPool, 
                                                       for marker in ("_posts", "_reactors", "_participants")))
     if files:
         await common.send_files(bot, chat_id, files)
-        await menu(f"✅ Скрап завершён. Файлов: {len(files)} — выше.")
+        await menu(f"✅ Парсинг завершён. Файлов: {len(files)} — выше.")
     else:
-        await menu("✅ Скрап завершён, но новых файлов нет.")
+        await menu("✅ Парсинг завершён, но новых файлов нет.")
 
 
 async def resume_after_restart(bot, workspaces, personal):
@@ -447,7 +451,7 @@ async def _resume(bot, scrapes: JobManager, pool: WorkerPool, personal):
         try:
             await bot.send_message(
                 marker["chat_id"],
-                f"⚠️ Автопродолжение скрапа «{marker['name']}» отключено: он падал при каждом запуске "
+                f"⚠️ Автопродолжение парсинга «{marker['name']}» отключено: он падал при каждом запуске "
                 "на одном месте (вероятно, не хватает памяти на финальную сборку). Собранное сохранено — "
                 f"продолжите вручную: «{SCRAPE}».", reply_markup=back_kb(COLLECT, scrapes.project_id))
         except Exception:
@@ -463,7 +467,7 @@ async def _resume(bot, scrapes: JobManager, pool: WorkerPool, personal):
 
     async def run():
         try:
-            await bot.send_message(marker["chat_id"], f"🔄 Бот перезапущен — продолжаю скрап «{params.name}».")
+            await bot.send_message(marker["chat_id"], f"🔄 Бот перезапущен — продолжаю парсинг «{params.name}».")
         except Exception:
             pass
         await _run_scrape(bot, marker["chat_id"], scrapes, pool, personal, params,

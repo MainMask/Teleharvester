@@ -2,8 +2,10 @@ import asyncio
 import logging
 
 from bot.app import run_bot
+from modules import moscow_time
 
 if __name__ == "__main__":
+    moscow_time.use()
     # INFO so aiogram's polling/retry activity is visible in journald over a long run;
     # the timestamp is redundant under systemd but kept for plain `python -m bot` use.
     logging.basicConfig(

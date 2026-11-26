@@ -137,12 +137,12 @@ def test_summary_is_empty_without_accounts():
 class _Client:
     """A worker's Telethon client: answers each request by its type, records them."""
 
-    def __init__(self, name, username=None, about="", photos=(), has_password=False):
+    def __init__(self, name, username=None, about="", photos=(), has_password=False, has_recovery=False):
         self.name, self.requests, self.sent, self.pinned = name, [], [], []
         self.me = ns(id=1000, first_name="Old", last_name=None, username=username)  # an id of 2013: an old account
         self.full = ns(about=about, profile_photo=object() if photos else None, saved_music=None)
         self.photos = list(photos)
-        self.has_password = has_password
+        self.has_password, self.has_recovery = has_password, has_recovery
         self.terminate_error = None
         self.active = 0  # requests in flight right now: the threads' check
         self.most = 0
@@ -160,7 +160,7 @@ class _Client:
         if kind == "GetFullUserRequest":
             return ns(full_user=self.full)
         if kind == "GetPasswordRequest":
-            return ns(has_password=self.has_password)
+            return ns(has_password=self.has_password, has_recovery=self.has_recovery)
         if kind == "ResetAuthorizationsRequest" and self.terminate_error:
             raise self.terminate_error
         if kind == "JoinChannelRequest":  # as Telegram answers it (layer 229): the Updates wrapped
@@ -186,8 +186,10 @@ class _Client:
     async def send_read_acknowledge(self, peer, max_id=None):
         self.requests.append("read")
 
-    async def edit_2fa(self, new_password):
-        self.requests.append("edit_2fa")
+    async def edit_2fa(self, current_password=None, new_password=None):
+        self.requests.append(("edit_2fa", current_password, new_password))
+        self.has_password = new_password is not None
+        self.has_recovery = self.has_recovery and self.has_password  # a password off takes its email with it
 
     def iter_dialogs(self, limit):
         async def none():
@@ -203,8 +205,37 @@ def _no_bot_wait(monkeypatch):
     monkeypatch.setattr(warmup_func, "BOT_ANSWER", (0, 0))
 
 
+@pytest.fixture(autouse=True)
+def _warmup_password(monkeypatch):
+    monkeypatch.setenv("WARMUP_2FA_PASSWORD", "2401")  # .env's (modules/two_step.warmup_password)
+
+
+@pytest.fixture(autouse=True)
+def _fake_reissue(monkeypatch):
+    """The session's reissue and reserve (modules/login.py, tests/test_reissue.py, tests/test_reserve.py): recorded
+    among the worker's requests, a .session worker's refused as the real ones refuse it; a reissued key is the bot's
+    own."""
+    from modules import login
+
+    async def reissue_worker(storage, client, path):
+        if path not in storage.jsessions_paths:
+            raise login.NotReissuable("у .session-воркера негде сохранить новый ключ")
+        client.requests.append("reissue")
+        storage.jsessions_paths[path].account.own_key = True
+        return "новая сессия; старая, общая с продавцом, закрыта"
+
+    async def make_reserve(storage, client, path):
+        if path not in storage.jsessions_paths:
+            raise login.NotReissuable("у .session-воркера негде хранить страховку")
+        client.requests.append("reserve")
+        return "запасная сессия отложена, задачи идут через новую"
+
+    monkeypatch.setattr(login, "reissue_worker", reissue_worker)
+    monkeypatch.setattr(login, "make_reserve", make_reserve)
+
+
 def _func(storage):
-    return WarmupFunc(storage, ns(delay=[0], profile_pause=[0]))
+    return WarmupFunc(storage, ns(delay=[0], worker_gap=[0], profile_pause=[0]))
 
 
 def _content(photos=1):
@@ -237,7 +268,7 @@ def test_the_first_day_sets_up_the_profile_and_security_and_the_last_one_warms(m
     _settings(days=1, music_chance=0, stickers_chance=100, bots_chance=100, channels_count="2",
               steps={**warmup.DEFAULTS["steps"], "username": warmup.ON})
     storage = _Storage(["a.jsession"])
-    _on_proxies(storage, [None])  # a .jsession: its 2FA password has a place to be kept
+    _on_proxies(storage, ["1.1.1.1"])
     client = storage.sessions[0]
     reports = _run(_func(storage))
 
@@ -245,26 +276,111 @@ def test_the_first_day_sets_up_the_profile_and_security_and_the_last_one_warms(m
                     "InstallStickerSetRequest", "SetPrivacyRequest", "ResetAuthorizationsRequest",
                     "JoinChannelRequest", "GetMessagesViewsRequest"):
         assert request in client.requests, request
-    assert "edit_2fa" in client.requests and storage.remembered["password"]
+    assert ("edit_2fa", None, "2401") in client.requests and storage.remembered["password"] == "2401"
     assert storage.remembered["name"] in (("Иван", "Петров"), ("Анна", "Смирнова"))
     assert storage.remembered["username"].startswith(("ivan", "petrov", "anna", "smirnova", "i", "a"))
     assert ("@gif", "/start") in client.sent and client.pinned  # a bot started, a note pinned
     assert any("вступил в каналов: 2" in line for line in reports) and not any("⚠️" in line for line in reports)
     state = warmup.load_state()["1"]  # its user id
-    assert state["status"] == warmup.WARMED and state["day"] == 1 and state["warmed_at"] == warmup.today()
-    assert set(warmup.SETUP) <= set(state["done"]) and any("✅ Прогреты" in line for line in reports)
+    # a bought key reissued today: its reserve the next day, of the bot's own key — not warmed before it
+    assert "reissue" in client.requests and "reserve" not in client.requests
+    # 📺 off by default (it needs its post): never done
+    assert set(warmup.SETUP) - set(state["done"]) == {"reserve", "channel"} and state["status"] == warmup.WARMING
+    warmup.update("1", last="2000-01-01")
+    client.requests.clear()
+    reports = _run(_func(storage))
+    state = warmup.load_state()["1"]
+    assert client.requests[-1] == "reserve" and "reissue" not in client.requests  # the day's last
+    assert state["status"] == warmup.WARMED and state["day"] == 2 and state["warmed_at"] == warmup.today()
+    assert set(warmup.SETUP) - {"channel"} <= set(state["done"]) and any("✅ Прогреты" in line for line in reports)
 
 
-def test_a_session_worker_gets_no_2fa_password_it_could_not_keep():
+def test_an_account_of_the_bot_s_own_key_gets_its_reserve_the_same_day():
+    _content()
+    _settings(days=3)
+    storage = _Storage(["a.jsession"])
+    _on_proxies(storage, ["1.1.1.1"])
+    storage.jsessions_paths[next(iter(storage.full_sessions))].account.own_key = True  # added by phone
+    client = storage.sessions[0]
+    _run(_func(storage))
+    assert client.requests[-1] == "reserve" and "reserve" in warmup.load_state()["1"]["done"]
+
+
+def test_an_account_of_the_bot_s_own_key_on_a_device_no_real_one_gets_its_reserve_the_next_day(monkeypatch):
+    """Its reissue goes through (a real device instead): `session` logged out, the reserve waits for the new key."""
+    from modules import login
+
+    _content()
+    _settings(days=3)
+    storage = _Storage(["a.jsession"])
+    _on_proxies(storage, ["1.1.1.1"])
+    storage.jsessions_paths[next(iter(storage.full_sessions))].account.own_key = True
+    monkeypatch.setattr(login, "new_device", lambda settings: ns(device_name="Pixel 8"))
+    client = storage.sessions[0]
+    _run(_func(storage))
+    assert "reissue" in client.requests and "reserve" not in client.requests
+
+def test_a_session_worker_gets_the_password_too():
     _content()
     _settings(days=1, music_chance=0)
-    storage = _Storage(["a.session"])  # a StringSession: no .jsession to keep a password in
+    storage = _Storage(["a.session"])  # a StringSession: no .jsession, but the password is known anyway
     client = storage.sessions[0]
     reports = _run(_func(storage))
-    assert "edit_2fa" not in client.requests and "GetPasswordRequest" not in client.requests
-    assert "password" not in storage.remembered and any("негде сохранить пароль" in line for line in reports)
-    state = warmup.load_state()[next(iter(storage.full_sessions))]
-    assert "2fa" in state["done"] and state["status"] == warmup.WARMED  # skipped: the warmup goes on
+    assert ("edit_2fa", None, "2401") in client.requests
+    assert any("пароль 2FA прогрева поставлен" in line for line in reports)
+    assert any("негде сохранить новый ключ" in line for line in reports)  # no reissue: skipped, the warmup goes on
+
+
+def _first_day(client_changes=None, known=None):
+    """A .jsession worker's first warmup day (security only): (its client, the reports)."""
+    _content()
+    _settings(days=3)
+    storage = _Storage(["a.jsession"])
+    _on_proxies(storage, ["1.1.1.1"])
+    storage.jsessions_paths[next(iter(storage.full_sessions))].account.password = known
+    client = storage.sessions[0]
+    for key, value in (client_changes or {}).items():
+        setattr(client, key, value)
+    return client, storage, _run(_func(storage))
+
+
+def test_no_password_in_env_fails_the_step_to_be_tried_again(monkeypatch):
+    monkeypatch.delenv("WARMUP_2FA_PASSWORD")
+    client, storage, reports = _first_day()
+    assert not any(isinstance(r, tuple) for r in client.requests) and "password" not in storage.remembered
+    assert any("нет WARMUP_2FA_PASSWORD в .env" in line for line in reports)
+    assert "2fa" not in warmup.load_state()["1"]["done"]
+
+def test_a_seller_s_known_password_and_recovery_email_are_taken_off_for_2401():
+    client, storage, reports = _first_day({"has_password": True, "has_recovery": True}, known="seller")
+    assert [r for r in client.requests if isinstance(r, tuple)] == [
+        ("edit_2fa", "seller", None), ("edit_2fa", None, "2401")]
+    assert storage.remembered["password"] == "2401" and not client.has_recovery
+    assert any("старый и почта сняты" in line for line in reports)
+
+
+def test_an_unknown_password_is_left_and_told():
+    client, storage, reports = _first_day({"has_password": True, "has_recovery": True})
+    assert not any(isinstance(r, tuple) for r in client.requests) and "password" not in storage.remembered
+    assert any("неизвестен, и привязана почта восстановления" in line for line in reports)
+    assert "2fa" in warmup.load_state()["1"]["done"]  # skipped: not tried again
+
+
+def test_2401_already_without_an_email_is_left_as_is():
+    client, storage, reports = _first_day({"has_password": True}, known="2401")
+    assert not any(isinstance(r, tuple) for r in client.requests)
+    assert any("пароль 2FA прогрева уже стоит" in line for line in reports)
+
+
+def test_a_recovery_email_still_there_fails_the_step_for_another_try(monkeypatch):
+    async def keeps_email(self, current_password=None, new_password=None):
+        self.requests.append(("edit_2fa", current_password, new_password))
+        self.has_password = new_password is not None
+
+    monkeypatch.setattr(_Client, "edit_2fa", keeps_email)
+    client, storage, reports = _first_day({"has_password": True, "has_recovery": True}, known="seller")
+    assert any("почта восстановления осталась" in line for line in reports)
+    assert "2fa" not in warmup.load_state()["1"]["done"]  # failed: tried again with the next day's steps
 
 
 def test_kept_fields_stay_and_a_fresh_session_s_reset_is_left_for_the_next_day():
@@ -297,15 +413,20 @@ def test_an_account_s_first_day_of_several_is_its_security_only():
     _content()
     _settings(days=3)  # its security today, its profile over the 2 days after
     storage = _Storage(["a.jsession"])
-    _on_proxies(storage, [None])  # a .jsession: its 2FA password has a place to be kept
+    _on_proxies(storage, ["1.1.1.1"])
     client = storage.sessions[0]
     reports = _run(_func(storage))
-    for request in ("SetPrivacyRequest", "edit_2fa", "ResetAuthorizationsRequest"):
+    for request in ("SetPrivacyRequest", ("edit_2fa", None, "2401"), "ResetAuthorizationsRequest"):
         assert request in client.requests, request
     assert "UpdateProfileRequest" not in client.requests and "UploadProfilePhotoRequest" not in client.requests
     assert client.pinned  # the day's activity as every day: a note in Saved Messages, pinned
+    # the other sessions thrown out by the old one first; the reissue the day's last: its client logged out after it
+    assert client.requests.index("ResetAuthorizationsRequest") < client.requests.index("reissue")
+    assert client.requests[-1] == "reissue"
     state = warmup.load_state()["1"]
-    assert state["done"] == ["lastseen", "2fa", "terminate"] and state["status"] == warmup.WARMING
+    assert state["done"] == ["lastseen", "2fa", "terminate", "reissue"] and state["status"] == warmup.WARMING
+    from modules import profile_done
+    assert "ReissueSessionFunc" in profile_done.load()["done"]["1"]
     assert any("день 1 из 3" in line for line in reports)
 
 
@@ -313,7 +434,8 @@ def test_an_account_is_warmed_once_a_day():
     _content()
     storage = _Storage(["a.session"])
     _run(_func(storage))
-    assert _run(_func(storage)) == ["Некого прогревать сегодня: все прогреты, уже прогревались сегодня или ограничены."]
+    assert _run(_func(storage)) == ["Некого прогревать сегодня: все прогреты, уже прогревались сегодня, ограничены "
+                                    "или без прокси."]
 
 
 def _on_proxies(storage, proxies):
@@ -324,7 +446,9 @@ def _on_proxies(storage, proxies):
         account = ns(user_id=user_id, phone_number=f"7999000000{user_id}", first_name="Old", last_name=None,
                      username=None)
         storage.jsessions_paths[path] = ns(account=ns(proxy=Proxy("socks5", ip, 1080) if ip else None,
-                                                      account=account, password=None))
+                                                      account=account, password=None, own_key=False,
+                                                      reserve_hash=None, reserve_auth_key=None,
+                                                      application=ns(api_id=0)))  # an app not known: its own kept
 
 
 def _most_at_once(monkeypatch, storage) -> tuple[int, dict]:
@@ -356,16 +480,25 @@ def test_no_more_accounts_than_its_threads_are_warmed_at_once(monkeypatch, threa
 
 
 def test_the_accounts_of_one_proxy_are_warmed_one_at_a_time(monkeypatch):
-    """However many threads: never two accounts of one address side by side (those without a proxy: the
-    server's)."""
+    """However many threads: never two accounts of one address side by side (a StringSession one, which can hold
+    no proxy: the server's)."""
     _content(photos=0)
     _settings(threads=150, music_chance=0)
     storage = _Storage([f"{n}.session" for n in range(7)])
-    _on_proxies(storage, ["1.1.1.1", "1.1.1.1", "1.1.1.1", "2.2.2.2", "2.2.2.2", None, None])
+    _on_proxies(storage, ["1.1.1.1", "1.1.1.1", "1.1.1.1", "2.2.2.2", "2.2.2.2"])  # the last two: StringSession ones
     assert warmup.proxy_count(storage) == 3
     most, per_proxy = _most_at_once(monkeypatch, storage)
     assert most == 3 and per_proxy == {"1.1.1.1:1080": 1, "2.2.2.2:1080": 1, "": 1}
     assert len(warmup.load_state()) == 7
+
+
+def test_a_worker_added_without_a_proxy_is_not_warmed_till_it_is_on_one():
+    storage = _Storage(["a.jsession", "b.jsession", "c.session"])
+    _on_proxies(storage, ["1.1.1.1", None])  # c: a StringSession one, which can hold no proxy
+    a, b, c = sorted(storage.full_sessions)
+    assert warmup.due(storage, [a, b, c]) == [a, c]
+    _on_proxies(storage, ["1.1.1.1", "2.2.2.2"])  # a proxy list moved it onto one
+    assert warmup.due(storage, [a, b, c]) == [a, b, c]
 
 
 def test_the_new_avatars_go_up_before_the_old_ones_are_removed():
@@ -419,3 +552,54 @@ def test_two_accounts_looking_at_once_never_pick_the_same_free_username():
                                     first_free(_Session(), ["olga", "olga_p"], used))
 
     assert sorted(asyncio.run(both())) == ["olga", "olga_p"]
+
+
+def test_joins_and_reads_wait_the_worker_gap():
+    """A fresh account joins and reads channels at a person's pace (worker_gap), not every few seconds (delay)."""
+    _content()
+    storage = _Storage(["a.jsession"])
+    _on_proxies(storage, ["1.1.1.1"])
+    func, gaps = _func(storage), []
+
+    async def gap():
+        gaps.append(1)
+
+    func.gap = gap
+    settings = _settings(channels_count="2")
+    asyncio.run(func._channels(storage.sessions[0], None, None, ns(region=settings["region"], settings=settings)))
+    assert len(gaps) == 4  # after each of the 2 joins and each of the 2 channels read
+
+
+def test_the_channel_step_puts_the_worker_s_channel_of_the_settings_post():
+    from functions.warmup import WarmupFunc
+
+    puts = []
+
+    class _Channel:  # SetPersonalChannelFunc, one a run
+        async def put(self, session, link):
+            puts.append((session, link))
+            return ns(username="src24"), "обновлён"
+
+    fn = WarmupFunc(ns(sessions=[]), ns())
+    run = ns(settings={"channel_post": "https://t.me/src/5"}, channel=_Channel())
+    assert asyncio.run(fn._channel("s", None, None, run)) == "канал @src24 обновлён и стоит в профиле"
+    assert puts == [("s", "https://t.me/src/5")]
+
+    run.settings["channel_post"] = ""  # an error, not Skipped: Skipped would count it done for good
+    with pytest.raises(ValueError, match="не задан пост"):
+        asyncio.run(fn._channel("s", None, None, run))
+
+
+def test_the_channel_step_lets_an_exhausted_account_end_its_day():
+    from functions.base.base import AccountLimited
+    from functions.set_personal_channel import ChannelStepError
+    from functions.warmup import WarmupFunc
+
+    class _Channel:
+        async def put(self, session, link):
+            raise ChannelStepError("создание канала", AccountLimited("флуд-лимит 9999 с"))
+
+    fn = WarmupFunc(ns(sessions=[]), ns())
+    run = ns(settings={"channel_post": "https://t.me/src/5"}, channel=_Channel())
+    with pytest.raises(AccountLimited, match="флуд-лимит"):  # as any step's: the rest of its day tomorrow
+        asyncio.run(fn._channel("s", None, None, run))

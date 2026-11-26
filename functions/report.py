@@ -70,7 +70,7 @@ class ReportFunc(TelethonFunction):
         recorded = iter(selections)
         status, _ = await self.walk(session, peer, ids, comment, b"", lambda result: next(recorded, None))
         if status == "choose":
-            raise ValueError("Telegram показал этому аккаунту другой путь жалобы — жалоба не отправлена")
+            raise ValueError("Telegram показал этому воркеру другой путь жалобы — жалоба не отправлена")
 
     async def step(self, state, option):
         """Advance the report flow one step on the first worker (bot-driven).
@@ -87,7 +87,7 @@ class ReportFunc(TelethonFunction):
         for session in sessions:
             # the first worker already reported before this call; space the rest out so the
             # reports don't all land within the same second (a tell-tale cluster signal)
-            await self.delay()
+            await self.gap()
             if stop is not None and stop.is_set():  # checked after the wait: a ⏹ during it counts
                 return True
             async with self.storage.ainitialize_session(session):

@@ -36,9 +36,9 @@ def test_a_payment_new_renewed_and_refunded_each_in_a_line():
     text = toolsy_sync.changes_text([_change(1, 1500, 0, "anna"), _change(2, 2000, 1500, hypothesis=None,
                                                                           variant=None),
                                      _change(3, 0, 990)])
-    assert text.splitlines() == ["💰 @anna оплатил 1500 · гипотеза #3, вариант B",
-                                 "💰 🆔 2 доплатил 500, всего 2000 · без гипотезы",
-                                 "↩️ 🆔 3: оплата 990 снята — возврат или она больше не этого проекта · гипотеза #3, "
+    assert text.splitlines() == ["💰 @anna оплатил 1500 ₽ · гипотеза #3, вариант B",
+                                 "💰 🆔 2 доплатил 500 ₽, всего 2000 ₽ · без гипотезы",
+                                 "↩️ 🆔 3: оплата 990 ₽ снята — возврат или она больше не этого проекта · гипотеза #3, "
                                  "вариант B"]
     many = toolsy_sync.changes_text([_change(n, 10, 0) for n in range(toolsy_sync.SHOWN_CHANGES + 5)])
     assert many.endswith("…и ещё 5")
@@ -66,13 +66,14 @@ def test_the_round_tells_the_changes_and_a_failure_once_then_that_it_works_again
 
     round_()
     round_()
-    failed = "⚠️ Оплаты из Toolsy не получены: Toolsy: Unauthorized. Пробую каждый час; ключ — TOOLSY_API_KEY в .env."
+    failed = ("⚠️ Оплаты из Toolsy не получены: Toolsy: Unauthorized.\n\n<blockquote expandable>Пробую каждый час; "
+              "ключ — TOOLSY_API_KEY в .env.</blockquote>")  # what is done about it folded
     assert bot.sent == [(5, failed), (9, failed)]  # once, to every admin
     assert toolsy_sync.last("/p").endswith("не удалась: Toolsy: Unauthorized")
     results["fail"] = False
     round_()
     back, paid = "✅ Оплаты из Toolsy снова подтягиваются.", ("💰 <b>📁 Проект</b>: оплаты Toolsy\n"
-                                                         "💰 🆔 1 оплатил 1500 · гипотеза #3, вариант B")
+                                                         "💰 🆔 1 оплатил 1500 ₽ · гипотеза #3, вариант B")
     assert bot.sent[2:] == [(5, back), (9, back), (5, paid), (9, paid)]
     assert toolsy_sync.last("/p").startswith("сверено в ")
 

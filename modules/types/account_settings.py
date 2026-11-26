@@ -24,6 +24,17 @@ class AccountSettings:
     # Telegram's own registration month ("10.2026"), once asked (modules/account_age.ask_month): kept here for the
     # same reason
     registration_month: str | None = None
+    # the key before a reissue (modules/login.reissue_worker), until it is logged out — a seller's copy with it; the
+    # daily check tries it again until it is (bot/services/security_daily.py). Here for the same reason
+    old_auth_key: str | None = None
+    # the key is the bot's own — it signed in itself (by phone, or a reissue): no one has a copy of it, a reissue is
+    # needless. Unknown (False) for an imported one: a seller may have its file. Here for the same reason
+    own_key: bool = False
+    # the reserve: a second key of the bot's own, cold — no job uses it; once Telegram ends the working key, a new one
+    # is signed in through it (modules/login.restore_worker). Its authorization's hash: 📴 Чужие сессии leave it be.
+    # Here for the same reason
+    reserve_auth_key: str | None = None
+    reserve_hash: int | None = None
 
     @staticmethod
     def from_dict(session_dict: dict) -> "AccountSettings":
@@ -37,6 +48,10 @@ class AccountSettings:
             password=session_dict.get("password"),
             registered_at=session_dict.get("registered_at"),
             registration_month=session_dict.get("registration_month"),
+            old_auth_key=session_dict.get("old_auth_key"),
+            own_key=session_dict.get("own_key", False),
+            reserve_auth_key=session_dict.get("reserve_auth_key"),
+            reserve_hash=session_dict.get("reserve_hash"),
         )
 
     @staticmethod

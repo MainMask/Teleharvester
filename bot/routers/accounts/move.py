@@ -6,7 +6,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
 from bot.callbacks import ChoiceCB, MenuAction, MenuCB
-from bot.keyboards.common import cancel_kb, choice_kb, marks_kb, page_of, paged_kb
+from bot.keyboards.common import TICKS, cancel_kb, choice_kb, marks_kb, page_of, paged_kb
 from bot.keyboards.menu import back_kb
 from bot.routers._common import back_answer, ensure_workers, marks_step
 from bot.services import screens
@@ -21,12 +21,12 @@ from modules.scraper_creds import scrape_accounts
 router = Router()
 
 
-# The lists of the worker picker (profile.py, keyboards.marks_kb): ✅ / ⬜, ☑️ Все, ⬜ Никого, then ▶️.
+# The lists of the worker picker (profile.py, keyboards.marks_kb): ✅ / ⬜, ☑️ Отметить все, 🔲 Снять все, then ▶️.
 
-TICKS = [("☑️ Все", "all"), ("⬜ Никого", "none")]
 FREE_HEAD = f"{head(title('free'))} — аккаунты, ещё ни в одном проекте. Отмеченные станут воркерами этого проекта."
-OUT_HEAD = (f"{head(title('move'))} — воркеров в другой проект или в свободные. Ограничения от @SpamBot и прокси "
-            "аккаунты унесут с собой; люди, добавленные ими в контакты, в этом проекте перейдут к другим воркерам.")
+OUT_HEAD = (f"{head(title('move'))} — воркеров в другой проект или в свободные.\n\n" + screens.fold(
+            "Ограничения от @SpamBot и прокси аккаунты унесут с собой; люди, добавленные ими в контакты, в этом "
+            "проекте перейдут к другим воркерам."))
 
 
 def _ticks_kb(step, scope: str, labels: list[str], picked: list[int], page: int, go: str):
@@ -114,7 +114,7 @@ async def move_start(callback: CallbackQuery, state: FSMContext, pool: WorkerPoo
     # a StringSession has nothing to load it by elsewhere: moved by hand
     workers = [account for account in scrape_accounts(pool.storage) if account.path.endswith(".jsession")]
     def note(path: str) -> str:
-        return " ⏳ занят скрапом" if pool.scraped(path) else " ⏳ занят задачей" if pool.busy(path) else ""
+        return " ⏳ занят парсингом" if pool.scraped(path) else " ⏳ занят задачей" if pool.busy(path) else ""
     labels = [f"{account.label}{note(account.path)}" for account in workers]
     await _ask_ticks(callback.message, state, MoveWorkers.out, OUT_HEAD, "mv_out",  # in 🤖 Аккаунты' place
                      [account.path for account in workers], labels, "▶️ Далее", edit=True)
@@ -122,9 +122,10 @@ async def move_start(callback: CallbackQuery, state: FSMContext, pool: WorkerPoo
 
 def _targets_kb(others: list, page: int):
     """Where the ticked workers go: the other projects, a page of them (keyboards.paged_kb: Telegram takes at most
-    100 buttons under a message), then the free ones."""
+    100 buttons under a message), then the free ones; ⬅️ back to the ticks, as they were."""
     markup = paged_kb("mv_to", [(f"{project.icon} {project.name}", str(project.id)) for project in others], page)
-    markup.inline_keyboard.append(choice_kb("mv_to", [("🆓 В свободные", "free")]).inline_keyboard[0])
+    markup.inline_keyboard += choice_kb("mv_to", [("🆓 В свободные", "free"), ("⬅️ Назад", "back")],
+                                        (2,)).inline_keyboard
     return cancel_kb(MoveWorkers.target, markup)
 
 
@@ -146,7 +147,8 @@ async def move_pick(callback: CallbackQuery, callback_data: ChoiceCB, state: FSM
         return
     await state.set_state(MoveWorkers.target)
     await state.update_data(move_chosen=paths)
-    await callback.message.edit_text(f"Куда перенести отмеченных ({len(paths)})?", reply_markup=_targets_kb(others, 0))
+    await callback.message.edit_text(f"{head(title('move'))} — куда перенести отмеченных ({len(paths)})?",
+                                     parse_mode="HTML", reply_markup=_targets_kb(others, 0))
 
 
 @router.callback_query(MoveWorkers.target, ChoiceCB.filter(F.scope == "mv_to"))
@@ -160,18 +162,44 @@ async def move_to(callback: CallbackQuery, callback_data: ChoiceCB, state: FSMCo
             return
         await callback.message.edit_reply_markup(reply_markup=_targets_kb(others, page))
         return
-    paths = (await state.get_data())["move_chosen"]
-    await state.clear()
+    data = await state.get_data()
+    if callback_data.value == "targets":  # ⬅️ from the confirmation: where to, again
+        try:
+            others = _others(workspace)
+        except ValueError:
+            return
+        await callback.message.edit_text(f"{head(title('move'))} — куда перенести отмеченных "
+                                         f"({len(data['move_chosen'])})?", parse_mode="HTML",
+                                         reply_markup=_targets_kb(others, 0))
+        return
+    if callback_data.value == "back":  # the ticks again, as they were left
+        await state.set_state(MoveWorkers.out)
+        await callback.message.edit_text(_ticks_text(OUT_HEAD, data["picked"], len(data["move_paths"])),
+                                         parse_mode="HTML",
+                                         reply_markup=_ticks_kb(MoveWorkers.out, "mv_out", data["move_labels"],
+                                                                data["picked"], data["move_page"], "▶️ Далее"))
+        return
+    paths = data["move_chosen"]
+    confirmed = callback_data.value.startswith("ok.")  # "ok.<target>": the confirmation's ↪️
+    value = callback_data.value.removeprefix("ok.")
     try:
-        project = None if callback_data.value == "free" else next(
-            p for p in projects.load() if str(p.id) == callback_data.value)
+        project = None if value == "free" else next(p for p in projects.load() if str(p.id) == value)
     except (ValueError, StopIteration):  # an unreadable file, or the project deleted meanwhile
+        await state.clear()
         await callback.message.edit_text("Этого проекта уже нет — начните заново.",
                                          reply_markup=back_kb(ACCOUNT_LIST, workspace.project_id, fresh=False))
         return
+    where = "в свободные" if project is None else f"в проект «{project.name}»"
+    if not confirmed:  # it can't be undone from here: asked first, in the list's place
+        await callback.message.edit_text(
+            f"{head(title('move'))} воркеров: {len(paths)} — {html.escape(where)}? Люди, которых они добавили в "
+            "контакты, в этом проекте перейдут к другим воркерам.", parse_mode="HTML",
+            reply_markup=cancel_kb(MoveWorkers.target, choice_kb(
+                "mv_to", [("↪️ Да, перенести", f"ok.{value}"), ("⬅️ Назад", "targets")], (2,))))
+        return
+    await state.clear()
     target = None if project is None else workspaces.get(project.id)  # else it reads its folder when opened
     moved, failed = await move_out(pool, paths, project, target)
-    where = "в свободные" if project is None else f"в проект «{project.name}»"
     await callback.message.edit_text(_moved_text(f"✅ Перенесено {html.escape(where)}", moved, failed, len(paths)),
                                      parse_mode="HTML",
                                      reply_markup=back_kb(ACCOUNT_LIST, workspace.project_id, fresh=False))

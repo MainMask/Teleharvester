@@ -1,5 +1,5 @@
 """✍️ Ответить under a forwarded mailing reply (bot/services/autoreply.py): the admin's answer, typed in the bot, sent
-by the worker the person answered — on its own client (delegation.borrow), as the auto-reply is. 💰 Оплатил next to
+by the worker the person answered — on its own client (delegation.borrow), as the auto-reply is. 💰 Оплата next to
 it: the person's payment, with its amount or none, in the project's outreach log (modules/outreach.py). 🚫 Не писать
 under them: the person on the stop list (modules/stop_list.py); ↩️ takes them off it. 🙋 Беру (with more than one
 admin): the admin answers them (modules/inbox.claim), the others are told."""
@@ -12,17 +12,18 @@ from aiogram.fsm.context import FSMContext
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
-from bot.callbacks import ChoiceCB, InboxCB, PayCB, RefuseCB, ReplyCB, StopCB
-from bot.keyboards.common import cancel_kb, choice_kb
-from bot.routers._common import back_answer, require_text
+from bot.callbacks import ChoiceCB, InboxCB, LeadCB, PayCB, RefuseCB, ReplyCB, StopCB
+from bot.keyboards.common import button, cancel_kb, choice_kb
+from bot.keyboards.menu import open_kb
+from bot.routers._common import ask_again, back_answer, require_text
 from bot.services.admins import tell
 from bot.services.autoreply import ANSWER, DIALOGS_LIMIT, PAID, heat, log_dialog, refuse_button, stop_button
 from bot.services.delegation import WorkerPool, borrow
 from bot.services.screens import head
 from bot.services.workspaces import Workspace
 from bot.states import ManualReply, Payment
-from modules import inbox, outreach, rich_message, stop_list
-from modules.registry import AUTOREPLY, RESULTS
+from modules import costs, inbox, outreach, rich_message, stop_list
+from modules.registry import INBOX, RESULTS
 
 router = Router()
 
@@ -52,19 +53,39 @@ async def _peer(client, user: int):
         raise ValueError("чат с этим человеком не найден среди последних диалогов воркера")
 
 
+TO_CARD = "⬅️ К карточке"  # a lead card's prompt's way back to it (bot/routers/leads.py)
+CARD = "🔖 Карточка лида"  # under «✅ Отправлено» of an answer started from the card
+
+
+def card_button(lead: LeadCB, text: str = TO_CARD):
+    """The button back to a lead's card (`lead`: a button of it, whichever its action)."""
+    return button(text, lead.model_copy(update={"action": "card", "value": ""}))
+
+
 @router.callback_query(ReplyCB.filter())
 async def reply_start(callback: CallbackQuery, callback_data: ReplyCB, state: FSMContext, pool: WorkerPool):
-    found = _worker(pool, callback_data.worker)
+    await ask_reply(callback, state, pool, callback_data.worker, callback_data.user, callback_data.edit)
+
+
+async def ask_reply(callback: CallbackQuery, state: FSMContext, pool: WorkerPool, worker: str, user: int,
+                    edit: bool = False, lead: LeadCB | None = None):
+    """✍️: the text asked — `edit`: in the message's place (📮's screen), else a new message (a notice stays); from a
+    lead's card (`lead`, its button) in the card's place, ⬅️ К карточке under it, the card offered once it is sent."""
+    found = _worker(pool, worker)
     if found is None:
         await callback.answer(WORKER_GONE, show_alert=True)
         return
     await callback.answer()
     await state.clear()  # an abandoned flow's data must not reach this one
     await state.set_state(ManualReply.text)
-    await state.update_data(reply_worker=callback_data.worker, reply_user=callback_data.user)
-    # under the notification it answers: whose reply it is stays in sight
-    await callback.message.reply(f"{head(ANSWER)} — от {html.escape(found[2])}: пришлите текст одним сообщением:",
-                                 parse_mode="HTML", reply_markup=cancel_kb(ManualReply.text))
+    await state.update_data(reply_worker=worker, reply_user=user, **({"lead": lead.pack()} if lead else {}))
+    # whom and from whom in its own words: a reply's quote of 📮's whole screen would bury it
+    whom = await asyncio.to_thread(lambda: outreach.who({
+        "username": outreach.usernames(pool.storage.home).get((worker, user)), "user": user}))
+    back = InlineKeyboardMarkup(inline_keyboard=[[card_button(lead)]]) if lead else None
+    send = callback.message.edit_text if edit or lead else callback.message.answer
+    await send(f"{head(ANSWER)} — {html.escape(whom)} от {html.escape(found[2])}: пришлите текст одним сообщением:",
+               parse_mode="HTML", reply_markup=cancel_kb(ManualReply.text, back))
 
 
 @router.message(ManualReply.text)
@@ -76,11 +97,12 @@ async def reply_send(message: Message, state: FSMContext, pool: WorkerPool, work
     found = _worker(pool, data.get("reply_worker", ""))
     if found is None:
         await state.clear()
-        await back_answer(message, WORKER_GONE, AUTOREPLY, workspace.project_id)
+        await back_answer(message, WORKER_GONE, INBOX, workspace.project_id)
         return
     client, path, label = found
     if pool.scraped(path):  # the scraper drives it from a client of its own: never two connections on one key
-        await message.answer(f"⚠️ {label} сейчас занят скрапом — пришлите текст ещё раз, когда скрап закончится.")
+        await ask_again(message, f"⚠️ {label} сейчас занят парсингом — пришлите текст ещё раз, когда парсинг "
+                                 f"закончится.")
         return
 
     async def send():
@@ -102,15 +124,20 @@ async def reply_send(message: Message, state: FSMContext, pool: WorkerPool, work
     await state.clear()
     log_dialog(pool.storage.home, path, data["reply_user"], text, out=True)  # the report's dialog
     heat(path)  # their answer to it is likely soon: the worker checked every minute or two meanwhile
-    await back_answer(message, f"✅ Отправлено от {label}.", AUTOREPLY, workspace.project_id)
+    if data.get("lead"):  # started from the card: back there
+        await message.answer(f"✅ Отправлено от {label}.", reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [card_button(LeadCB.unpack(data["lead"]), CARD)]]))
+        return
+    await back_answer(message, f"✅ Отправлено от {label}.", INBOX, workspace.project_id)
 
 
-async def ask_amount(answer, state: FSMContext, worker: str, user: int, who: str = ""):
-    """The payment's amount asked (`answer`: how the prompt is sent), for the person `user` mailed by `worker`."""
+async def ask_amount(answer, state: FSMContext, worker: str, user: int, who: str = "", origin: str = INBOX):
+    """The payment's amount asked (`answer`: how the prompt is sent), for the person `user` mailed by `worker`; its
+    ⬅️ and ✖️ lead to `origin` (bot/states.origin): 📮 Входящие from a notification's 💰, 📈 Итоги from theirs."""
     await state.clear()  # an abandoned flow's data must not reach this one
     await state.set_state(Payment.amount)
-    await state.update_data(pay_worker=worker, pay_user=user)
-    await answer(f"{head(PAID)}{f' — {html.escape(who)}' if who else ''} — сумма оплаты числом (0 — снять отметку). "
+    await state.update_data(pay_worker=worker, pay_user=user, back_to=origin)
+    await answer(f"{head(PAID)}{f' — {html.escape(who)}' if who else ''} — сумма оплаты в рублях (0 — снять отметку). "
                  "Повторная отметка заменяет прежнюю:", parse_mode="HTML",
                  reply_markup=cancel_kb(Payment.amount, choice_kb("pay_skip", [("⏭ Без суммы", "skip")])))
 
@@ -125,21 +152,21 @@ async def pay_start(callback: CallbackQuery, callback_data: PayCB, state: FSMCon
 async def _mark(message: Message, state: FSMContext, pool: WorkerPool, project: int, amount: float | None):
     data = await state.get_data()
     await state.clear()
-    worker, user = data.get("pay_worker", ""), data.get("pay_user", 0)
+    worker, user, origin = data.get("pay_worker", ""), data.get("pay_user", 0), data.get("back_to", RESULTS)
     synced = await asyncio.to_thread(outreach.synced_payment, pool.storage.home, user)
     if synced is not None:  # not written: it would change nothing
         await back_answer(message, f"⚠️ Отметка не записана: по этому человеку есть оплата из Toolsy — "
                                    f"{outreach.money(synced)}{' (возврат)' if not synced else ''}, считается она.",
-                          RESULTS, project)
+                          origin, project)
         return
     try:
         await asyncio.to_thread(outreach.log_payment, pool.storage.home, worker, user, amount)
     except OSError as err:
-        await back_answer(message, f"⚠️ Оплата не записана: {err}", RESULTS, project)
+        await back_answer(message, f"⚠️ Оплата не записана: {err}", origin, project)
         return
     text = ("💰 Отметка оплаты снята." if amount == 0 else
             f"💰 Оплата отмечена{f': {outreach.money(amount)}' if amount else ''} — она в цифрах гипотезы.")
-    await back_answer(message, text, RESULTS, project)
+    await back_answer(message, text, origin, project)
 
 
 @router.callback_query(Payment.amount, ChoiceCB.filter(F.scope == "pay_skip"))
@@ -153,12 +180,9 @@ async def pay_amount(message: Message, state: FSMContext, pool: WorkerPool, work
     text = await require_text(message)
     if text is None:
         return
-    try:
-        amount = float(text.replace(" ", "").replace(",", "."))
-    except ValueError:
-        amount = -1
-    if not 0 <= amount < float("inf"):
-        await message.answer("Нужно число, например 1500 или 9.99 (0 — снять отметку). Пришлите ещё раз:")
+    amount = costs.amount(text)
+    if amount is None or amount < 0:
+        await ask_again(message, "Нужна сумма в рублях, например 1500 или 9.99 (0 — снять отметку). Пришлите ещё раз:")
         return
     await _mark(message, state, pool, workspace.project_id, amount)
 
@@ -178,7 +202,7 @@ async def stop_toggle(callback: CallbackQuery, callback_data: StopCB, pool: Work
 
 
 def _stop(home: str, user: int):
-    """The person on the stop list with the @username the project's sends knew: a .txt list and ✉️ ЛС человеку name
+    """The person on the stop list with the @username the project's sends knew: a .txt list and ✉️ Написать человеку name
     people by it alone (stop_list.drop)."""
     username = next((name for (_, who), name in outreach.usernames(home).items() if who == user), None)
     stop_list.add(user, username, stop_list.MANUAL)
@@ -219,8 +243,9 @@ async def claim(callback: CallbackQuery, callback_data: InboxCB, pool: WorkerPoo
     await asyncio.to_thread(inbox.claim, home, worker, user, me.id, name)
     queue = await asyncio.to_thread(inbox.queue, home)
     entry = next((e for e in queue if (e["worker"], e["user"]) == (worker, user)), {"user": user})
-    taken = InlineKeyboardButton(text=f"🙋 {name[:20]}", callback_data=callback_data.pack())
+    taken = InlineKeyboardButton(text=f"🙋 {name[:12]}", callback_data=callback_data.pack())
     await _swap_button(callback, InboxCB, taken)
     await tell(callback.bot, set(admins) - {me.id}, f"🙋 {html.escape(name)} отвечает: "
-                                                    f"{html.escape(outreach.who(entry))}", parse_mode="HTML")
+                                                    f"{html.escape(outreach.who(entry))}", parse_mode="HTML",
+               reply_markup=open_kb((INBOX, callback_data.project, "")))  # not a dead end
     await callback.answer("🙋 Лид ваш: напоминания о нём — только вам.")

@@ -24,6 +24,7 @@ from telethon.tl.types import (
 )
 
 from modules import atomic_file
+from modules.generators.application import present
 from scraper.channels import (
     NOT_AUTHORIZED, _channel_ref, _ChannelRef, _entity_name, _resolve_topic, _topic_id, _url, _warm_channel,
     channel_slug,
@@ -119,8 +120,10 @@ async def connect(creds: Credentials, entity_cache: Path | None = None) -> Teleg
         cache.set_dc(session.dc_id, session.server_address, session.port)
         cache.auth_key = session.auth_key
         session = cache
-    client = TelegramClient(session, creds.api_id, creds.api_hash,
-                            proxy=creds.proxy, **(creds.device or {}), **CLIENT_KWARGS)
+    device = dict(creds.device or {})
+    lang_pack = device.pop("lang_pack", "")
+    client = present(TelegramClient(session, creds.api_id, creds.api_hash,
+                                    proxy=creds.proxy, **device, **CLIENT_KWARGS), lang_pack)
     await client.connect()
     try:
         authorized = await client.is_user_authorized()
@@ -187,7 +190,7 @@ _POST_SCHEMA = pa.schema([
     ("Author Name", pa.string()), ("Content", pa.string()), ("Date", pa.string()),
     ("Message ID", pa.int64()), ("Author", pa.string()), ("Views", pa.int64()),
     ("Reactions", pa.string()), ("Shares", pa.int64()), ("Media", pa.bool_()),
-    ("Url", pa.string()), ("Comments List", pa.string()),
+    ("Url", pa.string()), ("Comments List", pa.string()), ("Author Premium", pa.bool_()),
 ])
 # ... and the _posts file's, as normalize_keys/normalize_values leave them
 _POSTS_FILE_SCHEMA = (_POST_SCHEMA
@@ -317,11 +320,13 @@ def _consolidate_reactors(sources: list[Path], dest: Path) -> tuple[Path | None,
                 if part.empty:
                     continue
                 in_source.update(k for k, f in zip(msg_keys, fresh) if f)
+                if "Reactor Premium" not in part.columns:  # a source from before it was kept: not known as Premium
+                    part = part.assign(**{"Reactor Premium": False})
                 table = pa.Table.from_pandas(part, preserve_index=False)
                 if writer is None:
                     writer = pq.ParquetWriter(tmp, table.schema)
                 else:
-                    table = table.cast(writer.schema)
+                    table = table.select(writer.schema.names).cast(writer.schema)
                 writer.write_table(table)
                 total += len(part)
             seen |= in_source
@@ -485,6 +490,11 @@ def _sender_access_hash(msg) -> int | None:
     return _user_access_hash(getattr(msg, "sender", None))
 
 
+def _premium(entity) -> bool:
+    """Whether a user has Telegram Premium (a channel never): the mailing writes to them first."""
+    return isinstance(entity, User) and bool(entity.premium)
+
+
 def _sender_name(msg) -> str:
     return _entity_name(getattr(msg, "sender", None))
 
@@ -537,6 +547,7 @@ async def _collect_reactors(client, peer, ref: _ChannelRef, post_id: int, msg, t
                         "Reactor Username": uname,
                         "Reactor Access Hash": ahash,
                         "Reactor Name": _entity_name(ent),
+                        "Reactor Premium": _premium(ent),
                         "Reaction": _reaction_emoji(pr.reaction),
                         "Date": pr.date.strftime("%Y-%m-%d %H:%M:%S") if pr.date else "",
                     }
@@ -577,6 +588,7 @@ async def _collect_comments(
                     "Comment Author Username": _sender_username(c),
                     "Comment Author Access Hash": _sender_access_hash(c),
                     "Comment Author Name": _sender_name(c),
+                    "Comment Author Premium": _premium(getattr(c, "sender", None)),
                     "Comment Content": c.text or "",
                     "Comment Date": c.date.strftime("%Y-%m-%d %H:%M:%S"),
                     "Comment Message ID": c.id,
@@ -633,6 +645,7 @@ async def _collect_post(client, ref: _ChannelRef, message, params: ScrapeParams)
         "Media": bool(message.media),
         "Url": _url(ref, message.id),
         "Comments List": clean_xml_text(json.dumps(comments, ensure_ascii=False)),
+        "Author Premium": _premium(getattr(message, "sender", None)),
     }
     return row, reactors
 
@@ -680,7 +693,7 @@ class _Run:
                 or meta.get("date_min") != params.date_min.isoformat()
                 or meta.get("date_max") != params.date_max.isoformat()):
             raise SystemExit("продолжение: resume.json не совпадает с каналами / словом / датами "
-                             "прерванного скрапа.")
+                             "прерванного парсинга.")
         if not _shard_paths(ckpt_dir, "posts") and int(meta.get("t_index", 0)) > 0:
             raise SystemExit(f"продолжение: в {ckpt_dir} нет файлов чекпоинта, "
                              f"а resume.json сообщает о {meta['t_index']} собранных постах "
@@ -1102,7 +1115,7 @@ def run(creds: Credentials, params: ScrapeParams) -> Path:
     previous_attrs = read_attrs(previous) if previous else {}
     # the merged file keeps one keyword: a top-up with another one would mix two selections
     if previous and previous_attrs.get("keyword", "") != params.keyword:
-        raise SystemExit(f"дособор: фильтр по слову должен быть тем же, что у прошлого скрапа "
+        raise SystemExit(f"дособор: фильтр по слову должен быть тем же, что у прошлого парсинга "
                          f"(«{previous_attrs.get('keyword', '')}»).")
     try:
         asyncio.run(_scrape(creds, params))

@@ -1,3 +1,4 @@
+import html
 import os
 import uuid
 from collections.abc import Callable
@@ -5,18 +6,21 @@ from dataclasses import dataclass
 
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
-from bot.callbacks import ChoiceCB, FunctionCB
-from bot.keyboards.common import cancel_kb, choice_kb, marks_kb
-from bot.routers._common import (back_answer, busy_step, busy_tap, delete_quietly, ensure_workers, marks_step,
-                                 read_text_document, require_text, resolve)
-from modules.registry import BOT_FUNCTIONS_BY_KEY, PROFILE, SECURITY
+from bot.callbacks import ChoiceCB, FunctionCB, ReserveCB
+from bot.keyboards.common import TICKS, button, cancel_kb, choice_kb, marks_kb
+from bot.keyboards.menu import nav_button
+from bot.routers._common import (ask_again, back_answer, busy_step, busy_tap, confirm_late,
+                                 delete_quietly, ensure_workers, marks_step, read_text_document, require_channel_post,
+                                 require_text, resolve)
+from modules.registry import BOT_FUNCTIONS_BY_KEY, PROFILE, SECURITY, title
 from bot.services.delegation import WorkerPool
 from bot.services.jobs import JobManager
-from bot.services.screens import head
-from bot.states import ChangePhoto, PickWorkers, ProfileText, SetPassword
-from modules import content, profile_done, restricted_workers, warmup
+from bot.services.security_daily import RESERVE_BUTTON
+from bot.services.screens import fold, head, listed
+from bot.states import ChangePhoto, PickWorkers, ProfileChannel, ProfileText, SetPassword
+from modules import content, login, profile_done, projects, restricted_workers, warmup
 from modules.scraper_creds import scrape_accounts
 from functions.changebio import ChangeBioFunc
 from functions.changename import ChangeNameFunc
@@ -35,7 +39,7 @@ def _lines(text: str) -> list[str]:
 def _file_kb(scope: str, region: str, name: str):
     """A button for the project's region's list (modules/content.py), if there is one."""
     count = len(content.pool(region, name))
-    return choice_kb(scope, [(f"📄 Из {content.path(region, name + '.txt')} ({count})", "file")]) if count else None
+    return choice_kb(scope, [(f"📄 Из списка региона ({count})", "file")]) if count else None  # its path: in the alert
 
 
 async def _sent_lines(message: Message) -> list[str] | None:
@@ -45,22 +49,31 @@ async def _sent_lines(message: Message) -> list[str] | None:
         return None
     lines = _lines(text)
     if not lines:
-        await message.answer("В файле нет ни одной строки. Пришлите ещё раз:")
+        await ask_again(message, "В файле нет ни одной строки. Пришлите ещё раз:")
         return None
     return lines
 
 
 # --- worker picker: a function's first step, so workers done earlier can be left out ---
 
+# the functions that show a worker off (its channel): a fresh one is marked and left unticked, tickable by hand
+FRESH_AWARE = ("setchannel",)
+
+
 def _workers_text(key: str, picked: list[int], total: int, new: list[int]) -> str:
     text = (f"{head(BOT_FUNCTIONS_BY_KEY[key].title)} — на каких воркерах? Отмечено: {len(picked)} из {total}\n"
             f"✓ — эта функция уже меняла воркера. Отмечены те, что ещё не менялись: {len(new)}")
+    if key in FRESH_AWARE:
+        text += "\n🌡 — свежий аккаунт: каналу лучше дождаться конца прогрева, такие не отмечены"
     return text if new else text + "\nВсе уже менялись — отметьте вручную."
 
 
-def _workers_kb(labels: list[str], picked: list[int], page: int):
+def _workers_kb(key: str, labels: list[str], picked: list[int], page: int):
+    """The picker's buttons; its last one runs a function with nothing more to ask (NO_INPUT): ▶️ Запустить, not
+    ▶️ Далее."""
+    go = "▶️ Запустить" if key in NO_INPUT else "▶️ Далее"
     return cancel_kb(PickWorkers.marks, marks_kb("wpick", labels, picked, page, [
-        ("☑️ Все", "all"), ("⬜ Никого", "none"), ("🆕 Ещё не менялись", "new"), ("▶️ Далее", "go")], (3, 1)))
+        *TICKS, ("🆕 Ещё не менялись", "new"), (go, "go")], (2, 1, 1)))
 
 
 async def _ask_workers(message: Message, state: FSMContext, key: str, pool: WorkerPool):
@@ -73,20 +86,24 @@ async def _ask_workers(message: Message, state: FSMContext, key: str, pool: Work
     forever, status = set(restricted_workers.load()), restricted_workers.load_status()
     scraping = pool.scraping.path if pool.scraping is not None else None
 
-    labels = []
-    for account, worker in zip(accounts, keys):
+    warmups = warmup.load_state() if key in FRESH_AWARE else None
+    labels, fresh = [], set()
+    for index, (account, worker) in enumerate(zip(accounts, keys)):
         notes = profile_done.notes(worker, account.path, classname, ledger, forever, status)
         if account.path == scraping:
-            notes.append("⏳ занят скрапом")
+            notes.append("⏳ занят парсингом")
+        if warmups is not None and (why := warmup.fresh(pool.storage, account.path, warmups)):
+            notes.append(f"🌡 {why}")
+            fresh.add(index)
         labels.append(" ".join([account.label, *notes]))
-    new = [i for i, worker in enumerate(keys) if classname not in ledger["done"].get(worker, {})]
+    new = [i for i, worker in enumerate(keys) if classname not in ledger["done"].get(worker, {}) and i not in fresh]
 
     await state.clear()  # an abandoned flow's data must not reach this one
     await state.set_state(PickWorkers.marks)
     await state.update_data(workers=None, pick_key=key, pick_paths=[account.path for account in accounts],
                             pick_labels=labels, pick_new=new, picked=new, pick_page=0)
     await message.edit_text(_workers_text(key, new, len(labels), new), parse_mode="HTML",  # in its screen's place
-                            reply_markup=_workers_kb(labels, new, 0))
+                            reply_markup=_workers_kb(key, labels, new, 0))
 
 
 @router.callback_query(PickWorkers.marks, ChoiceCB.filter(F.scope == "wpick"))
@@ -119,7 +136,7 @@ async def workers_pick(callback: CallbackQuery, callback_data: ChoiceCB, state: 
         return
     await state.update_data(picked=new_picked, pick_page=new_page)
     await callback.message.edit_text(_workers_text(data["pick_key"], new_picked, len(labels), new), parse_mode="HTML",
-                                     reply_markup=_workers_kb(labels, new_picked, new_page))
+                                     reply_markup=_workers_kb(data["pick_key"], labels, new_picked, new_page))
 
 
 async def _picked(state: FSMContext) -> list[str] | None:
@@ -131,8 +148,10 @@ async def _picked(state: FSMContext) -> list[str] | None:
 
 # the job's progress header, by function key (photo and 2FA run with their own)
 _HEADERS = {"bio": "Смена bio…", "name": "Смена имени…", "username": "Смена username…",
-            "clearchannel": "Очистка канала в профиле…", "lastseen": "Скрытие последнего визита…",
-            "hidephone": "Скрытие номера…", "terminate": "Сброс чужих сессий…"}
+            "setchannel": "Установка канала в профиль…",
+            "clearchannel": "Очистка канала в профиле…", "lastseen": "Скрытие онлайна…",
+            "hidephone": "Скрытие номера…", "terminate": "Выход с других устройств…", "reissue": "Перевыпуск сессий…",
+            "reserve": "Запасные сессии…"}
 
 
 async def _run(key: str, message: Message, pool: WorkerPool, functions: dict, manager: JobManager, only,
@@ -250,7 +269,7 @@ async def _photo_prompt(message: Message, state: FSMContext, deps: dict):
     await message.answer(
         "Пришлите картинку (фото или файлом) — она станет аватаром выбранных воркеров, прежние аватарки удалятся:",
         reply_markup=cancel_kb(ChangePhoto.photo, choice_kb("photo_src", [
-            (f"📄 Из {content.path(warmup.region(deps['pool'].storage.home), 'photos')}", "folder")])),
+            ("🖼 Фото региона", "folder")])),
     )
 
 
@@ -267,26 +286,25 @@ async def photo_folder(callback: CallbackQuery, state: FSMContext, pool: WorkerP
     await manager.run(
         callback.bot, callback.message.chat.id, pool, instance, bot_function,
         lambda f, r: f.run(r),
-        f"Смена фото (из {content.path(warmup.region(pool.storage.home), 'photos')}/)…",
+        "Смена фото (фото региона)…",
         only=only,
     )
 
 
-@router.message(ChangePhoto.photo)
-async def photo_upload(message: Message, state: FSMContext, pool: WorkerPool, functions: dict, manager: JobManager):
-    if message.photo:
-        source = message.photo[-1]
-    elif message.document and (message.document.mime_type or "").startswith("image/"):
-        source = message.document
-    else:
-        await message.answer("Нужна картинка — фото или файл-изображение. Пришлите ещё раз:")
-        return
-    if manager.active:
-        await busy_step(message, manager, PROFILE, "пришлите картинку ещё раз")
-        return
-    only = await _picked(state)
-    await state.clear()
+NOT_AN_IMAGE = "Нужна картинка — фото или файл-изображение. Пришлите ещё раз:"
 
+
+def _sent_image(message: Message):
+    """The photo or the image file the message holds; None for anything else."""
+    if message.photo:
+        return message.photo[-1]
+    if message.document and (message.document.mime_type or "").startswith("image/"):
+        return message.document
+    return None
+
+
+async def _download_image(message: Message, source, manager: JobManager) -> str | None:
+    """`source` (a photo, an image file or its file_id) saved in tmp/photo: its path; None once said why not."""
     os.makedirs(PHOTO_TMP_DIR, exist_ok=True)
     path = os.path.join(PHOTO_TMP_DIR, f"{uuid.uuid4().hex}.jpg")
     try:
@@ -297,6 +315,24 @@ async def photo_upload(message: Message, state: FSMContext, pool: WorkerPool, fu
         except OSError:
             pass
         await back_answer(message, f"⚠️ Не удалось скачать картинку: {err}", PROFILE, manager.project_id)
+        return None
+    return path
+
+
+@router.message(ChangePhoto.photo)
+async def photo_upload(message: Message, state: FSMContext, pool: WorkerPool, functions: dict, manager: JobManager):
+    source = _sent_image(message)
+    if source is None:
+        await ask_again(message, NOT_AN_IMAGE)
+        return
+    if manager.active:
+        await busy_step(message, manager, PROFILE, "пришлите картинку ещё раз")
+        return
+    only = await _picked(state)
+    await state.clear()
+
+    path = await _download_image(message, source, manager)
+    if path is None:
         return
 
     instance, bot_function = resolve(functions, "photo")
@@ -310,6 +346,159 @@ async def photo_upload(message: Message, state: FSMContext, pool: WorkerPool, fu
     )
 
 
+# --- the channel in the profile: a post's link, then a card of the new channels' fields, each as the post's channel's
+# unless given (functions/set_personal_channel.py) ---
+
+@dataclass(frozen=True)
+class _ChannelField:
+    button: str
+    name: str      # its line on the card
+    prompt: str
+    limit: int = 0  # Telegram's cap on its length; 0: none checked here
+    listable: bool = False  # a .txt of them: each worker one (the channels not all alike)
+
+
+TO_CHANNEL = "⬅️ К каналу"  # a field's prompt's way back to the card, its other fields kept
+LIST_HINT = " Или .txt со списком, по одному на строку: каждый воркер получит своё."
+CHANNEL_FIELDS = {
+    "title": _ChannelField("✏️ Название", "Название", "Пришлите название канала." + LIST_HINT, 128, True),
+    "about": _ChannelField("📝 Описание", "Описание", "Пришлите описание канала («-» — без описания)." + LIST_HINT,
+                           255, True),
+    "photo": _ChannelField("🖼 Аватар", "Аватар", "Пришлите картинку для аватара канала — фото или файлом:"),
+    "base": _ChannelField("🔤 Username", "Username", "Пришлите основу для @username каналов (если занята — добавится "
+                          "случайное число: base24, base3071, …):"),
+}
+
+
+def _channel_shown(field: str, value) -> str:
+    if value is None:
+        return "по username канала поста" if field == "base" else "как у канала поста"
+    if field == "photo":
+        return "своя картинка (у каждого воркера чуть своя)"
+    if isinstance(value, list):
+        return f"из списка ({len(value)})"
+    if field == "about" and not value:
+        return "без описания"
+    return f"«{html.escape(value)}»"
+
+
+def _channel_card(data: dict) -> str:
+    own = data["channel_own"]
+    return "\n".join([
+        f"{head(title('setchannel'))} — воркеры: {len(data['workers'])}",
+        f"Пост: {html.escape(data['channel_link'])}",
+        *(f"{field.name}: {_channel_shown(key, own.get(key))}" for key, field in CHANNEL_FIELDS.items()),
+        "\nУ каждого воркера свой канал: созданный ботом раньше обновляется, у кого его нет — создаётся. Пост в нём "
+        "заменяется этим, канал ставится в профиль.",
+    ])
+
+
+async def _show_channel_card(message: Message, state: FSMContext, edit: bool = False):
+    """The card of the channels to make; `edit`: in the message's place (⬅️ К каналу's), else a new one (after a
+    value typed)."""
+    await state.set_state(ProfileChannel.card)
+    send = message.edit_text if edit else message.answer
+    await send(_channel_card(await state.get_data()), parse_mode="HTML", reply_markup=cancel_kb(
+        ProfileChannel.card, choice_kb("chan", [*((field.button, key) for key, field in CHANNEL_FIELDS.items()),
+                                                ("▶️ Создать каналы", "go")], (2, 2, 1))))
+
+
+async def _channel_prompt(message: Message, state: FSMContext, deps: dict):
+    await state.set_state(ProfileChannel.link)
+    await message.answer("Пришлите ссылку на пост (t.me/канал/123).\n\n" + fold(
+                         "Канал каждого воркера оформится как канал этого поста, пост перешлётся туда — его превью "
+                         "будет видно в профиле."), parse_mode="HTML", reply_markup=cancel_kb(ProfileChannel.link))
+
+
+@router.message(ProfileChannel.link)
+async def channel_link(message: Message, state: FSMContext):
+    link = await require_channel_post(message)
+    if link is None:
+        return
+    await state.update_data(channel_link=link, channel_own={})
+    await _show_channel_card(message, state)
+
+
+@router.callback_query(ProfileChannel.card, ChoiceCB.filter(F.scope == "chan"))
+async def channel_card_tap(callback: CallbackQuery, callback_data: ChoiceCB, state: FSMContext, pool: WorkerPool,
+                           functions: dict, manager: JobManager):
+    key = callback_data.value
+    if key != "go":  # its prompt in the card's place: ⬅️ К каналу brings the card back, the card comes anew once
+        # the value is in; ✖️ leaves the whole form
+        await callback.answer()
+        await state.update_data(channel_field=key)
+        await state.set_state(ProfileChannel.value)
+        await callback.message.edit_text(CHANNEL_FIELDS[key].prompt, reply_markup=cancel_kb(
+            ProfileChannel.value, choice_kb("chan_back", [(TO_CHANNEL, "back")])))
+        return
+
+    if await busy_tap(callback, manager):
+        return
+    await callback.answer()
+    await callback.message.edit_reply_markup(reply_markup=None)  # chosen once: one run
+    data = await state.get_data()
+    await state.clear()
+    own = dict(data["channel_own"])
+    path = None
+    if (file_id := own.pop("photo", None)) is not None:  # downloaded only now: a form let go leaves no file
+        path = await _download_image(callback.message, file_id, manager)
+        if path is None:
+            return
+    instance, bot_function = resolve(functions, "setchannel")
+    await manager.run(
+        callback.bot, callback.message.chat.id, pool, instance, bot_function,
+        lambda f, r: f.run(r, link=data["channel_link"], photo_path=path, **own),
+        _HEADERS["setchannel"],
+        cleanup=(lambda: os.remove(path)) if path else None,
+        only=data["workers"],
+    )
+
+
+@router.callback_query(ProfileChannel.value, ChoiceCB.filter(F.scope == "chan_back"))
+async def channel_back(callback: CallbackQuery, state: FSMContext):
+    """⬅️ К каналу under a field's prompt: the card as it was, in its place — the link and the fields kept."""
+    await callback.answer()
+    await _show_channel_card(callback.message, state, edit=True)
+
+
+def _too_long(key: str, value: str) -> bool:
+    return len(value) > CHANNEL_FIELDS[key].limit > 0
+
+
+@router.message(ProfileChannel.value)
+async def channel_value(message: Message, state: FSMContext):
+    data = await state.get_data()
+    key = data["channel_field"]
+    if key == "photo":
+        if (source := _sent_image(message)) is None:
+            await ask_again(message, NOT_AN_IMAGE)
+            return
+        value = source.file_id
+    elif CHANNEL_FIELDS[key].listable and message.document:
+        value = await _sent_lines(message)
+        if value is None:
+            return
+        longest = max(value, key=len)
+        if _too_long(key, longest):
+            await ask_again(message, f"Telegram принимает до {CHANNEL_FIELDS[key].limit} символов, а в списке есть "
+                                     f"строка из {len(longest)}. Пришлите список ещё раз:")
+            return
+    else:
+        value = await require_text(message)
+        if value is None:
+            return
+        if key == "about" and value == "-":
+            value = ""
+        elif key == "base":
+            value = value.lstrip("@")
+        if _too_long(key, value):
+            await ask_again(message, f"Telegram принимает до {CHANNEL_FIELDS[key].limit} символов, здесь "
+                                     f"{len(value)}. Пришлите короче:")
+            return
+    await state.update_data(channel_own={**data["channel_own"], key: value})
+    await _show_channel_card(message, state)
+
+
 # --- 2fa ---
 
 async def _twofa_prompt(message: Message, state: FSMContext, deps: dict):
@@ -321,12 +510,12 @@ async def _twofa_prompt(message: Message, state: FSMContext, deps: dict):
 @router.message(SetPassword.password)
 async def twofa_run(message: Message, state: FSMContext):
     if not message.text:
-        await message.answer("Нужен текст. Пришлите ещё раз:")
+        await ask_again(message, "Нужен текст. Пришлите ещё раз:")
         return
     password = message.text
     await delete_quietly(message)
     if not password.strip():  # an empty one would mean no 2FA
-        await message.answer("Пароль не может быть пустым. Пришлите новый пароль 2FA:")
+        await ask_again(message, "Пароль не может быть пустым. Пришлите новый пароль 2FA:")
         return
     # typed unseen and deleted: asked twice, so a typo isn't set on every worker
     await state.update_data(new_password=password)
@@ -338,7 +527,7 @@ async def twofa_run(message: Message, state: FSMContext):
 async def twofa_confirm(message: Message, state: FSMContext, pool: WorkerPool, functions: dict,
                         manager: JobManager):
     if not message.text:
-        await message.answer("Нужен текст. Пришлите ещё раз:")
+        await ask_again(message, "Нужен текст. Пришлите ещё раз:")
         return
     await delete_quietly(message)
     password = (await state.get_data()).get("new_password")
@@ -361,16 +550,15 @@ async def twofa_confirm(message: Message, state: FSMContext, pool: WorkerPool, f
     )
 
 
-NO_INPUT = ("clearchannel", "lastseen", "hidephone", "terminate")  # run right after the picker: nothing more to ask
+# run right after the picker: nothing more to ask
+NO_INPUT = ("clearchannel", "lastseen", "hidephone", "terminate", "reissue", "reserve")
 # the step after the worker picker, by function key
 _NEXT = {
     **{key: _text_prompt(key) for key in TEXT_FIELDS},
+    **{key: _no_input(key) for key in NO_INPUT},
     "photo": _photo_prompt,
-    "clearchannel": _no_input("clearchannel"),
-    "lastseen": _no_input("lastseen"),
-    "hidephone": _no_input("hidephone"),
+    "setchannel": _channel_prompt,
     "2fa": _twofa_prompt,
-    "terminate": _no_input("terminate"),
 }
 
 
@@ -379,3 +567,46 @@ async def picker_start(callback: CallbackQuery, callback_data: FunctionCB, state
     """Every profile and security function begins with the worker picker."""
     if await ensure_workers(callback, pool):
         await _ask_workers(callback.message, state, callback_data.key, pool)
+
+
+# --- 🛡's 🛟 button (bot/services/security_daily.py): the project's workers with no reserve, asked about first ---
+
+def _labels(paths: list[str]) -> str:
+    return listed([projects.account_label(path) for path in paths])
+
+
+@router.callback_query(ReserveCB.filter(F.action == "ask"))
+async def reserve_ask(callback: CallbackQuery, callback_data: ReserveCB, pool: WorkerPool):
+    """Which workers 🛟 would give a reserve to, and what it does to each: asked in a message of its own (🛡's stays)."""
+    ready, bought = login.without_reserve(pool.storage)  # as the project is now, not as the message was
+    if not ready:
+        await callback.answer(f"Делать некому: купленным ({len(bought)}) сначала нужна 🗝 Новая сессия." if bought
+                              else "У всех воркеров проекта запасная сессия уже есть.", show_alert=True)
+        return
+    await callback.answer()
+    project = callback_data.project  # the chat is in it now (ProjectMiddleware)
+    lines = [f"{head(title('reserve'))} — воркерам: {len(ready)}", _labels(ready),
+             "Каждому: все чужие сессии сбрасываются, текущая откладывается в запас, задачи идут через новую (код "
+             "входа бот прочитает сам). По одному, с паузой между аккаунтами."]
+    if bought:
+        lines.append(f"Не войдут — купленные, им сначала 🗝 Новая сессия: {_labels(bought)}")
+    lines.append("Запустить?")
+    await callback.message.answer("\n\n".join(lines), parse_mode="HTML", reply_markup=InlineKeyboardMarkup(
+        inline_keyboard=[[button("🛟 Да, сделать", ReserveCB(action="go", project=project)),
+                          nav_button("✖️ Отмена", SECURITY, project)]]))
+
+
+@router.callback_query(ReserveCB.filter(F.action == "go"))
+async def reserve_go(callback: CallbackQuery, pool: WorkerPool, functions: dict, manager: JobManager):
+    if await confirm_late(callback, RESERVE_BUTTON):
+        return
+    if await busy_tap(callback, manager):
+        return
+    ready, _ = login.without_reserve(pool.storage)  # given one meanwhile (🛟 by hand): not again
+    if not ready:
+        await callback.answer("Запасная сессия уже есть у всех, кому её можно сделать.", show_alert=True)
+        return
+    await callback.answer()
+    # its buttons gone: no second tap
+    await callback.message.edit_text(f"✅ Запасные сессии запущены: воркеров {len(ready)}.")
+    await _run("reserve", callback.message, pool, functions, manager, ready)

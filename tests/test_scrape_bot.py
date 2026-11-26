@@ -176,7 +176,7 @@ def test_scrape_asks_before_starting_then_runs_in_its_own_slot(monkeypatch):
     assert params.keyword == "" and params.with_reactors and params.with_comments and params.resume is False
     assert params.account == _ACC
     assert seen == [(True, False)]  # the scraper's slot is taken, the bot's task slot stays free
-    assert not scrapes.active and any("<b>▶️ Скрап</b> — запущено на аккаунте" in t for t in _sent(go.bot))
+    assert not scrapes.active and any("<b>▶️ Начать парсинг</b> — запущено на аккаунте" in t for t in _sent(go.bot))
 
 
 def test_scrape_options_toggle_in_place_and_reach_the_run(monkeypatch):
@@ -193,12 +193,18 @@ def test_scrape_options_toggle_in_place_and_reach_the_run(monkeypatch):
                                  JobManager()))
     assert button_texts(more.message.edits[0][1]) == [  # in the summary's place
         "🗨 Комментарии ✅", "❤️ Реакции (медленно) ✅", "👥 База участников ✅",
-        "🔎 Фильтр по слову: —", "🔢 Максимум постов: все", "▶️ Запустить", "✖️ Отмена"]
+        "🔎 Фильтр по слову: —", "🔢 Максимум постов: все", "▶️ Запустить", "⬅️ К сводке", "✖️ Отмена"]
 
     toggle = Callback()
     asyncio.run(router.scrape.scrape_option(toggle, ChoiceCB(scope="scrape_opt", value="reactors"), state,
                                      worker_pool(), None, JobManager()))
     assert button_texts(toggle.message.markups[0])[1] == "❤️ Реакции (медленно) ❌"  # edited, not resent
+
+    back = Callback()  # ⬅️ К сводке: the summary in place, what was set kept
+    asyncio.run(router.scrape.scrape_option(back, ChoiceCB(scope="scrape_opt", value="summary"), state,
+                                     worker_pool(), None, JobManager()))
+    assert back.message.edits[0][0].startswith("<b>▶️ Начать парсинг</b> — каналы:") and not back.message.answers
+    assert state.state == Scrape.confirm and state.data["reactors"] is False
 
     ask = Callback()
     asyncio.run(router.scrape.scrape_option(ask, ChoiceCB(scope="scrape_opt", value="keyword"), state,
@@ -230,7 +236,7 @@ def test_an_interrupted_scrape_keeps_its_marker_and_says_how_to_continue(monkeyp
     bot = Bot()
     params = router.scrape._scrape_params({**_SCRAPE, "date_max": "31.01.2024"})
     asyncio.run(router.scrape._run_scrape(bot, 1, JobManager(), worker_pool(), None, params))
-    assert any("нажмите «▶️ Скрап» — бот предложит продолжить" in t for t in _sent(bot))
+    assert any("нажмите «▶️ Начать парсинг» — бот предложит продолжить" in t for t in _sent(bot))
     assert router.scrape._read_marker(conftest.home()) == {"out_dir": "out", "name": "n", "account": _ACC, "chat_id": 1}
 
 
@@ -251,7 +257,7 @@ def test_the_stop_button_stops_and_drops_the_marker(monkeypatch):
     bot = Bot()
     params = router.scrape._scrape_params({**_SCRAPE, "date_max": "31.01.2024"})
     asyncio.run(router.scrape._run_scrape(bot, 1, scrapes, worker_pool(), None, params))
-    assert any(t.startswith("⏹ Скрап остановлен") for t in _sent(bot))
+    assert any(t.startswith("⏹ Парсинг остановлен") for t in _sent(bot))
     assert router.scrape._read_marker(conftest.home()) is None and not scrapes.active
 
 
@@ -350,7 +356,7 @@ def test_a_gone_account_is_reported_and_nothing_runs(monkeypatch):
 
 
 def _project_scrape(router, msg, state, pool=None, name="n"):
-    """A project's ▶️ Скрап (the only way to start a scrape): the project's name and channels."""
+    """A project's ▶️ Начать парсинг (the only way to start a scrape): the project's name and channels."""
     from bot.services.jobs import JobManager
 
     asyncio.run(router.scrape.scrape_project(msg, state, ns(name=name, channels=["@a", "@b"]),
@@ -441,7 +447,7 @@ def test_a_personal_scrape_holds_its_account_too():
 
     async def say(text):
         raise AssertionError(text)
-    assert asyncio.run(router.common.take_slot(JobManager(), pool, account, "Скрап", say)) is not None
+    assert asyncio.run(router.common.take_slot(JobManager(), pool, account, "Парсинг", say)) is not None
     assert pool.scraping is account
 
 
@@ -455,7 +461,7 @@ def test_no_scrape_starts_on_a_personal_account_whose_codes_are_read():
     async def say(text):
         said.append(text)
     scrapes = JobManager()
-    assert asyncio.run(router.common.take_slot(scrapes, pool, account, "Скрап", say)) is None
+    assert asyncio.run(router.common.take_slot(scrapes, pool, account, "Парсинг", say)) is None
     assert said == [router.common.PERSONAL_BUSY] and not scrapes.active and pool.scraping is None
 
 
@@ -478,7 +484,7 @@ def test_the_verify_stop_says_stopped(monkeypatch, tmp_path):
                                           ns(client=None, label="w", path=_ACC, personal=False),
                                           str(tmp_path / "x_posts.parquet"), "@a", "01.01.2024", "31.01.2024"))
     assert button_texts(msg.answers[0][1]) == ["📊 Прогресс", "⏹ Стоп"]
-    assert msg.answers[-1][0] == "⏹ Верификация остановлена." and not scrapes.active
+    assert msg.answers[-1][0] == "⏹ Поиск пропусков остановлен." and not scrapes.active
 
 
 def test_a_stale_account_button_says_so():
@@ -649,7 +655,7 @@ def test_auto_resume_gives_up_after_restarts_without_progress(monkeypatch, tmp_p
     asyncio.run(router.scrape.resume_after_restart(bot, conftest.Workspaces(worker_pool()), None))
 
     assert calls == [] and router.scrape._read_marker(conftest.home()) is None
-    assert _sent(bot)[0].startswith("⚠️ Автопродолжение скрапа «n» отключено")
+    assert _sent(bot)[0].startswith("⚠️ Автопродолжение парсинга «n» отключено")
 
 
 def test_restarts_after_a_clean_shutdown_dont_count_as_stalls(monkeypatch, tmp_path):
@@ -706,7 +712,7 @@ def test_a_crashed_scrape_process_says_the_data_is_kept(monkeypatch, tmp_path):
     from bot.services.jobs import JobManager
 
     def killed(params):
-        raise RuntimeError("процесс скрапера аварийно завершился (код -9 — вероятно, не хватило памяти)")
+        raise RuntimeError("процесс парсера аварийно завершился (код -9 — вероятно, не хватило памяти)")
 
     record_scrapes(monkeypatch, killed)
     _checkpoint(tmp_path)  # what it saved before dying
@@ -962,3 +968,19 @@ def test_no_keyword_and_all_posts_by_button(key, value):
     asyncio.run(scrape.scrape_any(callback, ChoiceCB(scope="scrape_any", value=key), state))
     assert state.data[key] == value and state.state == Scrape.confirm
     assert callback.message.edits[0][0].startswith("<b>🎛 Дополнительно</b> — ")  # in the prompt's place
+
+
+def test_a_finished_scraper_job_s_status_no_longer_says_it_runs():
+    """Its ⏹ and 📊 gone, «запущено… может занять много времени» becomes «закончено… итог — ниже»."""
+    from bot.routers import scraping as router
+    from scraper.channels import started
+
+    edits = []
+
+    async def edit_text(text, parse_mode=None, reply_markup=None):
+        edits.append((text, reply_markup))
+
+    status = ns(html_text=started("<b>🔍 Найти пропуски</b>", "🤖 w1") + "\nОстальные функции бота доступны.",
+                edit_text=edit_text)
+    asyncio.run(router.common.drop_button(status))
+    assert edits == [("<b>🔍 Найти пропуски</b> — закончено на аккаунте 🤖 w1. Итог — ниже.", None)]

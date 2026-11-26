@@ -1,5 +1,5 @@
 """💬 Активность: the workers writing in a chat — 🗨 Комменты к посту, 🆕 к новым постам (under each new post
-of the channels watched), ⚡ В чат сразу, 🔔 В чат по слову. One chain of steps (FSM data "flow" says which): what to
+of the channels watched), ⚡ В чат сразу, 🔔 В чат по сигналу. One chain of steps (FSM data "flow" says which): what to
 send and the mentions (the chats'), a sticker set, the chat's link or the trigger, the messages count — or 🆕's
 channels, comments a post and pause —, then the message itself."""
 import asyncio
@@ -10,19 +10,20 @@ from aiogram.types import CallbackQuery, Message
 
 from bot.callbacks import ChoiceCB, FunctionCB
 from bot.keyboards.common import cancel_kb, choice_kb, yes_no_kb
-from bot.routers._common import (SEND_MESSAGE_PROMPT, STALE_STEP, back_answer, build_content, busy_step,
+from bot.keyboards.menu import open_kb
+from bot.routers._common import (SEND_MESSAGE_PROMPT, STALE_STEP, ask_again, back_answer, build_content, busy_step,
                                  left_flow, read_text_document, require_post_link, require_text, resolve, stale_tap,
                                  start_form, typed_channels)
 from bot.routers.projects import views
 from bot.services.delegation import WorkerPool
 from bot.services.jobs import JobManager
-from bot.services.screens import head
+from bot.services.screens import fold, head
 from bot.services.workspaces import Workspaces
-from modules import watch_state
+from modules import outreach, watch_state
 from modules.rich_message import RichContent
 from bot.states import ChatPost
 from functions.broadcast import INSTANT_MODES, MENTION_ASK, MENTION_WHO, MMODE_OPTIONS, MODE_OPTIONS, STICKERS
-from modules.registry import ACTIVITY, title
+from modules.registry import ADD, WRITE, title
 from modules.settings import Settings, count_text, parse_seconds
 from scraper.channels import CHAT_FORMAT
 
@@ -40,8 +41,8 @@ _NEEDS = {"comments": ("link", "messages_count"), "instant": ("choice", "link", 
 VARIANTS_FLOWS = ("comments", "watch")  # their message may be a .txt of variants, one a comment
 MAX_VARIANTS_FILE = 1024 * 1024
 VARIANTS_ASK = "\n\nИли пришлите .txt со списком вариантов — по одному на строку: каждый комментарий возьмёт случайный."
-WATCH_ASK = (f"{head(title('watch'))} — за какими каналами следить? Пришлите их через запятую ({CHAT_FORMAT}). Если "
-             f"обсуждение канала только для участников — сначала «{title('join')}».")
+WATCH_ASK = (f"{head(title('watch'))} — за какими каналами следить? Пришлите их через запятую ({CHAT_FORMAT}).\n\n"
+             + fold(f"Если обсуждение канала только для участников — сначала «{title('join')}»."))
 
 
 @router.callback_query(FunctionCB.filter(F.key.in_({"comments", "watch", "instant", "chat"})))
@@ -63,7 +64,7 @@ async def start(callback: CallbackQuery, callback_data: FunctionCB, state: FSMCo
                          data=dict(flow, project_channels=project.channels))
         return
     ask, modes = _MODES[callback_data.key]
-    await start_form(callback, state, ChatPost.mode, ask, pool, choice_kb("bc_mode", modes), data=flow, choice=True)
+    await start_form(callback, state, ChatPost.mode, ask, pool, choice_kb("bc_mode", modes), data=flow)
 
 
 @router.callback_query(ChoiceCB.filter(F.scope == "bc_mode"))
@@ -173,7 +174,7 @@ async def per_post_all(callback: CallbackQuery, state: FSMContext):
 async def per_post_input(message: Message, state: FSMContext):
     raw = (message.text or "").strip()
     if not (raw.isdecimal() and int(raw) > 0):
-        await message.answer("Нужно число от 1 — или «♾ Все воркеры» выше. Пришлите ещё раз:")
+        await ask_again(message, "Нужно число от 1 — или «♾ Все воркеры» выше. Пришлите ещё раз:")
         return
     await _ask_gap(message.answer, state, int(raw))
 
@@ -190,7 +191,7 @@ async def _ask_gap(say, state: FSMContext, per_post: int):
 async def gap_input(message: Message, state: FSMContext):
     minutes = parse_seconds(message.text)  # a number or a range, as the delay's input in ⚙️
     if minutes is None:
-        await message.answer("Нужно число минут или диапазон, например 3-10. Пришлите ещё раз:")
+        await ask_again(message, "Нужно число минут или диапазон, например 3-10. Пришлите ещё раз:")
         return
     await state.update_data(gap=[minute * 60 for minute in minutes])
     await _ask_message(message.answer, state)
@@ -211,7 +212,8 @@ async def _ask_trigger(say, state: FSMContext, settings: Settings):
         f"Триггер — текст, после которого воркеры начнут писать в чат. Сейчас: «{settings.trigger}».\n"
         "Оставьте его или пришлите новый:",
         reply_markup=cancel_kb(ChatPost.trigger,
-                               choice_kb("bc_trigger", [(f"✅ Оставить: «{settings.trigger[:40]}»", "keep")])),
+                               choice_kb("bc_trigger",
+                                         [(f"✅ Оставить: «{outreach.short(settings.trigger, 20)}»", "keep")])),
     )
 
 
@@ -263,8 +265,8 @@ async def count_keep(callback: CallbackQuery, callback_data: ChoiceCB, state: FS
 async def count_input(message: Message, state: FSMContext):
     raw = (message.text or "").strip()
     if not raw.isdecimal():
-        await message.answer("Нужно целое число: сколько сообщений от каждого воркера — или «♾ Без лимита» выше. "
-                             "Пришлите ещё раз:")
+        await ask_again(message, "Нужно целое число: сколько сообщений от каждого воркера — или «♾ Без лимита» "
+                                 "выше. Пришлите ещё раз:")
         return
     await state.update_data(messages_count=int(raw))
     await _ask_message(message.answer, state)
@@ -276,7 +278,7 @@ async def _save_options(message: Message, data: dict, settings: Settings, manage
     started between this check and the caller's manager.run is refused there (cleanup too), as this one would."""
     if manager.active:
         cleanup()
-        await busy_step(message, manager, ACTIVITY)
+        await busy_step(message, manager, WRITE)
         return False
     try:
         if "trigger" in data and data["trigger"] != settings.trigger:
@@ -285,7 +287,7 @@ async def _save_options(message: Message, data: dict, settings: Settings, manage
             settings.set_messages_count(data["messages_count"])
     except (OSError, ValueError) as err:  # ValueError: a config.toml broken by hand meanwhile
         cleanup()
-        await back_answer(message, f"⚠️ Не удалось сохранить config.toml: {err}", ACTIVITY, manager.project_id)
+        await back_answer(message, f"⚠️ Настройка не сохранена (файл config.toml): {err}", WRITE, manager.project_id)
         return False
     return True
 
@@ -296,17 +298,17 @@ def _job(flow: str, data: dict, contents: list):
     """The flow's job, for manager.run: (factory, header). `contents`: the message, or (the comments) its
     variants."""
     if flow == "comments":
-        return lambda f, r: f.run(data["link"], contents, r), "Рассылка в комментарии…"
+        return lambda f, r: f.run(data["link"], contents, r), "Комментарии под постом…"
     content = contents[0]
     mentions = (data.get("mention_all", False), data.get("mention_mode"), data.get("sticker_set"))
     if flow == "instant":
         return (lambda f, r: f.run(data["choice"], *mentions, content, data["link"], r),
-                "Мгновенная рассылка…")
+                "Сообщения в чат…")
 
     async def listen(func, reporter):  # chat: the workers wait for the trigger
         broadcast = func.prepare(data["choice"], *mentions, content)
         await asyncio.gather(*func.listener_coros(broadcast, reporter))
-    return listen, "Слушатель рассылки…"
+    return listen, "Ожидание кодового слова в чате…"
 
 
 @router.message(ChatPost.message)
@@ -320,7 +322,7 @@ async def message_input(
     flow = data.get("flow")
     if flow not in _NEEDS or not all(data.get(key) is not None and data.get(key) != "" for key in _NEEDS[flow]):
         await state.clear()
-        await back_answer(message, STALE_STEP, ACTIVITY, manager.project_id)
+        await back_answer(message, STALE_STEP, WRITE, manager.project_id)
         return
 
     if flow in VARIANTS_FLOWS and (message.document is not None
@@ -359,7 +361,7 @@ async def _read_variants(message: Message) -> list | None:
         return None
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     if not lines:
-        await message.answer("В файле нет ни одного варианта. Пришлите ещё раз:")
+        await ask_again(message, "В файле нет ни одного варианта. Пришлите ещё раз:")
         return None
     return [RichContent(text=line) for line in lines]
 
@@ -400,7 +402,8 @@ async def resume_watches(bot, workspaces):
             if workspace.pool.count() == 0:
                 watch_state.drop(workspace.pool.storage.home)
                 await bot.send_message(chat_id, f"⚠️ «{title('watch')}» не продолжена после перезапуска: у проекта "
-                                                "нет воркеров.")
+                                                "нет воркеров.",
+                                       reply_markup=open_kb((ADD, workspace.project_id, "")))  # where to add them
                 continue
             await bot.send_message(chat_id, f"🔄 Бот перезапущен — продолжаю «{title('watch')}».")
         except Exception:  # the chat unreachable: the watch still goes on, its reports with it

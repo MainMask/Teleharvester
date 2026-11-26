@@ -1,32 +1,45 @@
 import asyncio
 import datetime
+import html
+import os
 
 from aiohttp import ClientError
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError
-from aiogram.types import InaccessibleMessage
+from aiogram.types import InaccessibleMessage, InlineKeyboardMarkup
 
 from bot.keyboards.common import PAGE_SIZE, cancel_kb, choice_kb
-from bot.keyboards.menu import back_kb, main_menu
+from bot.keyboards.menu import back_kb, main_menu, nav_button
+from bot.middlewares.step import STEP
 from bot.services import login as logins
 from bot.services.capture import capture
 from bot.services.jobs import busy
-from modules import batches, project_base
-from modules.registry import BOT_FUNCTIONS_BY_KEY, NO_WORKERS
+from bot.services.screens import fold
+from modules import batches, outreach, project_base
+from modules.registry import BOT_FUNCTIONS_BY_KEY, NO_WORKERS, PROXIES
 from functions.base.base import POST_LINK_HINT, BaseFunction
 from scraper.channels import bad_channels, bad_channels_text, parse_channels
 
 # a stale tap: a button of an old message (stale_tap); a stale step: text sent to a step whose flow is gone
 STALE_BUTTON = "Кнопка устарела — откройте раздел заново."
 STALE_STEP = "Действие устарело — откройте раздел заново."
+TWO_FA = "🔐 Пароль 2FA"  # a sign-in's (by phone, from tdata) question for the account's cloud password
 # a personal account is in a short use (a login code read, chat names checked): a scrape or a removal waits
 PERSONAL_BUSY = ("⛔ Бот сейчас читает коды входа или проверяет названия чатов на этом аккаунте — "
                  "повторите через несколько секунд.")
 MAX_MESSAGE = 4000  # send_chunked keeps each chunk under Telegram's 4096-char limit
 
 SEND_MESSAGE_PROMPT = (
-    "Отправьте сообщение для рассылки — текст, медиа или альбом, "
+    "Отправьте сообщение, которое пошлют воркеры, — текст, медиа или альбом, "
     "с любым форматированием и кастомными эмодзи. Оно будет отправлено как есть."
 )
+# a PM mailing's and a follow-up's: each recipient's {a|b|…} picked anew (modules/rich_message.spin); its tips folded
+SEND_PM_PROMPT = SEND_MESSAGE_PROMPT + "\n\n" + fold(
+    "Чтобы тексты различались, пишите варианты в фигурных скобках: {Здравствуйте|Добрый день} — каждому получателю "
+    "случайный.",
+    "🔗 Ссылку — только после ответа человека: со ссылкой в первом сообщении аккаунт быстрее ограничат.",
+    # HTML (the phrase copied by a tap): «неактуально» is a refusal (outreach.refuses), «нет» is not
+    "💡 Добавьте в конец: <code>Если неактуально — просто ответьте «неактуально», больше не напишу.</code> Такие "
+    "ответы бот запомнит: этому человеку больше не напишет ни один проект.")
 
 
 async def build_content(message, album):
@@ -37,12 +50,12 @@ async def build_content(message, album):
     try:
         content = await capture(message, message.bot, album)
     except Exception as err:
-        await message.answer(f"Не удалось обработать сообщение для рассылки: {err}. Пришлите другое:")
+        await ask_again(message, f"Не удалось обработать сообщение для рассылки: {err}. Пришлите другое:")
         return None
 
     if not content.text and not content.media:
         content.cleanup()
-        await message.answer("Это сообщение нельзя разослать (пустое или неподдерживаемый тип). Пришлите другое:")
+        await ask_again(message, "Это сообщение нельзя разослать (пустое или неподдерживаемый тип). Пришлите другое:")
         return None
 
     return content
@@ -85,14 +98,14 @@ async def offer_bases(message, state, step, scope: str, prompt: str, project: st
                       bases: list[tuple[str, str]], default: str):
     """A flow's base, from a project's 📣 Рассылки (bot/routers/projects/card.py): 📚 its whole base (`whole`
     people, each once: project_base) or one of its files (`bases`) by button (`scope`), or `default`; the step
-    (`step`) waits for typed input too. Its message is a new one: 📣 Рассылки stays (start_form)."""
+    (`step`) waits for typed input too. In 📣 Рассылки' place, as start_form's prompts."""
     await state.clear()  # an abandoned flow's data must not reach this one
     await state.set_state(step)
     await state.update_data(bases=[path for path, _ in bases], project=project)  # buttons carry an index into this
-    await message.answer(prompt, parse_mode="HTML", reply_markup=cancel_kb(step, choice_kb(
+    await message.edit_text(prompt, parse_mode="HTML", reply_markup=cancel_kb(step, choice_kb(
         scope, [*([(f"📚 Вся база · {whole}", project_base.WHOLE)] if bases else []),
                 *((f"📄 {label}", str(i)) for i, (_, label) in enumerate(bases)),
-                (f"📄 {default}", "default")])))
+                (f"📄 {os.path.basename(default)}", "default")])))  # the file's name: its folder is the server's
 
 
 def picked_base(data: dict, value: str, default: str) -> str | None:
@@ -125,13 +138,12 @@ async def ensure_workers(callback, pool) -> bool:
     return True
 
 
-async def start_form(callback, state, step, text: str, pool=None, markup=None, data: dict | None = None,
-                     choice: bool = False) -> bool:
+async def start_form(callback, state, step, text: str, pool=None, markup=None, data: dict | None = None) -> bool:
     """A function's first step from its screen's button: with `pool`, none without a worker (ensure_workers);
     else the chat at `step` (a form before it left), `data` kept for the next steps, and the step's prompt
     (`text`, HTML, which starts with the function's title in bold: screens.head) with ✖️ Отмена under its own
-    buttons (`markup`). `choice`: a step only its buttons answer — in the screen's place; else (it waits for text,
-    with buttons or not) a new message, the screen stays. False: not started."""
+    buttons (`markup`), in the screen's place: ✖️ brings the screen back there, none is left above. False: not
+    started."""
     if pool is not None:
         if not await ensure_workers(callback, pool):
             return False
@@ -141,8 +153,7 @@ async def start_form(callback, state, step, text: str, pool=None, markup=None, d
     await state.set_state(step)
     if data:
         await state.update_data(**data)
-    send = callback.message.edit_text if choice else callback.message.answer
-    await send(text, parse_mode="HTML", reply_markup=cancel_kb(step, markup))
+    await callback.message.edit_text(text, parse_mode="HTML", reply_markup=cancel_kb(step, markup))
     return True
 
 
@@ -179,15 +190,27 @@ async def menu_answer(message, text: str):
     await message.answer(text, reply_markup=main_menu())
 
 
+async def ask_again(message, text: str, **kwargs):
+    """A step's question asked again (a wrong or unusable answer; the step stays): with its ✖️ Отмена, as its
+    prompt had, so the way out is under the last message, not scrolled away (no step known: without it)."""
+    step = STEP.get()
+    await message.answer(text, reply_markup=cancel_kb(step) if step else None, **kwargs)
+
+
 async def back_answer(message, text: str, screen: str, project: int = 0, **kwargs):
     """A flow's last word with ⬅️ to the screen it was started from (in its `project`): never a dead end."""
     await message.answer(text, reply_markup=back_kb(screen, project), **kwargs)
 
 
 async def busy_step(message, manager, screen: str, again: str = "пришлите сообщение ещё раз"):
-    """A form's last step while the project's job slot is busy: said, with ⬅️ to `screen`; the step stays, so
-    what was sent is not lost — it can be sent again (`again`) once that job is over."""
-    await back_answer(message, f"{busy(manager.label)}\nКогда она закончится, {again}.", screen, manager.project_id)
+    """A form's last step while the project's job slot is busy: said; the step stays, so what was sent is not lost —
+    it can be sent again (`again`) once that job is over. Under it the step's ✖️ Отмена (back to its screen), as a
+    question asked again: a ⬅️ would read as the form left; without a step known (a button's), ⬅️ to `screen`."""
+    text = f"{busy(manager.label)}\nКогда она закончится, {again}."
+    if STEP.get() is not None:
+        await ask_again(message, text)
+        return
+    await back_answer(message, text, screen, manager.project_id)
 
 
 async def busy_tap(callback, manager) -> bool:
@@ -201,23 +224,72 @@ async def busy_tap(callback, manager) -> bool:
 
 async def leave_form(message, state):
     """A main-menu button or /start: out of any form; a sign-in by phone waiting for its code is
-    closed now, as /cancel does, not after its timeout."""
+    closed now, as /cancel does, not after its timeout; a run awaiting its ▶️ let go (drop_go)."""
     await logins.close(message.chat.id)
+    drop_go(message.chat.id)
     await state.clear()
+
+
+# A mass run's last step (📨 Рассылка, 🔁 Дожим, 📇 В контакты): its summary — whom, how many, what — with ▶️ Запустить,
+# so it is seen whole before the workers write. The chat's run awaiting it: (start, drop) — its content (a
+# RichContent) can't sit in the FSM data; replaced by its next, let go when its form is left (leave_form); one left
+# behind otherwise waits till the bot restarts (capture.py clears tmp/broadcast then).
+GO = "▶️ Запустить"
+_awaiting_go: dict[int, tuple] = {}
+
+
+async def ask_go(message, state, step, summary: str, start, drop=None, edit: bool = False):
+    """The run's `summary` (HTML) with ▶️ Запустить and ✖️ Отмена, the chat at `step` till one is tapped; `start()`
+    (async): the run, on ▶️ (bot/routers/mailing.run_go); `drop()`: what it holds let go if it never starts. `edit`: in
+    the message's place (a button's), else a new one."""
+    drop_go(message.chat.id)
+    _awaiting_go[message.chat.id] = (start, drop)
+    await state.set_state(step)
+    name = getattr(step, "state", step).replace(":", ".")
+    await (message.edit_text if edit else message.answer)(
+        summary, parse_mode="HTML", reply_markup=cancel_kb(step, choice_kb("run_go", [(GO, name)])))
+
+
+def take_go(chat: int):
+    """The chat's run awaiting ▶️, taken (its `start`); None if there is none (the bot restarted since)."""
+    start, _ = _awaiting_go.pop(chat, (None, None))
+    return start
+
+
+def drop_go(chat: int):
+    """The chat's run awaiting ▶️, let go: what it holds cleaned up."""
+    _, drop = _awaiting_go.pop(chat, (None, None))
+    if drop is not None:
+        drop()
 
 
 # the confirmation of an irreversible step: an old message's «Да» must not run it days later
 CONFIRM_TTL = datetime.timedelta(minutes=10)
 
 
-def confirm_expired(message, ttl: datetime.timedelta = CONFIRM_TTL) -> bool:
+def confirm_stale(button: str) -> str:
+    """The pop-up over a confirmation left too long (confirm_expired): what to tap again, one wording everywhere."""
+    return f"Подтверждение устарело — нажмите «{button}» заново."
+
+
+async def confirm_late(callback, button: str) -> bool:
+    """The confirmation tapped is too old (confirm_expired): said in a pop-up (confirm_stale) — the caller does
+    nothing more."""
+    if not confirm_expired(callback.message):
+        return False
+    await callback.answer(confirm_stale(button), show_alert=True)
+    return True
+
+
+def confirm_expired(message, ttl: datetime.timedelta = CONFIRM_TTL, sent: bool = False) -> bool:
     """A confirmation older than `ttl` (inaccessible: too old for the bot to read, its date 0): by its last edit,
     so one asked in a screen's place (an edit of it) is as old as the question, not as the screen
-    (Telegram gives edit_date as a unix time, date as a datetime)."""
+    (Telegram gives edit_date as a unix time, date as a datetime); `sent`: by when it was sent — an offer whose own
+    buttons edit it must not be kept fresh by them."""
     if isinstance(message, InaccessibleMessage):
         return True
-    asked = datetime.datetime.fromtimestamp(message.edit_date, datetime.timezone.utc) if message.edit_date \
-        else message.date
+    asked = datetime.datetime.fromtimestamp(message.edit_date, datetime.timezone.utc) \
+        if message.edit_date and not sent else message.date
     return datetime.datetime.now(datetime.timezone.utc) - asked > ttl
 
 
@@ -232,18 +304,29 @@ async def download(message, document) -> bytes | None:
         file = await message.bot.get_file(document.file_id, request_timeout=DOWNLOAD_TIMEOUT)
         return (await message.bot.download_file(file.file_path, timeout=DOWNLOAD_TIMEOUT)).read()
     except (TelegramAPIError, ClientError, asyncio.TimeoutError, OSError) as err:
-        await message.answer(f"⚠️ Не удалось получить файл {document.file_name or ''} от Telegram ({err}). "
-                             "Пришлите его ещё раз:")
+        await ask_again(message, f"⚠️ Не удалось получить файл {document.file_name or ''} от Telegram ({err}). "
+                                 "Пришлите его ещё раз:")
         return None
 
 
 async def read_text_document(message, max_size: int) -> str | None:
     """Text of a .txt the user sent; report and return None if it's too big or Telegram didn't give it."""
     if (message.document.file_size or 0) > max_size:
-        await message.answer("Файл слишком большой. Пришлите .txt поменьше:")
+        await ask_again(message, "Файл слишком большой. Пришлите .txt поменьше:")
         return None
     data = await download(message, message.document)
     return None if data is None else data.decode("utf-8-sig", "replace")
+
+
+async def list_text(message) -> str | None:
+    """A list sent as text or as a .txt (➕ Добавить людей, 🚫 Стоп-лист's ➕); None after asking again for anything
+    else."""
+    if message.document is None:
+        return await require_text(message)
+    if not (message.document.file_name or "").lower().endswith(".txt"):
+        await ask_again(message, "Нужен .txt файл или список текстом. Пришлите ещё раз:")
+        return None
+    return await read_text_document(message, MAX_RECIPIENTS_FILE_SIZE)
 
 
 async def left_flow(callback, state, step) -> bool:
@@ -266,7 +349,17 @@ async def require_post_link(message) -> str | None:
     none, so the step stays instead of every worker failing on it."""
     link = await require_text(message)
     if link is not None and not BaseFunction.is_message_link(link):
-        await message.answer(f"{POST_LINK_HINT} Пришлите ещё раз:")
+        await ask_again(message, f"{POST_LINK_HINT} Пришлите ещё раз:")
+        return None
+    return link
+
+
+async def require_channel_post(message) -> str | None:
+    """A channel post's link (require_post_link), not a comment's — 📺's post, forwarded as it is, its channel the
+    worker's channel's model (a comment's would be its discussion group's) —; None after asking again."""
+    link = await require_post_link(message)
+    if link is not None and BaseFunction.comment_id(link) is not None:
+        await ask_again(message, "Нужна ссылка на сам пост канала, а не на комментарий к нему. Пришлите ещё раз:")
         return None
     return link
 
@@ -279,10 +372,10 @@ async def typed_channels(message) -> list[str] | None:
         return None
     channels = parse_channels(raw)
     if not channels:
-        await message.answer("Не вижу ни одного канала или группы. Пришлите ещё раз:")
+        await ask_again(message, "Не вижу ни одного канала или группы. Пришлите ещё раз:")
         return None
     if bad := bad_channels(channels):
-        await message.answer(f"{bad_channels_text(bad)} Пришлите список ещё раз:")
+        await ask_again(message, f"{bad_channels_text(bad)} Пришлите список ещё раз:")
         return None
     return channels
 
@@ -300,17 +393,36 @@ async def require_text(message) -> str | None:
     sent a non-text message (sticker/photo/…), so the step isn't lost to AttributeError."""
     text = (message.text or "").strip()
     if not text:
-        await message.answer("Нужен текст. Пришлите ещё раз:")
+        await ask_again(message, "Нужен текст. Пришлите ещё раз:")
         return None
     return text
 
 
-async def typed_batch(message, step) -> tuple[str, float | None] | None:
-    """🏷 партия typed (modules/batches.parse): (name, price); None after asking again (no text, a negative price) —
-    `step` stays."""
+async def typed_batch(message) -> tuple[str, float | None] | None:
+    """🏷 партия typed (modules/batches.parse): (name, price); None after asking again (no text, a negative price or
+    not in rubles) — the step stays."""
     text = await require_text(message)
     if text is None:
         return None
     if (parsed := batches.parse(text)) is None:
-        await message.answer(batches.NEGATIVE, reply_markup=cancel_kb(step))
+        await ask_again(message, batches.BAD_PRICE)
     return parsed
+
+
+# a worker added while the project has no proxy list: not refused, but its risk said first (why: folded)
+NO_PROXY_ASK = ("— ⚠️ в проекте нет прокси.\n\n" + fold(
+                "Без прокси вход будет с IP сервера: первый вход с нового устройства Telegram проверяет строже всего, "
+                "а все такие аккаунты окажутся на одном IP — риск бана выше. Прогрев, рассылки, дожим, ЛС, комментарии "
+                "и другие рискованные задачи такие воркеры не получат, пока вы не загрузите прокси, — тогда бот сам "
+                "пересадит их на прокси, лучше всего страны их номера."))
+
+
+def no_proxy_kb(scope: str, project: int) -> InlineKeyboardMarkup:
+    """Under NO_PROXY_ASK: 🌐 Прокси to upload them first, or ⚠️ on without (its ChoiceCB `scope`)."""
+    return InlineKeyboardMarkup(inline_keyboard=[[nav_button("🌐 Загрузить прокси", PROXIES, project)],
+                                                 *choice_kb(scope, [("⚠️ Добавить без прокси", "go")]).inline_keyboard])
+
+
+def batch_label(name: str, price: float | None) -> str:
+    """« · 🏷 name · 💸 price» of a typed batch: what was understood of it seen in the next step's head."""
+    return f" · 🏷 {html.escape(name)} · 💸 {outreach.money(price) if price else 'без цены'}"

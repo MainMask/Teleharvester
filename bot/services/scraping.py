@@ -113,7 +113,7 @@ async def _run_in_process(target, credentials, params):
                     message = await asyncio.to_thread(events.get, True, LAST_MESSAGE_WAIT)
                 except queue.Empty:
                     hint = " — вероятно, не хватило памяти" if process.exitcode == -signal.SIGKILL else ""
-                    raise RuntimeError(f"процесс скрапера аварийно завершился (код {process.exitcode}{hint})")
+                    raise RuntimeError(f"процесс парсера аварийно завершился (код {process.exitcode}{hint})")
             if message[0] == "progress":
                 on_progress(*message[1])
                 continue

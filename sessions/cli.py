@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from telethon import errors
 from telethon.tl.types.auth import SentCodeTypeApp
 
-from modules import instance_lock, login as sign_in, projects, session_import
+from modules import instance_lock, login as sign_in, moscow_time, projects, session_import
 from modules.tdata_import import IMPORT_DIR, import_all
 from modules.config import load_env
 from modules.console import console
@@ -111,6 +111,7 @@ def parse_picks(raw: str, total: int) -> list[int]:
 def run_standalone(script, *args):
     """sessions/add_session.py and login.py: run from the root, on the project asked for (login.py's file: its own).
     Not while the bot runs: the same sessions from two processes."""
+    moscow_time.use()  # the times it writes are compared with the bot's
     instance_lock.hold()
     load_env()
     Settings.ensure_config()
@@ -137,7 +138,7 @@ class AddAccount(_Script):
         """As the bot's ➕ Добавить: by phone, a worker of the project or a personal account; the
         files (tdata_import/, session_import/); or an account in no project."""
         say(f"[1] {title('byphone')}: в проект, для рассылок и задач\n"
-            f"[2] {title('personal')}: общий для всех проектов, только для скрапа (personal_sessions/)\n"
+            f"[2] {title('personal')}: общий для всех проектов, только для парсинга (personal_sessions/)\n"
             f"[3] {title('files')} (папки tdata в {IMPORT_DIR}/, файлы .session в {session_import.IMPORT_DIR}/)\n"
             f"[4] {title('free')} ({projects.FREE_DIR}/: ещё ни в одном проекте)")
         choice = console.input("[bold white]>> [/]").strip()
@@ -166,7 +167,7 @@ class AddAccount(_Script):
             say(f"⚠️ {err}.")
             return
 
-        client, generator = sign_in.new_client(proxy)
+        client, generator = sign_in.new_client(proxy, phone)
         login = sign_in.Login(client, phone, proxy, generator)
         try:
             me = await self.sign_in(login)

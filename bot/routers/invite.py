@@ -9,7 +9,7 @@ from bot.services.delegation import WorkerPool
 from bot.services.jobs import JobManager
 from bot.services.screens import head
 from bot.states import Invite
-from modules.registry import ACTIVITY, title
+from modules.registry import IN_CHATS, title
 
 router = Router()
 
@@ -45,7 +45,7 @@ async def got_destination(
         return
 
     if manager.active:
-        await busy_step(message, manager, ACTIVITY, "пришлите ссылку ещё раз")
+        await busy_step(message, manager, IN_CHATS, "пришлите ссылку ещё раз")
         return
     data = await state.get_data()
     await state.clear()
@@ -54,5 +54,5 @@ async def got_destination(
     await manager.run(
         message.bot, message.chat.id, pool, instance, bot_function,
         lambda f, r: f.run(data["source"], destination, r),
-        "Инвайтинг…",
+        "Приглашение в чат…",
     )

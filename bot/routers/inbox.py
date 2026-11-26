@@ -26,8 +26,8 @@ SHOWN = 10  # people on the screen: the longest waiting
 TEXT = 80  # of their last message, shown
 # its own buttons, each with what it does (screens.screen_text's `own`): a person's, by their number in the list
 OWN_BUTTONS = (("✍️ N", "ответить от воркера, которому написал человек"),
-               ("✅ N", "убрать без ответа (ответили из приложения или отвечать нечего) — вернётся, когда напишет "
-                       "снова"),
+               ("☑️ N", "ответ не нужен — убрать из очереди (ответили из приложения или отвечать нечего); вернётся, "
+                       "когда напишет снова"),
                ("🔖 N", f"карточка лида: стадия, напоминание ({FUNNEL})"))
 
 
@@ -41,7 +41,7 @@ def _view(pool: WorkerPool, project: int, queue: list[dict]) -> tuple[str, Inlin
     header = "\n\n".join([screens.title_line(INBOX, screens.project_name(project)),
                            f"Ждут ответа: <b>{len(queue)}</b> — написали после последнего ответа человека (автоответ "
                            "не в счёт)." if queue else "Сейчас никто не ждёт ответа."])
-    lines, own = [screens.screen_text(INBOX, header, own=OWN_BUTTONS if queue else ())], []
+    lines, own = [header], []  # the queue, then what its buttons do (folded: screens.screen_text)
     for number, entry in enumerate(queue[:SHOWN], 1):
         taken = f" · 🙋 {html.escape(entry['name'])}" if entry.get("name") else ""
         worker = html.escape(worker_label(pool, entry["worker"]))
@@ -49,8 +49,9 @@ def _view(pool: WorkerPool, project: int, queue: list[dict]) -> tuple[str, Inlin
                       f"ждёт {inbox.waiting(entry, now)}{taken}",
                   f"<i>«{html.escape(outreach.short(entry['text'], TEXT))}»</i>"]
         try:
-            own.append([button(f"✍️ {number}", ReplyCB(project=project, worker=entry["worker"], user=entry["user"])),
-                        button(f"✅ {number}", InboxCB(project=project, worker=entry["worker"], user=entry["user"],
+            own.append([button(f"✍️ {number}", ReplyCB(project=project, worker=entry["worker"], user=entry["user"],
+                                                          edit=True)),
+                        button(f"☑️ {number}", InboxCB(project=project, worker=entry["worker"], user=entry["user"],
                                                       action="close")),
                         button(f"🔖 {number}", LeadCB(project=project, worker=entry["worker"], user=entry["user"],
                                                      action="card", origin="ib"))])
@@ -58,7 +59,8 @@ def _view(pool: WorkerPool, project: int, queue: list[dict]) -> tuple[str, Inlin
             pass
     if len(queue) > SHOWN:
         lines += ["", f"…и ещё {len(queue) - SHOWN}: ответьте первым — появятся здесь."]
-    return "\n".join(lines), screen_kb(INBOX, project, own=own)
+    text = screens.screen_text(INBOX, "\n".join(lines), own=OWN_BUTTONS if queue else ())
+    return text, screen_kb(INBOX, project, own=own)
 
 
 async def _render(pool: WorkerPool, project: int) -> tuple[str, InlineKeyboardMarkup]:
@@ -77,4 +79,4 @@ async def close(callback: CallbackQuery, callback_data: InboxCB, pool: WorkerPoo
     await asyncio.to_thread(inbox.close, pool.storage.home, callback_data.worker, callback_data.user)
     text, markup = await _render(pool, workspace.project_id)
     await callback.message.edit_text(text, parse_mode="HTML", reply_markup=markup)
-    await callback.answer("✅ Убран из очереди — вернётся, когда напишет снова.")
+    await callback.answer("☑️ Убран из очереди — вернётся, когда напишет снова.")

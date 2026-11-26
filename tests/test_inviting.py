@@ -32,9 +32,9 @@ class TestInvitingMissingInvitees:
             async def __call__(self, request):
                 return ns(missing_invitees=[ns(user_id=1)] if request.users[0].id == 1 else [])
 
-        fn = InvitingFunc(Storage(), ns(delay=[0]))
-        fn.delay = no_sleep
-        fn._limits = ns(reached=lambda k: False, bump=lambda k: None, cap=0)
+        fn = InvitingFunc(Storage(), ns(delay=[0], worker_gap=[0], invite_per_account_daily=[0]))
+        fn.gap = no_sleep
+        fn._limits = ns(reached=lambda k: False, bump=lambda k: None, cap=0, cap_of=lambda k: 0)
 
         async def resolve_source(session, link):
             return "src"
@@ -69,14 +69,14 @@ class TestInvitingMissingInvitees:
             async def __call__(self, request):
                 raise UserPrivacyRestrictedError(request=None)
 
-        fn = InvitingFunc(Storage(), ns(delay=[0]))
-        fn._limits = ns(reached=lambda k: False, bump=lambda k: None, cap=0)
+        fn = InvitingFunc(Storage(), ns(delay=[0], worker_gap=[0], invite_per_account_daily=[0]))
+        fn._limits = ns(reached=lambda k: False, bump=lambda k: None, cap=0, cap_of=lambda k: 0)
         delays = []
 
         async def count_delay():
             delays.append(1)
 
-        fn.delay = count_delay
+        fn.gap = count_delay
 
         async def resolve_source(session, link):
             return "src"
@@ -108,9 +108,9 @@ class TestInvitingMissingInvitees:
             async def __call__(self, request):
                 return ns(missing_invitees=[])
 
-        fn = InvitingFunc(Storage(), ns(delay=[0]))
-        fn.delay = no_sleep
-        fn._limits = ns(reached=lambda k: False, bump=lambda k: None, cap=0)
+        fn = InvitingFunc(Storage(), ns(delay=[0], worker_gap=[0], invite_per_account_daily=[0]))
+        fn.gap = no_sleep
+        fn._limits = ns(reached=lambda k: False, bump=lambda k: None, cap=0, cap_of=lambda k: 0)
 
         async def resolve_source(session, link):
             return "src"
@@ -135,7 +135,7 @@ class TestInviteJoinResult:
                 assert isinstance(request, ImportChatInviteRequest)
                 return ns(updates=ns(chats=[chat]))  # ChatInviteJoinResultOk
 
-        fn = InvitingFunc(Storage(), ns(delay=[0]))
+        fn = InvitingFunc(Storage(), ns(delay=[0], worker_gap=[0], invite_per_account_daily=[0]))
         assert asyncio.run(fn.resolve_source(_S(), "https://t.me/+abcdef")) is chat
 
     def test_inviting_webview_join_is_refused(self):
@@ -147,7 +147,7 @@ class TestInviteJoinResult:
             async def __call__(self, request):
                 return ChatInviteJoinResultWebView(bot_id=1, query_id=2, users=[])
 
-        fn = InvitingFunc(Storage(), ns(delay=[0]))
+        fn = InvitingFunc(Storage(), ns(delay=[0], worker_gap=[0], invite_per_account_daily=[0]))
         with pytest.raises(ValueError, match="web-app"):
             asyncio.run(fn.resolve_source(_S(), "https://t.me/+abcdef"))
 
@@ -162,7 +162,7 @@ class TestInvitingPublicSource:
             async def __call__(self, request):
                 return ns(updates=ns(chats=[chat]))  # JoinChannel -> ChatInviteJoinResultOk
 
-        fn = InvitingFunc(Storage(), ns(delay=[0]))
+        fn = InvitingFunc(Storage(), ns(delay=[0], worker_gap=[0], invite_per_account_daily=[0]))
         assert asyncio.run(fn.resolve_source(_S(), "@public_chat")) is chat
 
     def test_join_result_without_chats_falls_back_to_a_lookup(self):
@@ -183,7 +183,7 @@ class TestInvitingPublicSource:
                 assert ref == "@public_chat"
                 return public
 
-        fn = InvitingFunc(Storage(), ns(delay=[0]))
+        fn = InvitingFunc(Storage(), ns(delay=[0], worker_gap=[0], invite_per_account_daily=[0]))
         assert asyncio.run(fn.resolve_source(_S(), "@public_chat")) is public
         assert asyncio.run(fn.resolve_source(_S(), "https://t.me/+abcdef")) is private
 
@@ -210,8 +210,8 @@ class TestInvitingPublicSource:
             async def __call__(self, request):
                 calls.append(request)
 
-        fn = InvitingFunc(Storage(), ns(delay=[0]))
-        fn.delay = no_sleep
+        fn = InvitingFunc(Storage(), ns(delay=[0], worker_gap=[0], invite_per_account_daily=[0]))
+        fn.gap = no_sleep
 
         async def resolve_source(session, link):
             return "src"
@@ -260,7 +260,7 @@ class TestInviteLink:
 def test_inviting_run_reports_when_no_targets():
     from functions.inviting import InvitingFunc
 
-    fn = InvitingFunc(Storage(), types.SimpleNamespace(delay=[0], invite_per_account_daily=0))
+    fn = InvitingFunc(Storage(), types.SimpleNamespace(delay=[0], worker_gap=[0], invite_per_account_daily=[0]))
     fn.sessions = []  # nothing to parse with
 
     messages = []
@@ -275,7 +275,7 @@ def test_inviting_run_reports_when_no_targets():
 
 def test_a_source_read_with_no_one_to_invite_is_not_called_unread(monkeypatch):
     """Its members read, but only bots and the stop list's people: nobody to invite — not «not read»."""
-    fn = InvitingFunc(Storage(), ns(delay=[0], invite_per_account_daily=0))
+    fn = InvitingFunc(Storage(), ns(delay=[0], invite_per_account_daily=[0]))
     fn.sessions = [object()]
 
     async def nobody(source_link, report):

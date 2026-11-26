@@ -2,8 +2,8 @@
 (the logic: modules/login.py; the bot's own side: bot/services/login.py)."""
 
 import asyncio
-import html
 import secrets
+from datetime import datetime
 
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
@@ -14,13 +14,14 @@ from telethon.tl.types.auth import SentCodeTypeApp
 from bot.callbacks import ChoiceCB, MenuAction, MenuCB
 from bot.keyboards.common import cancel_kb, choice_kb
 from bot.keyboards.menu import back_kb
-from bot.routers._common import delete_quietly, stale_tap, start_form, typed_batch
+from bot.routers._common import (NO_PROXY_ASK, TWO_FA, ask_again, batch_label, delete_quietly, no_proxy_kb, stale_tap,
+                                 start_form, typed_batch)
 from bot.routers.accounts.proxies import rebalance_now
 from bot.services import login as logins
 from bot.services.delegation import WorkerPool
-from bot.services.screens import head
+from bot.services.screens import fold, head
 from bot.services.workspaces import Workspace
-from modules.registry import ADD, menu_path, title
+from modules.registry import ADD, RESULTS, menu_path, title
 from bot.states import AddByPhone
 from modules import login as sign_in
 from modules import batches, outreach, proxy_geo
@@ -32,6 +33,11 @@ CODE_PROMPT = (
     "отправленный в Telegram целиком, Telegram аннулирует."
 )
 RESEND_KB = choice_kb("phone_resend", [("📨 Отправить код заново", "resend")])
+
+
+def _code_kb():
+    """The code step's buttons, under every message of it: a new code, ✖️ Отмена — the way out never scrolled away."""
+    return cancel_kb(AddByPhone.code, RESEND_KB)
 
 
 # =============================== add by phone ===============================
@@ -59,41 +65,64 @@ PHONE_ASK = ("— пришлите номер телефона аккаунта 
              "Аккаунт должен быть уже зарегистрирован в Telegram.")
 
 
+BATCH_ASK = (f"{head(title(MenuAction.BY_PHONE.value))} — 🏷 партия: у кого куплен этот номер и за сколько.\n\n"
+             f"Пришлите одним сообщением цену в рублях и продавца, каждое с новой строки:\n"
+             f"<pre>50\nSeller</pre>\n"
+             f"Можно прислать только продавца, без цены.\n\n"
+             + fold(f"💸 Цена попадёт в Расходы ({RESULTS}) после успешного входа. "
+                    f"В «{menu_path('batches')}» будет видно, сколько аккаунтов партии живы "
+                    f"и во сколько обходятся одна отправка и один лид."))
+BATCH_KB = choice_kb("login_batch_none", [("⏭ Без партии", "go")])
+
+
 @router.callback_query(MenuCB.filter(F.action.in_(ROLES)))
-async def phone_role(callback: CallbackQuery, callback_data: MenuCB, state: FSMContext, workspace: Workspace):
-    """➕ Добавить's 🤖 Воркер по номеру (its batch asked first) or 👤 Личный по номеру."""
+async def phone_role(callback: CallbackQuery, callback_data: MenuCB, state: FSMContext, workspace: Workspace,
+                     pool: WorkerPool):
+    """➕ Добавить's 🤖 Воркер по номеру (with no proxy list, its risk said first; then its batch) or 👤 Личный
+    по номеру."""
     role = ROLES[callback_data.action]
     data = dict(role=role, project=workspace.project_id)  # project: its ⬅️ at the end
     if role == sign_in.PERSONAL:
-        await start_form(  # a prompt for text: a new message, ➕ Добавить's screen stays
+        await start_form(  # in ➕ Добавить's place, as every form's first prompt
             callback, state, AddByPhone.phone, f"{head(title(callback_data.action.value))} {PHONE_ASK}", data=data)
         return
-    await start_form(
-        callback, state, AddByPhone.batch,
-        f"{head(title(callback_data.action.value))} — 🏷 партия: сколько стоил этот номер и у кого, одним сообщением — "
-        "<code>50 ПродавецX</code> (или только название). Цена уйдёт в 💸 Расходы проекта, когда вход удастся; в "
-        "«🤖 Аккаунты → 🏷 Партии» будет видно, сколько аккаунтов партии живут и во что обходятся отправка и лид:",
-        markup=choice_kb("login_batch_none", [("⏭ Без партии", "go")]), data=data)
+    if sign_in.no_pool(pool.storage.home):
+        await start_form(callback, state, AddByPhone.no_proxy,
+                         f"{head(title(callback_data.action.value))} {NO_PROXY_ASK}",
+                         markup=no_proxy_kb("login_no_proxy", workspace.project_id), data=data)
+        return
+    await start_form(callback, state, AddByPhone.batch, BATCH_ASK, markup=BATCH_KB, data=data)
 
 
-async def _ask_phone(message: Message, state: FSMContext, batch: tuple[str, float | None] | None):
+@router.callback_query(AddByPhone.no_proxy, ChoiceCB.filter(F.scope == "login_no_proxy"))
+async def no_proxy_chosen(callback: CallbackQuery, state: FSMContext):
+    """⚠️ Добавить без прокси: the batch asked in the warning's place; the sign-in then goes from the server's IP."""
+    await callback.answer()
+    await state.update_data(no_proxy=True)
+    await state.set_state(AddByPhone.batch)
+    await callback.message.edit_text(BATCH_ASK, parse_mode="HTML", reply_markup=cancel_kb(AddByPhone.batch, BATCH_KB))
+
+
+async def _ask_phone(message: Message, state: FSMContext, batch: tuple[str, float | None] | None,
+                     edit: bool = False):
+    """The number asked; `edit`: in the batch's question's place (its ⏭), else a new message."""
     await state.set_state(AddByPhone.phone)
     await state.update_data(batch=list(batch) if batch else None)
-    label = f" · 🏷 {html.escape(batch[0])}" if batch else ""
-    await message.answer(f"{head(title(MenuAction.BY_PHONE.value))}{label} {PHONE_ASK}", parse_mode="HTML",
-                         reply_markup=cancel_kb(AddByPhone.phone))
+    label = batch_label(*batch) if batch else ""
+    await (message.edit_text if edit else message.answer)(
+        f"{head(title(MenuAction.BY_PHONE.value))}{label} {PHONE_ASK}", parse_mode="HTML",
+        reply_markup=cancel_kb(AddByPhone.phone))
 
 
 @router.callback_query(AddByPhone.batch, ChoiceCB.filter(F.scope == "login_batch_none"))
 async def batch_none(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
-    await callback.message.edit_reply_markup(reply_markup=None)
-    await _ask_phone(callback.message, state, None)
+    await _ask_phone(callback.message, state, None, edit=True)
 
 
 @router.message(AddByPhone.batch)
 async def batch_typed(message: Message, state: FSMContext):
-    if (parsed := await typed_batch(message, AddByPhone.batch)) is None:
+    if (parsed := await typed_batch(message)) is None:
         return
     await _ask_phone(message, state, parsed)  # recorded once the account is in: a failed login costs nothing
 
@@ -102,9 +131,10 @@ async def batch_typed(message: Message, state: FSMContext):
 async def phone_input(message: Message, state: FSMContext, pool: WorkerPool, personal):
     phone = sign_in.normalize_phone(message.text)
     if phone is None:
-        await message.answer("Не похоже на номер. Пришлите его в формате +79991234567:")
+        await ask_again(message, "Не похоже на номер. Пришлите его в формате +79991234567:")
         return
-    role = (await state.get_data()).get("role")
+    data = await state.get_data()
+    role = data.get("role")
     if refused := sign_in.refusal(role, phone, pool.storage, personal):
         await _end_login(message, state, refused)
         return
@@ -116,13 +146,13 @@ async def phone_input(message: Message, state: FSMContext, pool: WorkerPool, per
         if (await state.get_data()).get("checking") != checking:
             return  # no code asked for: the flow was left, or the newer number goes on
     try:
-        proxy = sign_in.role_proxy(role, pool.storage, phone)
+        proxy = sign_in.role_proxy(role, pool.storage, phone, bool(data.get("no_proxy")))
     except ValueError as err:
         await _end_login(message, state, f"⚠️ {err}.")
         return
 
     await logins.close(message.chat.id)  # a sign-in started before in this chat
-    client, generator = sign_in.new_client(proxy)
+    client, generator = sign_in.new_client(proxy, phone)
     try:
         sent = await sign_in.request_code(client, phone)
     except Exception as err:
@@ -138,7 +168,7 @@ async def phone_input(message: Message, state: FSMContext, pool: WorkerPool, per
     where = "в Telegram на другом устройстве аккаунта" if isinstance(
         getattr(sent, "type", None), SentCodeTypeApp) else "по SMS или звонком"
     await message.answer(f"📨 Код отправлен {where}.\n{CODE_PROMPT}", parse_mode="HTML",
-                         reply_markup=cancel_kb(AddByPhone.code, RESEND_KB))
+                         reply_markup=_code_kb())
 
 
 @router.callback_query(ChoiceCB.filter(F.scope == "phone_resend"))
@@ -155,13 +185,16 @@ async def phone_resend(callback: CallbackQuery, state: FSMContext):
     try:  # as the first request: a dead proxy must not hang the button
         await asyncio.wait_for(login.client.send_code_request(login.phone), sign_in.FETCH_TIMEOUT * 2)
     except errors.FloodWaitError as err:
-        await callback.message.answer(f"⚠️ Слишком много попыток, подождите {err.seconds} с.")
+        await callback.message.answer(f"⚠️ Слишком много попыток, подождите {err.seconds} с.",
+                                      reply_markup=_code_kb())
         return
     except Exception as err:  # a timeout has no text
-        await callback.message.answer(f"⚠️ Код не отправлен: {sign_in.send_error(err)}.")
+        await callback.message.answer(f"⚠️ Код не отправлен: {sign_in.send_error(err)}.",
+                                      reply_markup=_code_kb())
         return
-    await callback.message.answer(f"📨 Новый код отправлен.\n{CODE_PROMPT}", parse_mode="HTML",
-                                  reply_markup=cancel_kb(AddByPhone.code, RESEND_KB))
+    # in the prompt's place: the code asked once, however many times it is sent anew
+    await callback.message.edit_text(f"📨 Новый код отправлен ({datetime.now():%H:%M:%S}).\n{CODE_PROMPT}",
+                                     parse_mode="HTML", reply_markup=_code_kb())
 
 
 @router.message(AddByPhone.code)
@@ -173,7 +206,7 @@ async def code_input(message: Message, state: FSMContext, pool: WorkerPool, pers
     code = sign_in.code_digits(message.text)
     await delete_quietly(message)
     if code is None:
-        await message.answer(CODE_PROMPT, parse_mode="HTML")
+        await message.answer(CODE_PROMPT, parse_mode="HTML", reply_markup=_code_kb())  # the way out under it
         return
 
     try:
@@ -181,23 +214,24 @@ async def code_input(message: Message, state: FSMContext, pool: WorkerPool, pers
         me = await asyncio.wait_for(login.client.sign_in(login.phone, code), sign_in.FETCH_TIMEOUT * 2)
     except errors.SessionPasswordNeededError:
         await state.set_state(AddByPhone.password)
-        await message.answer("🔐 У аккаунта включён пароль 2FA. Пришлите его (сообщение удалю):",
-                             reply_markup=cancel_kb(AddByPhone.password))
+        await message.answer(f"{head(TWO_FA)} — у аккаунта включён облачный пароль. Пришлите его (сообщение удалю):",
+                             parse_mode="HTML", reply_markup=cancel_kb(AddByPhone.password))
         return
     except errors.PhoneCodeInvalidError:
-        await message.answer(f"Неверный код. {CODE_PROMPT}", parse_mode="HTML")
+        await message.answer(f"Неверный код. {CODE_PROMPT}", parse_mode="HTML", reply_markup=_code_kb())
         return
     except errors.PhoneCodeExpiredError:
         await message.answer("⌛ Код истёк (или Telegram аннулировал его, увидев целиком в сообщении). "
                              "Запросите новый и пришлите через пробелы.",
-                             reply_markup=cancel_kb(AddByPhone.code, RESEND_KB))
+                             reply_markup=_code_kb())
         return
     except errors.PhoneNumberUnoccupiedError:
         await _end_login(message, state,
                          "⚠️ Номер не зарегистрирован в Telegram: бот добавляет только существующие аккаунты.")
         return
     except errors.FloodWaitError as err:
-        await message.answer(f"⚠️ Слишком много попыток, подождите {err.seconds} с и пришлите код снова.")
+        await message.answer(f"⚠️ Слишком много попыток, подождите {err.seconds} с и пришлите код снова.",
+                             reply_markup=_code_kb())
         return
     except Exception as err:
         await _end_login(message, state, f"⚠️ Вход не удался: {str(err) or 'Telegram не ответил вовремя'}")
@@ -214,16 +248,16 @@ async def password_input(message: Message, state: FSMContext, pool: WorkerPool, 
     password = message.text  # as typed: spaces may be part of it
     await delete_quietly(message)
     if not password:
-        await message.answer("Нужен пароль текстом. Пришлите ещё раз:")
+        await ask_again(message, "Нужен пароль текстом. Пришлите ещё раз:")
         return
 
     try:
         me = await asyncio.wait_for(login.client.sign_in(password=password), sign_in.FETCH_TIMEOUT * 2)
     except errors.PasswordHashInvalidError:
-        await message.answer("Неверный пароль. Пришлите ещё раз:")
+        await ask_again(message, "Неверный пароль. Пришлите ещё раз:")
         return
     except errors.FloodWaitError as err:
-        await message.answer(f"⚠️ Слишком много попыток, подождите {err.seconds} с и пришлите пароль снова.")
+        await ask_again(message, f"⚠️ Слишком много попыток, подождите {err.seconds} с и пришлите пароль снова.")
         return
     except Exception as err:
         await _end_login(message, state, f"⚠️ Вход не удался: {str(err) or 'Telegram не ответил вовремя'}")

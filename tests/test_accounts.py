@@ -6,6 +6,7 @@ import datetime
 import json
 from types import SimpleNamespace as ns
 
+from bot.services import lists
 from bot.routers import accounts
 from modules.storages.sessions_storage import SessionsStorage
 from modules.types.proxy import Proxy
@@ -190,7 +191,7 @@ def test_scraping_worker_is_not_polled(tmp_path):
 
     joined = "\n".join(msg.texts)
     assert polled == ["sessions/free.jsession"]
-    assert "занят скрапом" in joined and "+79990002233" in joined
+    assert "занят парсингом" in joined and "+79990002233" in joined
     assert "не удалось опросить" not in joined
 
 
@@ -376,7 +377,7 @@ def _list(msg, state, pool, personal):
 
 def _key(state, index):
     """A list's button key: the index and the list's token."""
-    return f"{index}.{state.data['acc_token']}"
+    return f"{index}.{lists.get(1, 'acc')['token']}"
 
 
 def _remove(pool, personal, state=None):
@@ -430,7 +431,7 @@ def test_a_removal_confirmation_left_too_long_removes_nothing(tmp_path, monkeypa
 
     _press("prm_ok", _key(state, 0), state, pool, personal, msg)
     assert removed == []
-    assert msg.shown[-1] == ("Подтверждение устарело — откройте карточку аккаунта заново.", "pop-up")
+    assert msg.shown[-1] == ("Подтверждение устарело — нажмите «🗑 Удалить» заново.", "pop-up")
 
 
 def _free_pool():
@@ -445,7 +446,7 @@ def test_the_poll_without_workers_says_so_and_goes_back_to_the_list(tmp_path, mo
     asyncio.run(accounts.workers.accounts(msg, _Pool([], _Storage()), _Manager(free=True)))
     [(text, markup)] = msg.shown
     assert "воркеров: <b>0</b>" in text
-    assert [b.text for row in markup.inline_keyboard for b in row] == ["⬅️ 📋 Список"]
+    assert [b.text for row in markup.inline_keyboard for b in row] == ["⬅️ 📋 Все аккаунты"]
 
 
 def test_removal_logs_out_and_deletes(tmp_path, monkeypatch):
@@ -470,11 +471,11 @@ def test_no_removal_while_it_scrapes_or_has_an_unfinished_scrape(tmp_path, monke
     personal, me, path = _personal(tmp_path)
     pool = _free_pool()
     pool.scraping = ns(path=path)
-    assert "идёт скрап" in _remove(pool, personal)[-1]
+    assert "идёт парсинг" in _remove(pool, personal)[-1]
 
     pool.scraping = None
     json_file.save(scraped_files.SCRAPE_MARKER, {"1": {"account": path}})
-    assert "незавершённый скрап" in _remove(pool, personal)[-1]
+    assert "незавершённый парсинг" in _remove(pool, personal)[-1]
     assert not me.logged_out and (tmp_path / path).exists() and personal.sessions == [me]
 
 
@@ -485,7 +486,7 @@ def test_no_removal_with_a_checkpoint_left_by_a_stop(tmp_path, monkeypatch):
     resume = tmp_path / "assets" / "databases" / "news_partial" / "checkpoint" / "resume.json"
     resume.parent.mkdir(parents=True)
     resume.write_text(json.dumps({"name": "news", "account": path}))
-    assert "незавершённый скрап" in _remove(_free_pool(), personal)[-1]
+    assert "незавершённый парсинг" in _remove(_free_pool(), personal)[-1]
     assert not me.logged_out and (tmp_path / path).exists()
 
 
@@ -511,7 +512,7 @@ def _workers_and_me(tmp_path):
     worker.path = "sessions/w.jsession"
     stored = ns(account=ns(account=ns(first_name="Ann", last_name=None, username="ann", phone_number="79991234567",
                                       user_id=7), proxy=Proxy("socks5", "1.2.3.4", 1080), registered_at=None,
-                registration_month=None))
+                registration_month=None, reserve_auth_key=None))
     storage = _Storage({worker.path: stored}, sessions=[worker])
     pool = _free_pool()
     pool.storage, pool._workers = storage, [worker]
@@ -527,7 +528,7 @@ def test_the_poll_waiting_for_a_task_says_the_stored_countries_and_goes_back_to_
     [(text, markup)] = msg.shown
     assert "Занято: идёт" in text
     assert "\n🇷🇺 +7 Россия — 1\n" in text  # its stored number: none is polled now
-    assert [b.text for row in markup.inline_keyboard for b in row] == ["⬅️ 📋 Список"]
+    assert [b.text for row in markup.inline_keyboard for b in row] == ["⬅️ 📋 Все аккаунты"]
 
 
 def test_a_worker_s_card_is_from_what_is_stored_and_has_no_removal(tmp_path, monkeypatch):
@@ -542,7 +543,8 @@ def test_a_worker_s_card_is_from_what_is_stored_and_has_no_removal(tmp_path, mon
     from modules import account_age
     assert text == ("<b>🤖 Воркер: Ann (@ann)</b>\n📱 <code>+79991234567</code> 🇷🇺 Россия · 🆔 <code>7</code>\n"
                     f"🎂 Возраст: {account_age.label(None, 7)} (оценка по ID)\n"
-                    "🌐 socks5://1.2.3.4:1080 · ❔\n❔ не проверялся\n📄 <code>sessions/w.jsession</code>")
+                    "🌐 socks5://1.2.3.4:1080 · ❔\n❔ не проверялся\n📄 <code>w.jsession</code>\n"
+                    "🛟 без запасной сессии")
     assert account_age.label(None, 7).startswith("~1")  # over ten years
     # a worker is moved to another project (🤖 Аккаунты → ↪️ Перенести), never removed
     assert [b.text for row in markup.inline_keyboard for b in row] == ["🔑 Код входа", "🎂 Возраст", "⬅️ Назад"]
@@ -558,11 +560,11 @@ def test_a_personal_card_offers_its_removal(tmp_path, monkeypatch):
     asyncio.run(_list(msg, state, pool, personal))
     _press("acc", _key(state, 1), state, pool, personal, msg)
     text, markup = msg.shown[-1]
-    assert text.startswith("<b>👤 Личный (только для скрапа): me.jsession</b>") and not me.connected
+    assert text.startswith("<b>👤 Личный (только для парсинга): me.jsession</b>") and not me.connected
     assert [b.text for row in markup.inline_keyboard for b in row] == ["🔑 Код входа", "🗑 Удалить", "⬅️ Назад"]
 
     _press("acc_act", f"list.{_key(state, 1)}", state, pool, personal, msg)  # ⬅️: the list again, in place
-    assert msg.shown[-1][0].endswith("🪪 Карточка аккаунта — код входа, возраст, удаление личного:")
+    assert msg.shown[-1][0].endswith(accounts.card.CARDS_HINT)
 
 
 class _EditMsg(Message):
@@ -635,7 +637,7 @@ def test_the_poll_sorts_the_restricted_last(tmp_path, monkeypatch):
                                           _Manager(free=True)))
     [(text, markup)] = msg.shown
     assert text.index("1. b</b>") < text.index("2. c</b>") < text.index("3. a</b>")
-    assert [b.text for row in markup.inline_keyboard for b in row] == ["⬅️ 📋 Список"]
+    assert [b.text for row in markup.inline_keyboard for b in row] == ["⬅️ 📋 Все аккаунты"]
 
 
 def test_the_cards_of_many_accounts_are_paged(tmp_path, monkeypatch):
@@ -655,12 +657,15 @@ def test_the_cards_of_many_accounts_are_paged(tmp_path, monkeypatch):
     assert len(texts) == 24 and texts[0] == "🤖 w000.jsession" and texts[-3:] == ["📄 стр. 1/7", "▶️", "⬅️ Назад"]
     assert state.data["account_paths"] == ["sessions/other.jsession"]  # the list keeps out of its way
 
-    token = state.data["acc_token"]
+    token = lists.get(1, "acc")["token"]
     _press("acc", f"pg.1.{token}", state, pool, None, msg)  # ➡️: in place
     texts = [b.text for row in msg.edits[-1][1].inline_keyboard for b in row]
     assert texts[0] == "🤖 w020.jsession" and texts[-3] == "📄 стр. 2/7"
     _press("acc", _key(state, 25), state, pool, None, msg)  # a card from the second page, in the list's place
     assert msg.edits[-1][0].startswith("<b>🤖 Воркер: w025.jsession</b>")
+    asyncio.run(state.clear())  # a form started meanwhile (it clears the FSM): the list on screen still works
+    _press("acc", _key(state, 26), state, pool, None, msg)
+    assert msg.edits[-1][0].startswith("<b>🤖 Воркер: w026.jsession</b>")
 
     asyncio.run(_list(msg, state, pool, None))  # 🤖 Аккаунты again: the old ➡️ is stale
     _press("acc", f"pg.2.{token}", state, pool, None, msg)

@@ -94,14 +94,17 @@ class _Workers:
     sessions = []
 
 
-def _add(monkeypatch, answers, client, workers=None, proxy=None, passwords=(), personal=None):
+POOL_PROXY = Proxy("socks5", "9.9.9.9", 1080, None, None)
+
+
+def _add(monkeypatch, answers, client, workers=None, proxy=POOL_PROXY, passwords=(), personal=None):
     """AddAccount with typed `answers` and `client` as the fresh sign-in client."""
     console, passwords = _Console(answers), list(passwords)
     personal = personal if personal is not None else _Workers()
     monkeypatch.setattr(cli, "personal_storage", lambda api_id, api_hash: personal)
     monkeypatch.setattr(cli, "console", console)
     monkeypatch.setattr(cli.getpass, "getpass", lambda prompt="": passwords.pop(0))
-    monkeypatch.setattr(sign_in, "new_client", lambda p: (client, ns(lang_pack="android")))
+    monkeypatch.setattr(sign_in, "new_client", lambda p, phone: (client, ns(lang_pack="android")))
     monkeypatch.setattr(sign_in.tdata_import, "load_proxies", lambda path: [proxy] if proxy else [])
     workers = workers if workers is not None else _Workers()  # an empty one is falsy (__len__)
     asyncio.run(cli.AddAccount(workers, SETTINGS).execute())
@@ -127,7 +130,7 @@ def test_a_worker_gets_a_pool_proxy_and_keeps_its_password(monkeypatch, tmp_path
 
     saved = json.loads((tmp_path / "sessions" / "79991234567.jsession").read_text())
     assert saved["proxy"]["ip"] == "1.1.1.1" and saved["password"] == "secret"
-    assert workers.added == ["sessions/79991234567.jsession"] and "✅ Аккаунт добавлен" in console.text
+    assert workers.added == ["sessions/79991234567.jsession"] and "✅ Воркер добавлен" in console.text
     assert not client.connected
 
 

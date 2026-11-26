@@ -1,4 +1,4 @@
-"""🤖 Аккаунты' screen (its actions, the registry's) and 📋 Список: its checks (the registry's; the workers' poll:
+"""🤖 Аккаунты' screen (its actions, the registry's) and 📋 Все аккаунты: its checks (the registry's; the workers' poll:
 workers.py), the project's account files by category — new, warming, warmed, failed (modules/warmup.py),
 permanently restricted, dead (sessions/inactive/) —, the personal accounts: a category's accounts with their
 cards (card.py), their ZIP, their deletion; the whole base's ZIP."""
@@ -17,15 +17,15 @@ from aiogram.types import BufferedInputFile, CallbackQuery, InlineKeyboardButton
 from bot.callbacks import AccountBaseCB, MenuAction, MenuCB
 from bot.keyboards.common import button
 from bot.keyboards.menu import back_kb, nav_button, screen_kb
-from bot.routers._common import MAX_MESSAGE, back_answer, confirm_expired, fit_lines
+from bot.routers._common import MAX_MESSAGE, back_answer, confirm_expired, confirm_stale, fit_lines
 from bot.routers.accounts import card, workers
 from bot.services import screens
 from bot.services.screens import head
 from bot.services.delegation import WorkerPool
 from bot.services.jobs import JobManager
 from bot.services.workspaces import Workspace, delete_workers
-from modules import (account_age, batches, paused_workers, phone_countries, projects, proxy_geo, restricted_workers,
-                     session_import, warmup)
+from modules import (account_age, batches, flood_quarantine, paused_workers, phone_countries, projects, proxy_geo,
+                     restricted_workers, session_import, warmup)
 from modules.registry import ACCOUNT_LIST, ACCOUNTS, ADD, title
 from modules.scraper_creds import scrape_accounts
 
@@ -34,15 +34,17 @@ router = Router()
 SHOWN_ACCOUNTS = 50  # a category's accounts listed in its message
 PERSONAL = "personal"  # the personal accounts' button: theirs are cards only, they are no project's files
 EMPTY_CATEGORY = "В этой категории нет аккаунтов."
-WHOLE_BASE = "📦 Все аккаунты"
+WHOLE_BASE = "📦 Скачать все (ZIP)"
+DELETE_ALL = "🗑 Удалить все"  # a category's files; one personal account's: card.DELETE
 ZIP = "📦 Скачать ZIP"  # a category's
-# 📋 Список's own buttons, each with what it does (screens.screen_text's `own`); the categories: the two not named
+# 📋 Все аккаунты's own buttons, each with what it does (screens.screen_text's `own`); the categories: the two not named
 # by the warmup
 OWN_BUTTONS = {"cat": ("Категории", "карточки аккаунтов (код входа, возраст), 📦 ZIP, 🗑 удаление; ⛔ — по проверке "
                                     "SpamBot, 💀 — мёртвые сессии: бан или вылет (нужен новый вход), ⏸ — на паузе "
-                                    "рассылки по своим цифрам (▶️ Вернуть — в карточке)"),
-               PERSONAL: (card.PERSONAL_TITLE, "общие для всех проектов, только для скрапа: карточки, удаление"),
-               "zip": (WHOLE_BASE, "ZIP всех аккаунтов проекта")}
+                                    "рассылки по своим цифрам (▶️ Вернуть — в карточке), 🧊 — на карантине по "
+                                    "флуду: в задачи не берётся до указанного времени"),
+               PERSONAL: (card.PERSONAL_TITLE, "общие для всех проектов, только для парсинга: карточки, удаление"),
+               "zip": (WHOLE_BASE, "архив файлов всех аккаунтов проекта")}
 # a ZIP's formats, each with what it is for
 FORMATS = {"session": ("📦 .session + .json", "для другого софта: ключ, устройство и приложение, пароль 2FA"),
            "jsession": ("📦 .jsession", "резервная копия для этого бота: всё, вместе с прокси")}
@@ -88,7 +90,8 @@ async def list_screen(message: Message, state: FSMContext, edit: bool, pool: Wor
     rows = [categories[i:i + 2] for i in range(0, len(categories), 2)]
     hints = [OWN_BUTTONS["cat"]] if categories else []
     if own:
-        rows.append([_button(f"{card.PERSONAL_TITLE} · {len(own)}", "cat", PERSONAL, project)])
+        # every project's: said on the button, not only in its hint
+        rows.append([_button(f"{card.PERSONAL_TITLE} · {len(own)} · все проекты", "cat", PERSONAL, project)])
         hints.append(OWN_BUTTONS[PERSONAL])
     if categories:
         rows.append([_button(WHOLE_BASE, "zip", "all", project)])
@@ -133,7 +136,7 @@ async def category_open(callback: CallbackQuery, callback_data: AccountBaseCB, s
             return
         await callback.answer()
         text = f"{screens.title_line(ACCOUNT_LIST, screens.project_name(project))}\n\n{card.personal_text(own)}" \
-               f"\n\n{card.CARDS_HINT}"
+               f"\n\n{card.PERSONAL_CARDS_HINT}"
         await card.offer_cards(callback.message, state, own, text, card.back_to_list(project), project, edit=True)
         return
     paths = _paths(pool, name)
@@ -144,7 +147,7 @@ async def category_open(callback: CallbackQuery, callback_data: AccountBaseCB, s
     errors = warmup.load_state() if name == warmup.FAILED else {}
     causes = {path: restricted_workers.CAUSES.get(cause, "")  # a dead one's, if the status check found it
               for path, cause in restricted_workers.load_dead().items()} if name == warmup.DEAD else {}
-    lines, paused = [], paused_workers.paused(pool.storage.home)
+    lines, paused, resting = [], paused_workers.paused(pool.storage.home), flood_quarantine.active()
     for path in paths[:SHOWN_ACCOUNTS]:
         error = errors.get(warmup.key(pool.storage, path), {}).get("error") or causes.get(path)
         account = projects.read_account(path) or {}
@@ -153,6 +156,8 @@ async def category_open(callback: CallbackQuery, callback_data: AccountBaseCB, s
         lines.append(f"• {_country(account)}{html.escape(projects.account_label(path))}"
                      + (f" · 🎂 {age}" if age else "") + _proxy(pool.storage, path, account)
                      + (" · ⏸ пауза рассылки" if os.path.basename(path) in paused else "")
+                     + (f" · 🧊 карантин до {flood_quarantine.text(resting[path]['until'])}"
+                        if path in resting else "")
                      + (f" — {html.escape(error)}" if error else ""))
     # the live ones' cards (a dead one's file is no session of the project's any more)
     live = [account for account in scrape_accounts(pool.storage) if account.path in set(paths)]
@@ -164,7 +169,7 @@ async def category_open(callback: CallbackQuery, callback_data: AccountBaseCB, s
     hint = f"\n\n{card.CARDS_HINT}" if live else ""
     text = top + fit_lines(lines, MAX_MESSAGE - len(top) - len(hint), len(paths) - len(lines)) + hint
     tail = [[(ZIP, AccountBaseCB(action="zip", value=name, project=project).pack()),
-             (card.DELETE, AccountBaseCB(action="del", value=name, project=project).pack())],
+             (DELETE_ALL, AccountBaseCB(action="del", value=name, project=project).pack())],
             *card.back_to_list(project)]
     await card.offer_cards(callback.message, state, live, text, tail, project, edit=True)
 
@@ -179,19 +184,23 @@ async def batch_numbers(callback: CallbackQuery, workspace: Workspace):
         await back_answer(callback.message, f"⚠️ Партии не прочитаны: {html.escape(str(err))}", ACCOUNT_LIST,
                           workspace.project_id, parse_mode="HTML")
         return
-    intro = (f"{head(title('batches'))} — аккаунты всех проектов по партиям: партия задаётся при "
-             f"«{ADD} → 📎 Из файлов», "
-             "остальные — по дню добавления. «Через N дн. работают» — среди добавленных не позже N дней назад: не "
-             "умерли и не ограничены бессрочно к N-му дню. Лид — ответ на рассылку, кроме отказа.\n\n")
-    body = fit_lines([html.escape(block) + "\n" for block in batches.lines(rows)], MAX_MESSAGE - len(intro) - 100)
-    await back_answer(callback.message, intro + (body or "Аккаунтов пока нет."), ACCOUNT_LIST, workspace.project_id,
-                      parse_mode="HTML")
+    intro = f"{head(title('batches'))} — аккаунты всех проектов по партиям.\n\n"
+    # how the batches and their numbers are counted: folded under them
+    how = screens.fold(f"Партия задаётся при «{title('files')}» и «{title('byphone')}», остальные — по дню добавления. "
+                       "«Через N дн. работают» — среди добавленных не позже N дней назад: не умерли и не ограничены "
+                       "бессрочно к N-му дню. Leads — ответы на рассылку, кроме отказов; CPM — цена 1000 отправок, "
+                       "CPL — цена лида (по цене партии).")
+    body = fit_lines([html.escape(block) + "\n" for block in batches.lines(rows)],
+                     MAX_MESSAGE - len(intro) - len(how) - 100)
+    await back_answer(callback.message, intro + (body or "Аккаунтов пока нет.") + "\n\n" + how, ACCOUNT_LIST,
+                      workspace.project_id, parse_mode="HTML")
 
 
 @router.callback_query(MenuCB.filter(F.action == MenuAction.POLL))
 async def poll(callback: CallbackQuery, pool: WorkerPool, manager: JobManager):
-    """📡: every worker asked for its profile (workers.accounts), as new messages; the screen stays."""
-    await callback.answer()
+    """📡: every worker asked for its profile (workers.accounts), as new messages; the screen stays. The wait (up to
+    workers.GET_ME_TIMEOUT) said in a pop-up, not in silence."""
+    await callback.answer(f"📡 Опрашиваю воркеров… до {workers.GET_ME_TIMEOUT} с" if pool.count() else None)
     await workers.accounts(callback.message, pool, manager)
 
 
@@ -220,7 +229,8 @@ def _zip(directory: str, paths: list[str], fmt: str) -> tuple[bytes, int]:
 @router.callback_query(AccountBaseCB.filter(F.action == "zip"))
 async def category_zip(callback: CallbackQuery, callback_data: AccountBaseCB, pool: WorkerPool,
                        workspace: Workspace):
-    """📦: its format asked in place first (FORMATS), then the ZIP as a document; the screen stays."""
+    """📦: its format asked in place first (FORMATS), then the ZIP as a document; the question then says it is sent,
+    ⬅️ to the screen it was asked from."""
     name, project = callback_data.value, workspace.project_id
     paths = _paths(pool, name)
     if not paths:
@@ -228,10 +238,9 @@ async def category_zip(callback: CallbackQuery, callback_data: AccountBaseCB, po
         return
     await callback.answer()
     what = "Все аккаунты" if name == "all" else warmup.CATEGORIES[name]
+    back = nav_button("⬅️ Назад", ACCOUNT_LIST, project) if name == "all" else _button("⬅️ Назад", "cat", name, project)
     if callback_data.fmt not in FORMATS:
         heading = head(WHOLE_BASE) if name == "all" else f"{head(ZIP)} — {what}"
-        back = nav_button("✖️ Отмена", ACCOUNT_LIST, project) if name == "all" else \
-            _button("✖️ Отмена", "cat", name, project)
         lines = [f"{heading}: файлов {len(paths)} — в каком формате?", "",
                  *(f"<b>{label}</b> — {hint}" for label, hint in FORMATS.values()), "", f"<i>{SAME_KEY}</i>"]
         rows = [[button(label, AccountBaseCB(action="zip", value=name, project=project, fmt=fmt))]
@@ -247,6 +256,8 @@ async def category_zip(callback: CallbackQuery, callback_data: AccountBaseCB, po
         caption=f"📦 {what} · {FORMATS[callback_data.fmt][0].split(' ', 1)[1]}: аккаунтов {len(paths) - skipped}."
                 f"{note} Храните архив в надёжном месте. {SAME_KEY}",
     )
+    await callback.message.edit_text(f"✅ Архив «{what}» отправлен ниже.",
+                                     reply_markup=InlineKeyboardMarkup(inline_keyboard=[[back]]))
 
 
 @router.callback_query(AccountBaseCB.filter(F.action == "del"))
@@ -260,9 +271,12 @@ async def delete_ask(callback: CallbackQuery, callback_data: AccountBaseCB, stat
         return
     await callback.answer()
     await state.update_data(base_delete={"name": name, "paths": paths})
+    # the working ones said so: one tap from deleting the project's live workers
+    working = "" if name in (warmup.DEAD, warmup.RESTRICTED) else "\n\n⚠️ Это рабочие воркеры проекта."
     await callback.message.edit_text(  # in the category's place: ✖️ brings it back
-        f"{head(card.DELETE)} файлы сессий категории {warmup.CATEGORIES[name]} ({len(paths)})? "
-        "Аккаунты из Telegram не выходят, но в проекте их больше не будет. Это необратимо.", parse_mode="HTML",
+        f"{head(DELETE_ALL)} — файлы сессий категории {warmup.CATEGORIES[name]} ({len(paths)})? "
+        f"Аккаунты из Telegram не выходят, но в проекте их больше не будет. Это необратимо.{working}",
+        parse_mode="HTML",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[_button("🗑 Да, удалить", "delok", name, project),
                                                             _button("✖️ Отмена", "cat", name, project)]]))
 
@@ -273,7 +287,7 @@ async def delete_run(callback: CallbackQuery, callback_data: AccountBaseCB, stat
     name = callback_data.value
     asked = (await state.get_data()).get("base_delete") or {}
     if confirm_expired(callback.message) or asked.get("name") != name:  # old, or not the last one asked
-        await callback.answer("Подтверждение устарело — откройте категорию заново.", show_alert=True)
+        await callback.answer(confirm_stale(DELETE_ALL), show_alert=True)
         return
     await callback.answer()
     await state.update_data(base_delete=None)

@@ -3,6 +3,7 @@
 A project's scrape runs through the scrape flow (scraping.scrape_project) under the project's name, so its
 files, and an interrupted scrape to continue, are found by that name."""
 import asyncio
+import html
 
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
@@ -10,14 +11,14 @@ from aiogram.types import CallbackQuery, Message
 
 from bot.callbacks import ChoiceCB
 from bot.keyboards.common import cancel_kb, choice_kb, page_of
-from bot.routers._common import (back_answer, left_flow, menu_answer, pick_from, require_text, stale_tap,
+from bot.routers._common import (ask_again, back_answer, left_flow, menu_answer, pick_from, require_text, stale_tap,
                                  typed_channels)
 from bot.routers.projects import manage, views
 from bot.services import screens
 from bot.services.screens import head
 from bot.services.workspaces import Workspaces
 from bot.states import Projects
-from modules import project_card, projects, scraped_files
+from modules import project_card, projects
 from modules.registry import CARD, PROJECTS
 
 router = Router()
@@ -47,7 +48,7 @@ async def project_pick(callback: CallbackQuery, callback_data: ChoiceCB, state: 
     if callback_data.value == "new":
         await state.set_state(Projects.name)
         await callback.message.answer(f"{head(views.NEW_PROJECT)} — пришлите имя проекта, оно же имя его файлов "
-                                      "скрапа (например, GreenBase). Готовые файлы с этим именем сразу окажутся в "
+                                      "парсинга (например, GreenBase). Готовые файлы с этим именем сразу окажутся в "
                                       "проекте:", parse_mode="HTML", reply_markup=cancel_kb(Projects.name))
         return
     if callback_data.value == "import":
@@ -65,15 +66,15 @@ async def _offer_import(message: Message, state: FSMContext):
         await menu_answer(message, f"⚠️ {err}")
         return
     if not found:
-        await message.edit_text(f"{head(views.FROM_SCRAPE)} — не из чего сделать проект: у готовых скрапов уже есть "
+        await message.edit_text(f"{head(views.FROM_SCRAPE)} — не из чего сделать проект: у готовых парсингов уже есть "
                                 "проекты, или в их файлах не записаны каналы (такой проект создайте через "
                                 f"«{views.NEW_PROJECT}»).", parse_mode="HTML",
                                 reply_markup=choice_kb("prj_imp", [("⬅️ Назад", "back")]))
         return
     await state.update_data(import_items=found)  # buttons carry an index into this
     await message.edit_text(  # in the list's place, as a card
-        f"{head(views.FROM_SCRAPE)} — готовые скрапы из {scraped_files.BASES_DIR}: проект получит имя и каналы "
-        "скрапа, его файлы — сразу в проекте.", parse_mode="HTML",
+        f"{head(views.FROM_SCRAPE)} — парсинги, у которых ещё нет проекта: проект получит имя и каналы "
+        "парсинга, его файлы — сразу в проекте.", parse_mode="HTML",
         reply_markup=choice_kb("prj_imp", [*[(project_card.label(projects.Project(name, channels)), str(i))
                                              for i, (name, channels) in enumerate(found)],
                                            ("⬅️ Назад", "back")]))
@@ -96,7 +97,12 @@ async def project_import(callback: CallbackQuery, callback_data: ChoiceCB, state
     except (ValueError, OSError) as err:  # e.g. made meanwhile from the same scrape
         await back_answer(callback.message, f"⚠️ Проект не создан: {err}", PROJECTS)
         return
-    await views.show_card(callback.message, state, workspaces, project, edit=True)
+    await views.show_card(callback.message, state, workspaces, project, edit=True, note=_created(project))
+
+
+def _created(project: projects.Project) -> str:
+    """The note over a new project's card."""
+    return f"✅ Проект «{project.name}» создан."
 
 
 @router.message(Projects.name)
@@ -108,12 +114,14 @@ async def project_name(message: Message, state: FSMContext):
     if items is None:
         return
     if problem := projects.name_problem(name, items):
-        await message.answer(f"Не подходит: {problem}. Пришлите другое имя:")
+        await ask_again(message, f"Не подходит: {problem}. Пришлите другое имя:")
         return
     await state.update_data(new_name=name)
     await state.set_state(Projects.channels)
-    await message.answer(f"{views.CHANNELS_ASK}\n\nНет каналов? Нажмите «{views.NO_CHANNELS['new'][1]}» — база "
-                         "будет из участников групп или списка.", reply_markup=views.channels_kb("new"))
+    await message.answer(f"{head(views.NEW_PROJECT)} «{html.escape(name)}» — каналы для парсинга.\n\n"
+                         f"{views.CHANNELS_ASK}\n\nНет каналов? Нажмите «{views.NO_CHANNELS['new'][1]}» — база "
+                         "будет из участников групп или списка.", parse_mode="HTML",
+                         reply_markup=views.channels_kb("new"))
 
 
 @router.message(Projects.channels)
@@ -123,15 +131,17 @@ async def project_channels(message: Message, state: FSMContext, workspaces: Work
         await _create(message, state, workspaces, channels)
 
 
-async def _create(message: Message, state: FSMContext, workspaces: Workspaces, channels: list[str]):
-    """The new project (its name asked before), then its card; none (`[]`) by its button."""
+async def _create(message: Message, state: FSMContext, workspaces: Workspaces, channels: list[str],
+                  edit: bool = False):
+    """The new project (its name asked before), then its card — `edit`: in the prompt's place (📭's); none (`[]`)
+    by its button."""
     try:
         project = projects.add((await state.get_data())["new_name"], channels)
     except (ValueError, OSError) as err:
         await state.clear()
         await back_answer(message, f"⚠️ Проект не создан: {err}", PROJECTS)
         return
-    await views.show_card(message, state, workspaces, project)
+    await views.show_card(message, state, workspaces, project, edit=edit, note=_created(project))
 
 
 @router.callback_query(ChoiceCB.filter(F.scope == "prj_none"))
@@ -145,5 +155,8 @@ async def project_without_channels(callback: CallbackQuery, callback_data: Choic
     if await left_flow(callback, state, step):
         return
     await callback.answer()
+    if callback_data.value == "edit":  # every channel dropped: asked first, in the prompt's buttons' place
+        await callback.message.edit_reply_markup(reply_markup=views.channels_kb("edit_ok"))
+        return
     save = _create if step is Projects.channels else manage.save_channels
-    await save(callback.message, state, workspaces, [])
+    await save(callback.message, state, workspaces, [], edit=True)

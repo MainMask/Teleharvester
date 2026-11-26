@@ -12,7 +12,7 @@ from aiogram.types import CallbackQuery, Message
 from bot.callbacks import ChoiceCB
 from bot.keyboards.common import cancel_kb, choice_kb
 from bot.keyboards.menu import nav_button
-from bot.routers._common import pick_from, require_text, stale_tap
+from bot.routers._common import ask_again, pick_from, require_text, stale_tap
 from bot.routers.scraping import common
 from bot.services import scraping
 from bot.services.screens import head, title_line
@@ -22,6 +22,9 @@ from modules import analysis_tools, scraped_files
 from modules.registry import COLLECT, title
 
 router = Router()
+
+
+TO_TOOLS = "⬅️ К утилитам"  # a tool's prompt's way back to the menu
 
 
 def _tools_kb(token: str, project: int):
@@ -37,7 +40,7 @@ def _analysis_text(project: str) -> str:
     a screen's."""
     lines = [f"{head(label)} — {html.escape(hint)}" for label, hint, *_ in analysis_tools.TOOLS.values()]
     return (f"{title_line(COLLECT, project)} › {head(title('analysis'))}\n\n"
-            "Утилиты для файлов скрапа. Аккаунты не нужны: бот читает файл и присылает результат.\n\n"
+            "Утилиты для файлов парсинга. Аккаунты не нужны: бот читает файл и присылает результат.\n\n"
             + "\n".join(lines))
 
 
@@ -46,7 +49,7 @@ async def analysis_project(message: Message, state: FSMContext, project):
     await state.clear()
     # its buttons carry the token, as a card's: an older menu's must not act on this one
     token = secrets.token_hex(4)
-    await state.update_data(only_project=project.name, analysis_token=token)
+    await state.update_data(only_project=project.name, only_project_id=project.id, analysis_token=token)
     await message.edit_text(_analysis_text(project.name), parse_mode="HTML",  # in 📥 Сбор's place
                             reply_markup=_tools_kb(token, project.id))
 
@@ -77,10 +80,10 @@ async def analysis_tool(callback: CallbackQuery, callback_data: ChoiceCB, state:
 
     await state.set_state(Analysis.file)
     await state.update_data(tool=tool, files=[path for path, _ in files])
-    await callback.message.answer(
-        f"{head(label)} — {html.escape(hint)}\n\n{html.escape(ask)}", parse_mode="HTML",
-        reply_markup=cancel_kb(Analysis.file, choice_kb("an_file", options) if options else None),
-    )
+    # in the menu's place, as every form's first prompt; ⬅️ К утилитам brings the menu back there
+    buttons = choice_kb("an_file", [*options, (TO_TOOLS, "back")])
+    await callback.message.edit_text(f"{head(label)} — {html.escape(hint)}\n\n{html.escape(ask)}", parse_mode="HTML",
+                                     reply_markup=cancel_kb(Analysis.file, buttons))
 
 
 @router.callback_query(Analysis.file, ChoiceCB.filter(F.scope == "an_file"))
@@ -88,12 +91,19 @@ async def analysis_file_pick(callback: CallbackQuery, callback_data: ChoiceCB, s
                              analyses: JobManager):
     data = await state.get_data()
     files = data.get("files", [])
+    if callback_data.value == "back":  # ⬅️ К утилитам: the menu again in place, the tool's step left
+        await callback.answer()
+        await _clear_keeping_menu(state)
+        await callback.message.edit_text(_analysis_text(data["only_project"]), parse_mode="HTML",
+                                         reply_markup=_tools_kb(data["analysis_token"], data.get("only_project_id", 0)))
+        return
     if callback_data.value == "all" and data.get("tool") == "combine":  # 🧩's own: another tool takes one file
         path = files
     elif (path := pick_from(files, callback_data.value)) is None:
         await stale_tap(callback)
         return
     await callback.answer()
+    await callback.message.edit_reply_markup(reply_markup=None)  # chosen once: its buttons gone
     await _analysis_file_chosen(callback.message, state, analyses, path)
 
 
@@ -126,7 +136,7 @@ async def analysis_keywords(message: Message, state: FSMContext, analyses: JobMa
         return
     keywords = analysis_tools.keywords(raw)
     if not keywords:
-        await message.answer("Нужно хотя бы одно слово. Пришлите ещё раз:")
+        await ask_again(message, "Нужно хотя бы одно слово. Пришлите ещё раз:")
         return
     data = await state.get_data()
     await _clear_keeping_menu(state)
@@ -138,7 +148,8 @@ async def _clear_keeping_menu(state: FSMContext):
     data = await state.get_data()
     await state.clear()
     if data.get("analysis_token"):
-        await state.update_data(only_project=data["only_project"], analysis_token=data["analysis_token"])
+        await state.update_data(only_project=data["only_project"], only_project_id=data.get("only_project_id", 0),
+                                analysis_token=data["analysis_token"])
 
 
 async def _run_analysis(message: Message, analyses: JobManager, tool: str, path, data: dict):

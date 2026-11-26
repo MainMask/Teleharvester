@@ -9,6 +9,7 @@ import pandas as pd
 import pyarrow.parquet as pq
 
 from modules import scraped_files
+from modules.registry import title
 from scraper import analysis
 from scraper.datafiles import read_table
 
@@ -40,7 +41,7 @@ TOOLS = {
     "links": (
         "🔗 Ссылки на другие каналы",
         "Найдёт в постах ссылки на Telegram-каналы и посчитает, сколько раз упоминался каждый. "
-        "Так удобно искать похожие каналы для следующего скрапа.",
+        "Так удобно искать похожие каналы для следующего парсинга.",
         "posts", _links,
     ),
     "filter": (
@@ -58,7 +59,7 @@ TOOLS = {
     "combine": (
         "🧩 Объединить файлы постов",
         "Склеит несколько файлов постов в один и уберёт повторы. Результат — файл проекта "
-        "<имя>_posts_combined: его можно выбрать в «Верификации» и в других инструментах проекта.",
+        f"<имя>_posts_combined: его можно выбрать в «{title('verify')}» и в других инструментах проекта.",
         "combine",
         lambda p, d: (None, analysis.combine(p, scraped_files.combined_output(d["project"]), ["Group", "Message ID"])),
     ),
@@ -84,7 +85,7 @@ TOOLS = {
     "participants": (
         "👥 Пересобрать базу участников",
         "Заново соберёт базу людей для рассылки из файла постов (авторы, комментаторы, реакции "
-        "из файла реакций рядом). Заменит базу этого скрапа — с тем же Owner ID.",
+        "из файла реакций рядом). Заменит базу этого парсинга — с тем же Owner ID.",
         "posts",
         # the scrape's own name: the rebuilt base replaces it for the mailing
         lambda p, d: (None, analysis.participants(p, scraped_files.output_path(p, "participants"),

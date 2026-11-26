@@ -11,13 +11,13 @@ from telethon import types
 import functions.followup as followup_func
 import functions.pmmailing as pm
 from bot.callbacks import ChoiceCB
-from bot.routers import followup
+from bot.routers import followup, mailing
 from bot.states import FollowUp
 from functions.followup import ANSWERED, NO_CHAT, FollowupFunc
 from modules import autopilot, outreach, stop_list
 from modules.rich_message import RichContent
 
-from fakes import Callback, Message, State, button_texts, collect
+from fakes import Callback, Message, State, button_texts, collect, go
 
 NOW = datetime(2026, 11, 16, 12, 0, 0)
 
@@ -32,7 +32,7 @@ def _lines(path, entries):
 
 def _home(tmp_path):
     """Run 1 a mailing, run 2 a follow-up. w1 mailed: 5 (read, silent), 6 (not read), 7 (yesterday), 8 (answered),
-    9 (followed up already); w2 mailed 5 too (another pair)."""
+    9 (followed up already); w2 mailed 5 too, at the same time (one follow-up a person: w1's, the first)."""
     home = str(tmp_path)
     outreach.add_run(home, None, "📚 Вся база", "Привет", 0, 10)
     outreach.add_run(home, None, "🔁 Дожим", "Ну что?", 0, 1, kind=outreach.FOLLOWUP)
@@ -53,12 +53,30 @@ def test_due_are_the_silent_once_their_days_passed_one_follow_up_each(tmp_path):
     home = _home(tmp_path)
     due = lambda days, who: outreach.pick(outreach.followup_candidates(home, days, NOW), who)
     pairs = lambda who: [(p["worker"], p["user_id"]) for p in due(3, who)]
-    # the earliest mailed first; 7 too fresh, 8 answered, 9 followed up already
-    assert pairs(outreach.FOLLOW_ALL) == [("w1.jsession", 6), ("w1.jsession", 5), ("w2.jsession", 5)]
+    # the earliest mailed first; 7 too fresh, 8 answered, 9 followed up already; 5 once, by w1
+    assert pairs(outreach.FOLLOW_ALL) == [("w1.jsession", 6), ("w1.jsession", 5)]
     assert pairs(outreach.FOLLOW_READ) == [("w1.jsession", 5)]
-    assert pairs(outreach.FOLLOW_UNREAD) == [("w1.jsession", 6), ("w2.jsession", 5)]
+    assert pairs(outreach.FOLLOW_UNREAD) == [("w1.jsession", 6)]
     assert due(3, outreach.FOLLOW_READ)[0]["username"] == "ann"
-    assert [p["user_id"] for p in due(0.5, outreach.FOLLOW_ALL)] == [6, 5, 5, 7]
+    assert [p["user_id"] for p in due(0.5, outreach.FOLLOW_ALL)] == [6, 5, 7]
+
+
+def test_one_follow_up_a_person_from_the_worker_that_wrote_last_none_once_they_answered_any(tmp_path):
+    home = str(tmp_path)
+    outreach.add_run(home, None, "📚 Вся база", "Привет", 0, 10)
+    outreach.add_run(home, None, "🔁 Дожим", "Ну что?", 0, 1, kind=outreach.FOLLOWUP)
+    send = lambda run, worker, user, days: {"run": run, "worker": worker, "user": user, "username": None,
+                                            "at": _at(days), "msg": 10}
+    # 5: w1, then w2 later; 6: w1 and w2, answered w2; 7: w1 and w2, w2 followed up already
+    _lines(tmp_path / outreach.SENDS_NAME, [
+        send(1, "w1.jsession", 5, 9), send(1, "w1.jsession", 6, 9), send(1, "w1.jsession", 7, 9),
+        send(1, "w2.jsession", 5, 6), send(1, "w2.jsession", 6, 6), send(1, "w2.jsession", 7, 8),
+        send(2, "w2.jsession", 7, 4)])
+    _lines(tmp_path / outreach.DIALOGS_NAME, [{"worker": "w2.jsession", "user": 6, "at": _at(5), "text": "нет"}])
+    found = outreach.followup_candidates(home, 3, NOW)
+    assert [(p["worker"], p["user_id"]) for p in found] == [("w2.jsession", 5)]
+    # w2's send too fresh: no follow-up for 5 yet, not w1's in its place
+    assert outreach.followup_candidates(home, 7, NOW) == []
 
 
 def test_the_flow_s_due_leaves_out_the_stopped_and_a_worker_gone(tmp_path, monkeypatch):
@@ -68,6 +86,21 @@ def test_the_flow_s_due_leaves_out_the_stopped_and_a_worker_gone(tmp_path, monke
     pool = ns(storage=ns(home=home, full_sessions={f"{home}/sessions/w1.jsession": object()}))  # w2 gone
     people, assigned = followup.due(home, followup.worker_files(pool), 3, outreach.FOLLOW_ALL)
     assert [p["user_id"] for p in people] == [5] and assigned == {"5": "w1.jsession"}  # by its file: any worker
+
+
+def test_the_flow_s_due_leaves_out_who_refused_in_another_project(tmp_path, monkeypatch):
+    import os
+
+    from modules import projects
+
+    home = _home(tmp_path)
+    monkeypatch.setattr(outreach, "datetime", ns(now=lambda: NOW, strptime=datetime.strptime))
+    other = os.path.join(projects.PROJECTS_DIR, "2")
+    os.makedirs(other)
+    outreach.log_refusal(other, "w9.jsession", 6)  # «не интересно» to another project's worker
+    pool = ns(storage=ns(home=home, full_sessions={f"{home}/sessions/w1.jsession": object()}))
+    people, _ = followup.due(home, followup.worker_files(pool), 3, outreach.FOLLOW_ALL)
+    assert [p["user_id"] for p in people] == [5]
 
 
 # --- functions/followup.py ---------------------------------------------------------------------------------------
@@ -109,8 +142,8 @@ def _func(tmp_path, monkeypatch, workers, own_cap=10, cap=30, cross_days=0):
 
     storage = ns(sessions=list(workers), get_session_path=lambda s: paths.get(id(s)), ainitialize_session=ctx,
                  jsessions_paths={}, home=str(tmp_path))
-    return FollowupFunc(storage, ns(delay=[0], per_account_daily=cap, followup_per_account_daily=own_cap,
-                                    account_pause=[0], cross_project_days=cross_days))
+    return FollowupFunc(storage, ns(delay=[0], per_account_daily=[cap], followup_per_account_daily=[own_cap],
+                                    pm_gap=[0], cross_project_days=cross_days))
 
 
 def test_each_goes_from_its_own_worker_in_its_chat_skipping_who_answered_or_has_no_chat(tmp_path, monkeypatch):
@@ -126,6 +159,8 @@ def test_each_goes_from_its_own_worker_in_its_chat_skipping_who_answered_or_has_
     assert w1.sent == [("peer5", "Ну что?")] and w2.sent == [("peer6", "Ну что?")]  # 5 not from w2: not its person
     assert any(ANSWERED in line and "7" in line for line in lines)
     assert any(NO_CHAT in line and "8" in line for line in lines)
+    # no chat: deleted, or they blocked the worker — on the stop list, no project writes to them again
+    assert {user: entry["reason"] for user, entry in stop_list.load().items()} == {"8": stop_list.CLOSED}
     logged = [json.loads(line) for line in (tmp_path / outreach.SENDS_NAME).read_text().splitlines()]
     assert [(e["run"], e["worker"], e["user"]) for e in logged] == [(3, "w1.session", 5), (3, "w2.session", 6)]
     assert json.loads((tmp_path / "limits.json").read_text())["101"]["count"] == 1  # the mailing's daily cap
@@ -160,7 +195,7 @@ def test_a_worker_dead_mid_run_hands_its_people_to_no_one(tmp_path, monkeypatch)
     people = [{"user_id": 5, "username": None}, {"user_id": 6, "username": None}]
     asyncio.run(fn.run(people, RichContent(text="?"), report, None, assigned={"5": "w1.session", "6": "w1.session"}))
     assert "Воркер выбыл: 2 его получателей в этом запуске не отправлены." in lines
-    assert not any("переданы другим воркерам" in line or "аккаунты исчерпаны" in line for line in lines)
+    assert not any("переданы другим воркерам" in line or "воркеры исчерпали лимиты" in line for line in lines)
     assert fn.progress.dropped == [2]
 
 
@@ -256,8 +291,8 @@ def test_the_flow_asks_days_then_whom_with_how_many_then_the_hypothesis(tmp_path
     callback = Callback()
     asyncio.run(followup.followup_days(callback, ChoiceCB(scope="fu_days", value="3"), state, pool))
     assert state.data["days"] == 3 and state.state == FollowUp.who
-    assert button_texts(callback.message.shown[-1][1]) == ["👁 Прочитали и молчат · 1", "🙈 Не прочитали · 2",
-                                                           "📭 Все без ответа · 3", "✖️ Отмена"]
+    assert button_texts(callback.message.shown[-1][1]) == ["👁 Прочитали и молчат · 1", "📪 Не прочитали · 1",
+                                                           "📭 Все без ответа · 2", "✖️ Отмена"]
     asyncio.run(followup.followup_who(callback, ChoiceCB(scope="fu_who", value="read"), state, pool))
     assert state.data["who"] == "read" and state.state == FollowUp.hypothesis
     asyncio.run(followup.followup_hypothesis(callback, ChoiceCB(scope="fu_hyp", value="none"), state))
@@ -290,15 +325,18 @@ def test_its_run_is_a_follow_up_s_and_every_day_keeps_it_on(tmp_path, monkeypatc
     ran = {}
 
     class _Func:
+        stopped = None
+
         async def run(self, recipients, content, report, run_id=None, assigned=None, who="all"):
             ran.update(recipients=recipients, run_id=run_id, assigned=assigned, who=who)
 
     manager = _Manager(_Func())
     state = State({"days": 3.0, "who": "read", "hypothesis": None, "hypothesis_text": "Дожим даст +3%",
                    "daily": True}, FollowUp.message)
-    message = Message("Ну что?", chat_id=7)
+    message = Message("{Ну что|Как вам}?", chat_id=7)
     asyncio.run(followup.followup_run(message, state, None, ns(storage=ns(home=home, full_sessions={})),
                                       {"FollowupFunc": _Func}, manager))
+    go(7)  # ▶️ Запустить under its summary
     assert ran == {"recipients": people, "run_id": 1, "assigned": {"5": 101}, "who": "read"}
     run, = outreach.load(home)["runs"]
     assert run["kind"] == outreach.FOLLOWUP and run["segment"] == "🔁 Дожим: прочитали, через 3 дн."
@@ -315,12 +353,70 @@ def test_none_due_now_says_so_or_with_every_day_keeps_it_on_for_tomorrow(tmp_pat
     monkeypatch.setattr(followup, "build_content", _content)
     data = {"days": 3.0, "who": "all", "hypothesis": None}
 
-    message = Message("x")
+    message = Message("{x|y}")
     asyncio.run(followup.followup_run(message, State(data, FollowUp.message), None,
                                       ns(storage=ns(home=home, full_sessions={})), {}, _Manager(None)))
     assert message.shown[0][0] == followup.NONE_DUE and autopilot.load(home) == {}
 
-    message = Message("x")
+    message = Message("{x|y}")
     asyncio.run(followup.followup_run(message, State({**data, "daily": True}, FollowUp.message), None,
                                       ns(storage=ns(home=home, full_sessions={})), {}, _Manager(None)))
     assert message.shown[0][0] == followup.NONE_TODAY and autopilot.FOLLOWUP in autopilot.load(home)
+
+
+def test_a_link_is_warned_of_once_then_goes_and_a_stop_by_restrictions_tells_the_other_admins(tmp_path, monkeypatch):
+    """A follow-up is still a cold message (they never answered): its link warned of as the mailing's. A run stopped by
+    its workers' restrictions: every other admin told, the project named."""
+    people = [{"user_id": 5, "username": "ann", "worker": "w1.jsession"}]
+    monkeypatch.setattr(followup, "due", lambda home, workers, days, who: (people, {"5": 101}))
+    monkeypatch.setattr(followup, "build_content", _content)
+    monkeypatch.setattr(mailing, "project_label", lambda project: "Green")
+
+    class _Func:
+        stopped = None
+
+        async def run(self, recipients, content, report, run_id=None, assigned=None, who="all"):
+            self.stopped = "🛑 Рассылка остановлена: 2 воркеров получили ограничение Telegram"
+
+    told = []
+
+    class _Bot:
+        async def send_message(self, chat_id, text, **kwargs):
+            told.append((chat_id, text))
+
+    manager = _Manager(_Func())
+    state = State({"days": 3.0, "who": "all", "hypothesis": None}, FollowUp.message)
+    message = Message("{Вот|Держите}: https://x.y", chat_id=7, bot=_Bot())
+    message.entities = [ns(type="url")]
+    pool = ns(storage=ns(home=str(tmp_path), full_sessions={}))
+    asyncio.run(followup.followup_run(message, state, None, pool, {"FollowupFunc": _Func}, manager, {7, 8}))
+    assert message.texts == [mailing.LINK_WARNING] and manager.headers == []  # the step stays
+
+    asyncio.run(followup.followup_run(message, state, None, pool, {"FollowupFunc": _Func}, manager, {7, 8}))
+    go(7)
+    assert manager.headers == ["🔁 Дожим (1)…"]
+    assert told == [(8, "<b>Green</b>: 🛑 Рассылка остановлена: 2 воркеров получили ограничение Telegram")]
+
+
+def test_a_text_of_no_variants_is_warned_of_once_then_goes(tmp_path, monkeypatch):
+    """A follow-up goes to many as the mailing does: one text for all warned of as the mailing's."""
+    people = [{"user_id": 5, "username": "ann", "worker": "w1.jsession"}]
+    monkeypatch.setattr(followup, "due", lambda home, workers, days, who: (people, {"5": 101}))
+    monkeypatch.setattr(followup, "build_content", _content)
+
+    class _Func:
+        stopped = None
+
+        async def run(self, recipients, content, report, run_id=None, assigned=None, who="all"):
+            pass
+
+    manager = _Manager(_Func())
+    state = State({"days": 3.0, "who": "all", "hypothesis": None}, FollowUp.message)
+    message = Message("Как вам?", chat_id=7)
+    pool = ns(storage=ns(home=str(tmp_path), full_sessions={}))
+    asyncio.run(followup.followup_run(message, state, None, pool, {"FollowupFunc": _Func}, manager, {7}))
+    assert message.texts == [mailing.SPIN_WARNING] and manager.headers == []  # the step stays
+
+    asyncio.run(followup.followup_run(message, state, None, pool, {"FollowupFunc": _Func}, manager, {7}))
+    go(7)
+    assert manager.headers == ["🔁 Дожим (1)…"]

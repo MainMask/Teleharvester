@@ -5,8 +5,8 @@ from aiogram.types import CallbackQuery, Message
 from bot.callbacks import ChoiceCB, FunctionCB
 from bot.keyboards.common import cancel_kb, choice_kb, stop_kb
 from bot.keyboards.menu import back_kb
-from modules.registry import ACTIVITY, BOT_FUNCTIONS_BY_KEY, title
-from bot.routers._common import (NO_WORKERS, STALE_STEP, back_answer, busy_step, busy_tap, left_flow,
+from modules.registry import BOT_FUNCTIONS_BY_KEY, REPORTS, title
+from bot.routers._common import (NO_WORKERS, STALE_STEP, ask_again, back_answer, busy_step, busy_tap, left_flow,
                                  require_text, resolve, stale_tap, start_form)
 from bot.services.delegation import WorkerPool
 from bot.services.jobs import JobManager, busy
@@ -65,7 +65,7 @@ def _comment_kb(step):
 async def _typed_comment(message: Message) -> str | None:
     """The comment typed; None after asking again (no text). «-»: none, as before its button."""
     if not message.text:
-        await message.answer("Нужен текст — или «⏭ Без комментария» выше. Пришлите ещё раз:")
+        await ask_again(message, "Нужен текст — или «⏭ Без комментария» выше. Пришлите ещё раз:")
         return None
     return "" if message.text.strip() == "-" else message.text
 
@@ -76,7 +76,7 @@ async def ru_run(message: Message, state: FSMContext, pool: WorkerPool, function
     if comment is None:
         return
     if manager.active:
-        await busy_step(message, manager, ACTIVITY, "пришлите комментарий ещё раз")
+        await busy_step(message, manager, REPORTS, "пришлите комментарий ещё раз")
         return
     await _report_user(message, state, pool, functions, manager, comment)
 
@@ -87,7 +87,7 @@ async def _report_user(message: Message, state: FSMContext, pool: WorkerPool, fu
     await state.clear()
 
     if "username" not in data or "reason_index" not in data:  # stale flow after a state clear
-        await back_answer(message, STALE_STEP, ACTIVITY, manager.project_id)
+        await back_answer(message, STALE_STEP, REPORTS, manager.project_id)
         return
 
     instance, bot_function = resolve(functions, "reportuser")
@@ -96,7 +96,7 @@ async def _report_user(message: Message, state: FSMContext, pool: WorkerPool, fu
     await manager.run(
         message.bot, message.chat.id, pool, instance, bot_function,
         lambda f, r: f.run(data["username"], reason_type, comment, r),
-        "Жалоба на пользователя…",
+        "Жалоба на аккаунт…",
     )
 
 
@@ -108,12 +108,22 @@ def _free(manager: JobManager, pool: WorkerPool):
     manager.release()
 
 
-async def _abort(key: tuple[int, int], pool: WorkerPool):
-    """on_abort for the manager: disconnect the held worker and drop the flow."""
+CANCELLED = "✖️ Жалоба отменена: ничего не отправлено."  # the options' place once ✖️, /cancel or the timeout ended it
+
+
+async def _abort(key: tuple[int, int], pool: WorkerPool, bot=None, project: int = 0):
+    """on_abort for the manager (✖️, /cancel, the inactivity timeout): disconnect the held worker, drop the flow, and
+    its options' message (`bot` given) says so — never left with options no tap can choose any more."""
     pool.in_job = []  # the manager already freed the slot
     entry = _FLOWS.pop(key, None)
     if entry is not None:
         await release_client(entry[1]["session"])
+        if bot is not None and entry[1].get("menu"):
+            try:
+                await bot.edit_message_text(CANCELLED, chat_id=key[0], message_id=entry[1]["menu"],
+                                            reply_markup=back_kb(REPORTS, project, fresh=False))
+            except Exception:  # the message gone or too old: nothing left to say it on
+                pass
 
 
 @router.callback_query(FunctionCB.filter(F.key == "report"))
@@ -153,7 +163,7 @@ async def rm_post(callback: CallbackQuery, state: FSMContext):
 async def rm_ids(message: Message, state: FSMContext):
     parts = [p.strip() for p in (message.text or "").split(",") if p.strip()]
     if not parts or not all(p.isdecimal() for p in parts):
-        await message.answer("Нужны номера постов через запятую, например, 12, 15. Пришлите ещё раз:")
+        await ask_again(message, "Нужны номера постов через запятую, например, 12, 15. Пришлите ещё раз:")
         return
     await _ask_comment(message.answer, state, [int(p) for p in parts])
 
@@ -171,7 +181,7 @@ async def rm_begin(message: Message, state: FSMContext, pool: WorkerPool, functi
     if comment is None:
         return
     if manager.active:
-        await busy_step(message, manager, ACTIVITY, "пришлите комментарий ещё раз")
+        await busy_step(message, manager, REPORTS, "пришлите комментарий ещё раз")
         return
     await _report_posts(message, state, pool, functions, manager, comment)
 
@@ -199,17 +209,18 @@ async def _report_posts(message: Message, state: FSMContext, pool: WorkerPool, f
 
     key = (message.chat.id, manager.key)
 
-    if not manager.acquire(REPORT.title, on_abort=lambda: _abort(key, pool), timeout=600):
-        await back_answer(message, busy(manager.label), ACTIVITY, manager.project_id)
+    if not manager.acquire(REPORT.title, on_abort=lambda: _abort(key, pool, message.bot, manager.project_id),
+                           timeout=600):
+        await back_answer(message, busy(manager.label), REPORTS, manager.project_id)
         return
 
     instance, _ = resolve(functions, "report")
-    workers = pool.delegate(instance)
+    workers = pool.delegate(instance, risky=True)  # 🚩 is RISKY
     pool.in_job = workers  # the flow drives them until _free / _abort: no scrape starts on them
 
     if not workers:  # guard: never index into an empty pool with the slot held
         _free(manager, pool)
-        await back_answer(message, NO_WORKERS, ACTIVITY, manager.project_id)
+        await back_answer(message, NO_WORKERS, REPORTS, manager.project_id)
         return
 
     first = workers[0]
@@ -239,7 +250,7 @@ async def _report_posts(message: Message, state: FSMContext, pool: WorkerPool, f
         _FLOWS.pop(key, None)
         _free(manager, pool)  # before any await: a /cancel meanwhile must not free a foreign slot
         await release_client(first)
-        await back_answer(message, f"⚠️ Ошибка: {err}", ACTIVITY, manager.project_id)
+        await back_answer(message, f"⚠️ Ошибка: {err}", REPORTS, manager.project_id)
         return
 
     if _FLOWS.get(key) is not entry:
@@ -265,11 +276,10 @@ async def rm_choose(callback: CallbackQuery, callback_data: ChoiceCB, manager: J
         await stale_tap(callback)
         return
 
-    if callback_data.value == STOP:  # ✖️: as /cancel — the slot freed, the held worker let go (_abort)
+    if callback_data.value == STOP:  # ✖️: as /cancel — the slot freed, the held worker let go, the options' message
+        # says so (_abort)
         await callback.answer()
         await manager.stop()
-        await callback.message.edit_text("⏹ Жалоба отменена.", reply_markup=back_kb(ACTIVITY, manager.project_id,
-                                                                                  fresh=False))
         return
     instance, flow, options = entry
     idx = int(callback_data.value)
@@ -296,7 +306,7 @@ async def rm_choose(callback: CallbackQuery, callback_data: ChoiceCB, manager: J
         _FLOWS.pop(key, None)
         _free(manager, pool)  # before any await: a /cancel meanwhile must not free a foreign slot
         await release_client(flow["session"])
-        await back_answer(callback.message, f"⚠️ Ошибка: {err}", ACTIVITY, manager.project_id)
+        await back_answer(callback.message, f"⚠️ Ошибка: {err}", REPORTS, manager.project_id)
         return
 
     if _FLOWS.get(key) is not entry:
@@ -311,10 +321,11 @@ async def rm_choose(callback: CallbackQuery, callback_data: ChoiceCB, manager: J
             flow["menu"] = menu.message_id
     else:
         _FLOWS.pop(key, None)
+        await callback.message.edit_reply_markup(reply_markup=None)  # chosen: its options no longer taken
         await _finish(instance, flow, callback.bot, chat_id, manager, pool)
 
 
-STOP = "stop"  # the options' ✖️
+STOP = "stop"  # the options' ✖️ Отмена: the report given up before it is sent
 
 
 def _options_kb(options):
@@ -344,7 +355,7 @@ async def _finish(instance, flow, bot, chat_id, manager: JobManager, pool: Worke
     )
     try:
         await reporter.start()
-        await reporter("[первый аккаунт] жалоба отправлена.")
+        await reporter("[первый воркер] жалоба отправлена.")
         skipped = await instance.replay_rest(
             flow["rest"], flow["peer"], flow["ids"], flow["comment"], flow["selections"], reporter, stop
         )

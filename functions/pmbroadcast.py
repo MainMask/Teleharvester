@@ -54,5 +54,5 @@ class PmBroadcastFunc(TelethonFunction):
         await self.run_sequential(
             lambda session, report: self.broadcast(session, peer, content, by_phone_number, report),
             report,
-            pause="delay",
+            pause="worker_gap",
         )

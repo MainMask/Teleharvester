@@ -15,6 +15,9 @@ import conftest
 from fakes import Callback, Message, State
 
 
+POOL_PROXY = Proxy("socks5", "9.9.9.9", 1080)
+
+
 def _zip_bytes(with_tdata=True, extra=None):
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
@@ -94,7 +97,7 @@ def test_archive_step_accepts_zip_and_asks_password():
     state = State()
     asyncio.run(accounts.upload.files_sent(msg, state, _Pool(_Storage()), _Manager()))
     assert state.data.get("queue") == [data] and state.state == accounts.upload.ImportFiles.password
-    assert any("2FA" in r for r in msg.texts)
+    assert any(r.startswith("<b>🔐 Пароль 2FA</b> — ") for r in msg.texts)  # a prompt's bold title
 
 
 def test_a_2fa_txt_in_the_archive_is_its_password(monkeypatch):
@@ -108,11 +111,50 @@ def test_a_2fa_txt_in_the_archive_is_its_password(monkeypatch):
         return "79990001122"
 
     monkeypatch.setattr(accounts.upload.tdata_import, "convert", fake_convert)
-    monkeypatch.setattr(accounts.upload.tdata_import, "load_proxies", lambda path: [])
+    monkeypatch.setattr(accounts.upload.tdata_import, "load_proxies", lambda path: [POOL_PROXY])
     asyncio.run(accounts.upload.files_sent(msg, State(), _Pool(storage), manager))
     assert captured["password"] == "from-txt" and storage.added == "sessions/79990001122.jsession"
-    assert any("Воркер импортирован" in r and "⚠️ не удалось скрыть номер: boom" in r for r in msg.texts)
+    assert any("Воркер добавлен" in r and "⚠️ не удалось скрыть номер: boom" in r for r in msg.texts)
     assert any("из .txt" in r for r in msg.texts) and manager.released
+
+
+def test_without_proxies_the_archive_is_refused(monkeypatch):
+    """A worker's first login never from the server's IP: nothing connected, the operator sent to 🌐 Прокси."""
+    data = _zip_bytes(extra={"2fa.txt": "pw"})
+    msg = Message(document=ns(file_size=len(data), file_id="f", file_name="a.zip"), file=data)
+    storage, manager = _Storage(), _Manager(free=True)
+    monkeypatch.setattr(accounts.upload.tdata_import, "convert", lambda *a, **k: pytest.fail("connected"))
+    monkeypatch.setattr(accounts.upload.tdata_import, "load_proxies", lambda path: [])
+    asyncio.run(accounts.upload.files_sent(msg, State(), _Pool(storage), manager))
+    assert storage.added is None and manager.released
+    assert any(accounts.upload.tdata_import.NO_PROXIES in r for r in msg.texts)
+
+
+def test_with_no_proxies_the_files_are_warned_of_and_imported_without_one_only_if_chosen(monkeypatch):
+    upload = accounts.upload
+    monkeypatch.setattr(upload.tdata_import, "load_proxies", lambda path: [])
+    callback, state, pool = Callback(), State(), _Pool(_Storage())
+    asyncio.run(upload.files_start(callback, state, _Manager(), pool))
+    text, markup = callback.message.shown[-1]
+    assert state.state == upload.ImportFiles.no_proxy and "нет прокси" in text
+    assert [b.text for row in markup.inline_keyboard for b in row] == [
+        "🌐 Загрузить прокси", "⚠️ Добавить без прокси", "✖️ Отмена"]
+    asyncio.run(upload.no_proxy_chosen(Callback(), state))
+    assert state.state == upload.ImportFiles.batch and state.data["no_proxy"] is True
+
+    data = _zip_bytes(extra={"2fa.txt": "pw"})
+    msg = Message(document=ns(file_size=len(data), file_id="f", file_name="a.zip"), file=data)
+    proxies = []
+
+    async def fake_convert(tdata_dir, proxy, password, sessions_dir, problems=None):
+        proxies.append(proxy)
+        return "79990001122"
+    monkeypatch.setattr(upload.tdata_import, "convert", fake_convert)
+    storage = _Storage()
+    storage.add_jsession = lambda path: ns(account=ns(proxy=None, password=None))
+    asyncio.run(upload.files_sent(msg, State({"no_proxy": True}), _Pool(storage), _Manager(free=True)))
+    assert proxies == [None]
+    assert any("Воркер добавлен" in r and upload.tdata_import.PROXYLESS in r for r in msg.texts)
 
 
 def test_several_archives_at_once_go_in_turn_the_one_without_a_txt_asking_its_password(monkeypatch):
@@ -126,7 +168,7 @@ def test_several_archives_at_once_go_in_turn_the_one_without_a_txt_asking_its_pa
         return f"7999000000{len(passwords)}"
 
     monkeypatch.setattr(accounts.upload.tdata_import, "convert", fake_convert)
-    monkeypatch.setattr(accounts.upload.tdata_import, "load_proxies", lambda path: [])
+    monkeypatch.setattr(accounts.upload.tdata_import, "load_proxies", lambda path: [POOL_PROXY])
     asyncio.run(accounts.upload.files_sent(album[0], state, _Pool(storage), manager, album=album))
     # the first in, the second waits for its password, the third after it
     assert passwords == ["pw1"] and state.state == accounts.upload.ImportFiles.password
@@ -159,7 +201,7 @@ def test_password_step_happy_path(monkeypatch):
         return "79990001122"
 
     monkeypatch.setattr(accounts.upload.tdata_import, "convert", fake_convert)
-    monkeypatch.setattr(accounts.upload.tdata_import, "load_proxies", lambda path: [])
+    monkeypatch.setattr(accounts.upload.tdata_import, "load_proxies", lambda path: [POOL_PROXY])
 
     asyncio.run(accounts.upload.tdata_password(msg, state, _Pool(storage), manager))
 
@@ -169,7 +211,7 @@ def test_password_step_happy_path(monkeypatch):
     # ready for the next archive at once: no ➕ Добавить again
     assert state.state == accounts.upload.ImportFiles.files and state.data["queue"] == []
     assert "следующие файлы" in msg.texts[-1]
-    assert any("импортирован" in r.lower() for r in msg.texts)
+    assert any("воркер добавлен" in r.lower() for r in msg.texts)
     # the summary reports what the loaded file holds
     assert any("socks5://10.0.0.7:1080" in r and "2FA: да" in r for r in msg.texts)
 
@@ -183,7 +225,7 @@ def test_password_step_account_already_loaded(monkeypatch):
         return "79990001122"
 
     monkeypatch.setattr(accounts.upload.tdata_import, "convert", fake_convert)
-    monkeypatch.setattr(accounts.upload.tdata_import, "load_proxies", lambda path: [])
+    monkeypatch.setattr(accounts.upload.tdata_import, "load_proxies", lambda path: [POOL_PROXY])
 
     asyncio.run(accounts.upload.tdata_password(msg, State({"queue": [_zip_bytes()]}), _Pool(storage), manager))
 
@@ -226,7 +268,7 @@ def test_password_step_not_authorized(monkeypatch):
         return None
 
     monkeypatch.setattr(accounts.upload.tdata_import, "convert", fake_convert)
-    monkeypatch.setattr(accounts.upload.tdata_import, "load_proxies", lambda path: [])
+    monkeypatch.setattr(accounts.upload.tdata_import, "load_proxies", lambda path: [POOL_PROXY])
 
     asyncio.run(accounts.upload.tdata_password(msg, state, _Pool(storage), manager))
 
@@ -291,7 +333,7 @@ def test_password_with_spaces_is_kept_as_typed(monkeypatch):
         return "79990001122"
 
     monkeypatch.setattr(accounts.upload.tdata_import, "convert", fake_convert)
-    monkeypatch.setattr(accounts.upload.tdata_import, "load_proxies", lambda path: [])
+    monkeypatch.setattr(accounts.upload.tdata_import, "load_proxies", lambda path: [POOL_PROXY])
 
     asyncio.run(accounts.upload.tdata_password(msg, State({"queue": [_zip_bytes()]}), _Pool(_Storage()),
                                         _Manager(free=True)))

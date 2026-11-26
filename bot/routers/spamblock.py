@@ -1,10 +1,10 @@
 import datetime
 
 from aiogram import F, Router
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.types import CallbackQuery, InlineKeyboardMarkup
 
 from bot.callbacks import ChoiceCB, FunctionCB, ReleaseCB
-from bot.keyboards.common import choice_kb
+from bot.keyboards.common import button, choice_kb
 from bot.keyboards.menu import back_kb
 from bot.routers._common import busy_tap, confirm_expired, ensure_workers, resolve
 from bot.routers.accounts.proxies import proxies_busy_tap, rehome_now
@@ -32,10 +32,14 @@ async def offer_release(bot, chat_id, func):
             f"Его контакты ({people}) ждут решения: пока им никто не пишет.\n"
             "Если ограничение точно бессрочное (ответ @SpamBot выше), передайте их другим "
             "воркерам. Это не отменить. Кнопка действует сутки.",
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
-                text=f"📤 Передать контакты ({people})", callback_data=ReleaseCB(user_id=user_id).pack(),
-            )]]),
+            reply_markup=_release_kb(user_id, people),
         )
+
+
+def _release_kb(user_id: int, people: int) -> InlineKeyboardMarkup:
+    """📤 under its offer: a tap asks first (release)."""
+    return InlineKeyboardMarkup(inline_keyboard=[[button(f"📤 Передать контакты ({people})",
+                                                         ReleaseCB(user_id=user_id, people=people))]])
 
 
 async def offer_rehome(bot, chat_id, workspace):
@@ -60,21 +64,26 @@ async def offer_rehome(bot, chat_id, workspace):
     )
 
 
+def check_and_offer(bot, chat_id, workspace):
+    """The status check's job (JobManager.run's): every worker against @SpamBot, then the buttons for its permanently
+    restricted ones in `chat_id` — the button's, and the daily one's (bot/services/status_daily.py)."""
+    async def status(func, report):
+        await func.run(report, replies=True)
+        await offer_release(bot, chat_id, func)
+        await offer_rehome(bot, chat_id, workspace)
+    return status
+
+
 @router.callback_query(FunctionCB.filter(F.key == "status"))
 async def run_status(callback: CallbackQuery, pool: WorkerPool, functions: dict, manager: JobManager,
                      workspace: Workspace):
     if await busy_tap(callback, manager) or not await ensure_workers(callback, pool):
         return
 
-    async def status(func, report):
-        await func.run(report, replies=True)
-        await offer_release(callback.bot, callback.message.chat.id, func)
-        await offer_rehome(callback.bot, callback.message.chat.id, workspace)
-
     instance, bot_function = resolve(functions, "status")
     await manager.run(
-        callback.bot, callback.message.chat.id, pool, instance, bot_function, status,
-        "Проверка SpamBot…",
+        callback.bot, callback.message.chat.id, pool, instance, bot_function,
+        check_and_offer(callback.bot, callback.message.chat.id, workspace), "Проверка SpamBot…",
     )
 
 
@@ -84,8 +93,20 @@ STALE_CHECK = f"Кнопка устарела: запустите «{title('stat
 # the worker's project, whichever the chat is in now (or none, after a restart): the button is 24 h old at most
 @router.callback_query(ReleaseCB.filter(), flags={"any_project": True})
 async def release(callback: CallbackQuery, callback_data: ReleaseCB, workspaces: Workspaces):
-    if confirm_expired(callback.message, BUTTON_TTL):
+    # the offer: a day from its check, however often its ✖️ was tapped; its «Да»: CONFIRM_TTL from being asked
+    if confirm_expired(callback.message, BUTTON_TTL, sent=True) or \
+            (callback_data.step == "ok" and confirm_expired(callback.message)):
         await callback.answer(STALE_CHECK, show_alert=True)
+        return
+    if callback_data.step != "ok":  # it can't be undone: asked first, in the button's place; ✖️: the offer back
+        await callback.answer()
+        user, people = callback_data.user_id, callback_data.people
+        await callback.message.edit_reply_markup(reply_markup=_release_kb(user, people) if callback_data.step else
+                                                 InlineKeyboardMarkup(inline_keyboard=[[
+                                                     button("📤 Да, передать", ReleaseCB(user_id=user, people=people,
+                                                                                        step="ok")),
+                                                     button("✖️ Отмена", ReleaseCB(user_id=user, people=people,
+                                                                                  step="no"))]]))
         return
 
     storage, path, project = next(((workspace.pool.storage, path, workspace.project_id)

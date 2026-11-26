@@ -44,6 +44,7 @@ class TelegramReporter:
         self.progress = progress
 
         self.lines: list[str] = []
+        self.footer = ""  # the job's totals under its lines, once it is over (finish)
         self.message_id = None
         self._last = 0.0
         self._lock = asyncio.Lock()
@@ -78,11 +79,12 @@ class TelegramReporter:
     async def _flush(self, final=False, attempts=3):
         self._last = time.monotonic()
         header = render(self.header[:1000])  # a huge error text must leave room for the body
-        body = self._body(max(0, 4096 - _units(header) - 2))
+        footer = f"\n\n{self.footer}" if self.footer else ""  # the totals: the oldest lines give way to them
+        body = self._body(max(0, 4096 - _units(header) - _units(footer) - 2))
 
         try:
             edited = await self.bot.edit_message_text(
-                f"{header}\n\n{body}",
+                f"{header}\n\n{body}{footer}",
                 chat_id=self.chat_id,
                 message_id=self.message_id,
                 parse_mode="HTML",
@@ -121,8 +123,9 @@ class TelegramReporter:
             shown.append(text)
         return "\n".join(reversed(shown)) or "…"
 
-    def _build_report(self, summary: str) -> str:
-        lines = [render(summary[:1000]), f"📋 Задача: {render(self.job_label)}"]  # a huge error text, as in _flush
+    def _build_report(self) -> str:
+        """The job's totals, under its lines in its own message (its summary is the message's head)."""
+        lines = [f"📋 Задача: {render(self.job_label)}"]
         if self.workers is not None:
             lines.append(f"🤖 Воркеров: {self.workers}")
         if self.progress is not None and self.progress.ok:
@@ -134,21 +137,14 @@ class TelegramReporter:
         return "\n".join(lines)
 
     async def finish(self, summary: str):
+        """The job is over: its message says so — the summary on top, its totals under its lines, ⬅️ (final_markup) in
+        place of 📊 / ⏹ —, one message, not a second one under it."""
         async with self._lock:
             self.header = summary
-            self.reply_markup = None  # drop the Stop button once the job is over
+            ran = self._started is not None  # a job actually ran: its totals and its way back
+            self.footer = self._build_report() if ran else ""
+            self.reply_markup = self.final_markup if ran else None  # the Stop button dropped
             if self._pending is not None:
                 self._pending.cancel()
                 self._pending = None
             await self._flush(final=True)
-
-        if self._started is not None:  # a job actually ran: send a separate report + menu
-            try:
-                await self.bot.send_message(
-                    self.chat_id,
-                    self._build_report(summary),
-                    parse_mode="HTML",
-                    reply_markup=self.final_markup,
-                )
-            except Exception:
-                pass

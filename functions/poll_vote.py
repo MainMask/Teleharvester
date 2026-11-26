@@ -51,10 +51,10 @@ class PollVoteFunc(TelethonFunction):
         results = await self.run_sequential(
             lambda session, report: self.vote(session, channel, post_id, option_number, report, comment),
             report,
-            pause="delay",
+            pause="worker_gap",
         )
 
         # no ok/error keyword: the per-account lines above are what the job summary counts
-        await report(f"Итого: {sum(results)}/{len(self.sessions)} аккаунтов")
+        await report(f"Итого: {sum(results)}/{len(self.sessions)} воркеров")
 
         

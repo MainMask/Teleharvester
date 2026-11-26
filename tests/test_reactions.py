@@ -40,7 +40,7 @@ class TestCommentLinks:
         from functions.reactions import ReactionsFunc
 
         session = self._S()
-        fn = ReactionsFunc(Storage(), ns(delay=[0]))
+        fn = ReactionsFunc(Storage(), ns(delay=[0], worker_gap=[0]))
         _, report = collect()
         asyncio.run(fn.set_reaction(session, "durov", 123, report, reaction="👍", comment=45))
         (request,) = session.requests
@@ -50,7 +50,7 @@ class TestCommentLinks:
         from functions.reactions import ReactionsFunc
 
         session = self._S(linked=None)
-        fn = ReactionsFunc(Storage(), ns(delay=[0]))
+        fn = ReactionsFunc(Storage(), ns(delay=[0], worker_gap=[0]))
         msgs, report = collect()
         asyncio.run(fn.set_reaction(session, "durov", 123, report, reaction="👍", comment=45))
         assert session.requests == [] and "нет чата обсуждения" in msgs[-1]
@@ -59,7 +59,7 @@ class TestCommentLinks:
         from functions.reactions import ReactionsFunc
 
         session = self._S()
-        fn = ReactionsFunc(Storage(), ns(delay=[0]))
+        fn = ReactionsFunc(Storage(), ns(delay=[0], worker_gap=[0]))
         _, report = collect()
         asyncio.run(fn.set_reaction(session, "durov", 123, report, reaction="👍"))
         (request,) = session.requests
@@ -79,7 +79,7 @@ class TestHeartReaction:
             async def __call__(self, request):
                 sent.append(request.reaction[0].emoticon)
 
-        fn = ReactionsFunc(Storage(), ns(delay=[0]))
+        fn = ReactionsFunc(Storage(), ns(delay=[0], worker_gap=[0]))
         _, report = collect()
         asyncio.run(fn.set_reaction(_S(), "chan", 1, report, reaction="❤️"))
         assert sent == ["❤"]
@@ -88,7 +88,7 @@ class TestHeartReaction:
 def test_a_reaction_set_or_taken_off():
     from functions.reactions import ReactionsFunc
 
-    fn = ReactionsFunc(Storage(), ns(delay=[0]))
+    fn = ReactionsFunc(Storage(), ns(delay=[0], worker_gap=[0]))
     fn.sessions = [Session("A")]
     msgs, report = collect()
     asyncio.run(fn.run("t.me/chan/5", "🔥", report))
@@ -139,7 +139,7 @@ class TestPostLink:
 
         m, state = Message("t.me/chan/5"), _State()
         asyncio.run(activity.poll_link(m, state, ns(workers=[]), {}))  # no free worker: the number typed
-        assert state.data["link"] == "t.me/chan/5" and "Варианты не прочитаны" in m.texts[0]
+        assert state.data["link"] == "t.me/chan/5" and "Варианты не прочитаны" in m.sent[0].texts[-1]
 
 
 def test_a_poll_option_beyond_the_poll_s_is_asked_again():
@@ -173,7 +173,8 @@ def test_the_poll_s_options_are_offered_as_buttons(monkeypatch):
     monkeypatch.setattr(activity, "borrow", borrow)
     msg, state = Message("https://t.me/chan/5"), State()
     asyncio.run(activity.poll_link(msg, state, _poll_pool(), {"PollVoteFunc": _Poll}))
-    text, markup = msg.answers[0]
+    assert msg.answers[0][0].startswith("⏳ Читаю варианты опроса")  # said at once: it takes up to a minute
+    text, markup = msg.sent[0].edits[-1]  # the question in its place
     labels = [b.text for row in markup.inline_keyboard for b in row]
     assert state.state == PollVote.option and labels[:2] == ["1. Да", "2. Нет"] and labels[-1] == "✖️ Отмена"
     assert len(labels[2]) <= 43
@@ -206,7 +207,7 @@ def test_an_older_poll_s_option_is_not_voted_in_another_poll(monkeypatch):
     monkeypatch.setattr(activity, "borrow", borrow)
     old, state = Message("https://t.me/chan/5"), State()
     asyncio.run(activity.poll_link(old, state, _poll_pool(), {"PollVoteFunc": _Poll}))
-    stale = ChoiceCB.unpack(old.answers[0][1].inline_keyboard[2][0].callback_data)  # «Может быть» of post 5
+    stale = ChoiceCB.unpack(old.sent[0].edits[-1][1].inline_keyboard[2][0].callback_data)  # «Может быть» of post 5
     asyncio.run(activity.poll_link(Message("https://t.me/chan/9"), state, _poll_pool(), {"PollVoteFunc": _Poll}))
 
     class _Manager:
@@ -226,7 +227,7 @@ def test_a_poll_that_can_t_be_read_asks_the_option_s_number():
 
     msg, state = Message("https://t.me/chan/5"), State()
     asyncio.run(activity.poll_link(msg, state, _poll_pool(busy=True), {}))
-    text, _ = msg.answers[0]
+    text, _ = msg.sent[0].edits[-1]
     assert state.state == PollVote.option and text.startswith("ℹ️ Варианты не прочитаны: все воркеры сейчас заняты")
 
 
@@ -255,7 +256,7 @@ class TestPollVote:
         storage = types.SimpleNamespace(sessions=list(sessions), ainitialize_session=ainitialize_session,
                                         get_session_path=lambda session: None)
         from functions.poll_vote import PollVoteFunc
-        fn = PollVoteFunc(storage, types.SimpleNamespace(delay=[0]))
+        fn = PollVoteFunc(storage, types.SimpleNamespace(delay=[0], worker_gap=[0]))
         reports = []
 
         async def report(msg):
@@ -267,9 +268,9 @@ class TestPollVote:
     def test_success_is_reported(self):
         reports = self._run([self._Session(), self._Session()])
         assert sum(m == "[Acc] проголосовал" for m in reports) == 2
-        assert "Итого: 2/2 аккаунтов" in reports
+        assert "Итого: 2/2 воркеров" in reports
 
     def test_error_is_reported(self):
         reports = self._run([self._Session(error=RuntimeError("boom"))])
         assert "[Acc] не проголосовал: boom" in reports
-        assert "Итого: 0/1 аккаунтов" in reports
+        assert "Итого: 0/1 воркеров" in reports

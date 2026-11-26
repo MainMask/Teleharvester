@@ -99,6 +99,15 @@ def test_lists_members_skipping_bots_deleted_and_self(fake, tmp_path):
     assert path.name == "grp_participants_members.parquet"
 
 
+def test_a_member_s_premium_is_kept(fake, tmp_path):
+    premium = _user(1)
+    premium.premium = True
+    fake.chats = {"@grp": ([premium, _user(5)], 2, {})}
+    path, _ = _run(tmp_path, ["@grp"])
+    rows = {r["user_id"]: r for r in parquet_db.load(str(path))}
+    assert rows[1]["premium"] is True and rows[5]["premium"] is False
+
+
 def test_name_search_fills_in_past_the_listing_limit(fake, tmp_path):
     # the plain listing stops at 2 of 4; searching names reaches the rest (dupes ignored)
     fake.chats = {"@big": ([_user(1), _user(2)], 4,

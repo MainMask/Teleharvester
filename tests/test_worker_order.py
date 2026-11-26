@@ -11,6 +11,7 @@ from telethon.sessions import StringSession
 from telethon.sync import TelegramClient
 
 from bot.services.delegation import HostActionBlocked, WorkerPool
+from modules import flood_quarantine
 from modules.registry import BOT_FUNCTIONS_BY_KEY, RISKY, SAFE
 from modules.storages.sessions_storage import SessionsStorage
 from modules.types.account_settings import AccountSettings
@@ -256,9 +257,14 @@ def _client():
     return TelegramClient(StringSession(), 1, "x")
 
 
+def _proxied(proxy="socks5://1.2.3.4:1080"):
+    """A .jsession's stored state as WorkerPool.has_proxy reads it."""
+    return types.SimpleNamespace(account=types.SimpleNamespace(proxy=proxy))
+
+
 class _Pool(WorkerPool):
     def __init__(self, workers):
-        super().__init__(None)
+        super().__init__(types.SimpleNamespace(get_session_path=lambda client: None))
         self._workers = list(workers)
 
     @property
@@ -294,7 +300,8 @@ class TestWorkerPool:
     def _pool_of(*paths):
         clients = [_client() for _ in paths]
         by_id = dict(zip(map(id, clients), paths))
-        storage = types.SimpleNamespace(sessions=clients, get_session_path=lambda c: by_id.get(id(c)))
+        storage = types.SimpleNamespace(sessions=clients, get_session_path=lambda c: by_id.get(id(c)),
+                                        jsessions_paths={path: _proxied() for path in paths})
         return WorkerPool(storage), clients
 
     def test_a_scraping_worker_is_left_out_of_jobs(self):
@@ -311,7 +318,7 @@ class TestWorkerPool:
         assert asyncio.run(pool.run(instance, BOT_FUNCTIONS_BY_KEY["pm"], factory, report)) is True
         assert seen == [([other], [other])] and pool.in_job == []
         assert instance.on_hold == [scraping]  # on hold, not gone: a mailing keeps its people for it
-        assert messages == ["ℹ️ Воркер Ann (@a) занят скрапом — задача идёт без него."]
+        assert messages == ["ℹ️ Воркер Ann (@a) занят парсингом — задача идёт без него."]
 
     def test_a_risky_job_waits_when_the_only_worker_is_scraping(self):
         pool, _ = self._pool_of("sessions/a.jsession")
@@ -325,7 +332,97 @@ class TestWorkerPool:
             ran.append(True)
 
         assert asyncio.run(pool.run(types.SimpleNamespace(), BOT_FUNCTIONS_BY_KEY["pm"], factory, report)) is False
-        assert ran == [] and "занят скрапом" in messages[0]
+        assert ran == [] and "занят парсингом" in messages[0]
+
+    def test_a_quarantined_worker_is_left_out_of_jobs(self):
+        pool, (resting, other) = self._pool_of("sessions/a.jsession", "sessions/b.jsession")
+        for _ in range(flood_quarantine.COUNT):
+            flood_quarantine.record("sessions/a.jsession")
+        instance, messages, seen = types.SimpleNamespace(sessions=None), [], []
+
+        async def report(text):
+            messages.append(text)
+
+        async def factory(f):
+            seen.append(f.sessions)
+
+        assert asyncio.run(pool.run(instance, BOT_FUNCTIONS_BY_KEY["pm"], factory, report)) is True
+        assert seen == [[other]]
+        assert instance.on_hold == [resting]  # on hold, not gone: its people wait for it
+        assert messages == ["🧊 Пропущено воркеров на отдыхе или карантине после флуда: 1."]
+
+    def test_a_worker_resting_after_a_flood_is_left_out_of_jobs(self):
+        pool, (resting, other) = self._pool_of("sessions/a.jsession", "sessions/b.jsession")
+        flood_quarantine.rest("sessions/a.jsession", 400)
+        instance, messages, seen = types.SimpleNamespace(sessions=None), [], []
+
+        async def report(text):
+            messages.append(text)
+
+        async def factory(f):
+            seen.append(f.sessions)
+
+        assert asyncio.run(pool.run(instance, BOT_FUNCTIONS_BY_KEY["pm"], factory, report)) is True
+        assert seen == [[other]] and instance.on_hold == [resting]
+        assert messages == ["🧊 Пропущено воркеров на отдыхе или карантине после флуда: 1."]
+
+    def test_a_risky_job_leaves_out_a_worker_with_no_proxy(self):
+        pool, (bare, other) = self._pool_of("sessions/a.jsession", "sessions/b.jsession")
+        pool.storage.jsessions_paths["sessions/a.jsession"] = _proxied(None)
+        instance, messages, seen = types.SimpleNamespace(sessions=None), [], []
+
+        async def report(text):
+            messages.append(text)
+
+        async def factory(f):
+            seen.append(f.sessions)
+
+        assert asyncio.run(pool.run(instance, BOT_FUNCTIONS_BY_KEY["pm"], factory, report)) is True
+        assert seen == [[other]] and instance.on_hold == [bare]  # its people wait for it
+        assert messages == ["🌐 Пропущено воркеров без прокси: 1 — с IP сервера рискованные задачи не идут."]
+
+    def test_a_risky_job_waits_when_no_worker_has_a_proxy(self):
+        pool, _ = self._pool_of("sessions/a.session")
+        del pool.storage.jsessions_paths["sessions/a.session"]  # a .session worker keeps no proxy
+        messages, ran = [], []
+
+        async def report(text):
+            messages.append(text)
+
+        async def factory(f):
+            ran.append(True)
+
+        assert asyncio.run(pool.run(types.SimpleNamespace(), BOT_FUNCTIONS_BY_KEY["pm"], factory, report)) is False
+        assert ran == [] and "нет прокси" in messages[0]
+
+    def test_a_safe_job_runs_on_a_worker_with_no_proxy(self):
+        pool, (bare,) = self._pool_of("sessions/a.jsession")
+        pool.storage.jsessions_paths["sessions/a.jsession"] = _proxied(None)
+        seen = []
+
+        async def report(text):
+            pass
+
+        async def factory(f):
+            seen.append(f.sessions)
+
+        assert asyncio.run(pool.run(types.SimpleNamespace(), BOT_FUNCTIONS_BY_KEY["bio"], factory, report)) is True
+        assert seen == [[bare]]
+
+    def test_a_risky_job_waits_when_every_worker_is_quarantined(self):
+        pool, _ = self._pool_of("sessions/a.jsession")
+        for _ in range(flood_quarantine.COUNT):
+            flood_quarantine.record("sessions/a.jsession")
+        messages, ran = [], []
+
+        async def report(text):
+            messages.append(text)
+
+        async def factory(f):
+            ran.append(True)
+
+        assert asyncio.run(pool.run(types.SimpleNamespace(), BOT_FUNCTIONS_BY_KEY["pm"], factory, report)) is False
+        assert ran == [] and "карантине" in messages[0] and "парсинг" not in messages[0]
 
     def test_a_worker_is_busy_while_its_job_runs_and_not_after(self):
         pool, _ = self._pool_of("sessions/a.jsession")

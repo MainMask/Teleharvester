@@ -14,7 +14,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from datetime import date, datetime, timedelta, timezone
 
-from modules import atomic_file, json_file, outreach, restricted_workers, scraped_files
+from modules import atomic_file, json_file, outreach, restricted_workers, scraped_files, stop_list
 from modules.registry import ADD_CHANNELS, emojis, menu_path, title
 from modules.storages.sessions_storage import SessionsStorage
 from scraper.datafiles import read_attrs
@@ -30,7 +30,7 @@ MAX_NAME = 40  # a project's name is a button label and a file name prefix
 DEFAULT_ICON = "📁"  # before a project's name, unless it has its own (🛠 Управление → 🎨 Значок)
 # what the bot marks a project's line with: ⚠️ a risky screen (screens.title_line), ⏸ an interrupted scrape
 # (project_card.label) — as an icon, it would read as one of them
-MARKERS = {"⚠": "так бот помечает рискованные экраны", "⏸": "так бот помечает незавершённый скрап"}
+MARKERS = {"⚠": "так бот помечает рискованные экраны", "⏸": "так бот помечает незавершённый парсинг"}
 TOPUP_OVERLAP = timedelta(days=7)  # a top-up re-reads its last week: late comments and reactions under it
 
 
@@ -179,7 +179,7 @@ def rename(old: str, new: str) -> tuple[Project, int]:
         raise ValueError(problem)
     if home(project) in scraped_files.scrape_markers():  # the bot's scrape (running, or continued
         # after its restart) writes the old name's files
-        raise ValueError("по проекту идёт скрап бота (или бот продолжит его после перезапуска) — "
+        raise ValueError("по проекту идёт парсинг бота (или бот продолжит его после перезапуска) — "
                          "переименуйте, когда он закончится")
     moves = [(path, path.with_name(new + path.name[len(old):])) for path in scraped_files.project_entries(old)]
     # a case-only rename on a case-insensitive disk (macOS) finds the file itself under the new name
@@ -255,7 +255,7 @@ def as_username(line: str) -> str | None:
     return f"@{found[1]}" if found else None
 
 
-def _recipient(line: str) -> str | None:
+def recipient(line: str) -> str | None:
     """The line as "@username" or "+digits" (the mailing resolves a number as a contact); None if it is neither."""
     line = line.strip()
     if username := as_username(line):
@@ -273,12 +273,12 @@ def add_to_list(name: str, lines: list[str]) -> tuple[int, int, int]:
     known = {recipient.casefold() for recipient in current}
     added, skipped = [], 0
     for line in filter(str.strip, lines):  # a blank line is no recipient, nor a bad one
-        recipient = _recipient(line)
-        if recipient is None:
+        person = recipient(line)
+        if person is None:
             skipped += 1
-        elif recipient.casefold() not in known:
-            known.add(recipient.casefold())
-            added.append(recipient)
+        elif person.casefold() not in known:
+            known.add(person.casefold())
+            added.append(person)
     if added:  # whole or not at all: a mailing may read it meanwhile
         path.parent.mkdir(parents=True, exist_ok=True)
         atomic_file.write(path, "".join(f"{recipient}\n" for recipient in current + added))
@@ -293,7 +293,8 @@ NO_CHANNELS_TEXT = f"У проекта нет каналов — добавьт�
 
 
 # the card's buttons that need the project's data (missing): the bot's card checks them first
-MISSING_CHECKED = ("scrape", "topup", "addcontacts", "pmmailing", "followup", "exportbase", "verify", "analysis")
+MISSING_CHECKED = ("scrape", "topup", "addcontacts", "pmmailing", "followup", "exportbase", "verify", "analysis",
+                   "delete")
 NO_SENDS = f"Дожимать пока некого: сначала «{title('pmmailing')}» — дожим пишет тем, кто на неё не ответил."
 
 
@@ -305,6 +306,8 @@ def missing(project: Project, what: str) -> str | None:
         if project.channels or unfinished(project.name) is not None:
             return None
         return NO_CHANNELS_TEXT
+    if what == "delete" and (count := len(account_files(sessions_dir(project)))):  # remove's refusal, said first
+        return f"Проект с аккаунтами не удалить: их {count} — сначала перенесите их: {menu_path('move')}."
     if what == "followup":  # whom the mailing wrote to: its outreach log (modules/outreach.py)
         return None if os.path.exists(os.path.join(home(project), outreach.SENDS_NAME)) else NO_SENDS
     kinds = {label.partition(" ")[0] for _, label in scraped_files.project_files(
@@ -485,7 +488,7 @@ def move_account(path: str, target_dir: str) -> str:
     has a file of that name or the same account in another file (it would not load: SessionsStorage skips a
     second one). The caller takes it out of its live pool first, and checks it is not busy."""
     if scraped_files.unfinished_scrape(path):
-        raise ValueError("на аккаунте незавершённый скрап — сначала завершите его")
+        raise ValueError("на аккаунте незавершённый парсинг — сначала завершите его")
     target = os.path.join(target_dir, os.path.basename(path))
     if os.path.exists(target):
         raise ValueError(f"там уже есть {os.path.basename(path)}")
@@ -499,23 +502,62 @@ def move_account(path: str, target_dir: str) -> str:
     return target
 
 
+def _homes() -> list[str]:
+    """Every project's folder on disk — as the logs are, not projects.json: a deleted project's people were written
+    to all the same."""
+    return [os.path.join(PROJECTS_DIR, name) for name in os.listdir(PROJECTS_DIR)] if os.path.isdir(PROJECTS_DIR) \
+        else []
+
+
 def written_elsewhere(project_home: str, days: int, now: datetime | None = None) -> dict:
     """Whom another project's mailing or follow-up wrote to within the last `days` ([limits] cross_project_days; 0:
     none): {"<user_id>": {"username"}}, as stop_list.drop takes them — one person is written to by one project at a
     time, not by two in a row."""
-    if days <= 0 or not os.path.isdir(PROJECTS_DIR):
+    if days <= 0:
         return {}
     since = ((now or datetime.now()) - timedelta(days=days)).strftime(outreach.TIME_FORMAT)
     own = os.path.abspath(project_home)
     found = {}
-    for name in os.listdir(PROJECTS_DIR):
-        other = os.path.join(PROJECTS_DIR, name)
+    for other in _homes():
         if os.path.abspath(other) == own:
             continue
         for send in outreach.sends(other):
             if send["at"] >= since:
                 found[str(send["user"])] = {"username": send.get("username")}
     return found
+
+
+def refused_anywhere() -> dict:
+    """Whom any project's worker has marked a refusal from («не интересно»: outreach.refused_pairs; one taken off ↩️
+    not): {"<user_id>": {"username", "at": the latest refusal}}, as stop_list.drop takes them — no project writes to
+    them again."""
+    found = {}
+    for home in _homes():
+        names = outreach.usernames(home)
+        for pair, at in outreach.refusals(home).items():
+            entry = found.setdefault(str(pair[1]), {"username": None, "at": at})
+            entry["username"] = names.get(pair) or entry["username"]
+            entry["at"] = max(entry["at"], at)
+    return found
+
+
+REFUSED = "refused"  # never_write's reason of one refused in a project: not on the stop list, counted with it
+
+
+def never_write() -> dict:
+    """Whom no mailing nor follow-up of any project writes to: the stop list and those refused in any project
+    (refused_anywhere, reason REFUSED), one on both once — {"<user_id>": entry} (🚫 Стоп-лист's, its count)."""
+    refused = {user: {**entry, "reason": REFUSED} for user, entry in refused_anywhere().items()}
+    return {**refused, **stop_list.load()}
+
+
+def unrefuse(user: int | str):
+    """The person's refusals taken off in every project (outreach.log_refusal's mark off, as ↩️ Не отказ): mailings
+    and follow-ups may write to them again."""
+    for home in _homes():
+        for worker, refused in outreach.refused_pairs(home):
+            if str(refused) == str(user):
+                outreach.log_refusal(home, worker, refused, on=False)
 
 
 def mailed(project_home: str, before: str | None = None) -> int:

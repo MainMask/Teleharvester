@@ -11,15 +11,15 @@ from aiogram.types import CallbackQuery, Message
 
 from bot.callbacks import ChoiceCB
 from bot.keyboards.common import cancel_kb, choice_kb
-from bot.routers._common import (MAX_RECIPIENTS_FILE_SIZE, back_answer, busy_step, confirm_expired,
-                                 read_text_document, require_text, typed_channels)
+from bot.routers._common import (ask_again, back_answer, busy_step, confirm_late, list_text,
+                                 require_text, typed_channels)
 from bot.routers.projects import views
 from bot.services.jobs import busy
-from bot.services.screens import head
+from bot.services.screens import fold, head
 from bot.services.workspaces import Workspaces
 from bot.states import Projects
 from modules import project_card, projects, scraped_files
-from modules.registry import ADD_CHANNELS, BASE, COLLECT, MANAGE, menu_path, title
+from modules.registry import ADD_CHANNELS, BASE, COLLECT, MANAGE, PROJECTS, title
 
 router = Router()
 
@@ -38,33 +38,34 @@ async def ask_channels(message: Message, state: FSMContext, project: projects.Pr
                 f"Новый список заменит текущий. {views.CHANNELS_ASK}")
         markup = views.channels_kb("edit")
     else:
-        text, markup = (f"{head(ADD_CHANNELS)} — у проекта нет каналов, без них скрап не запустить. "
+        text, markup = (f"{head(ADD_CHANNELS)} — у проекта нет каналов, без них парсинг не запустить. "
                         f"{views.CHANNELS_ASK}", cancel_kb(Projects.edit))
     await message.answer(text, parse_mode="HTML", reply_markup=markup)
 
 
 async def ask_rename(message: Message, state: FSMContext, project: projects.Project):
     await state.set_state(Projects.rename)
-    await message.answer(f"{head(title('rename'))} — пришлите новое имя проекта «{html.escape(project.name)}», его "
-                         "файлы переименуются вместе с ним:", parse_mode="HTML",
-                         reply_markup=cancel_kb(Projects.rename))
+    await message.edit_text(f"{head(title('rename'))} — пришлите новое имя проекта «{html.escape(project.name)}», "
+                            "его файлы переименуются вместе с ним:", parse_mode="HTML",
+                            reply_markup=cancel_kb(Projects.rename))
 
 
 async def ask_icon(message: Message, state: FSMContext, project: projects.Project):
     await state.set_state(Projects.icon)
-    await message.answer(f"{head(title('icon'))} — пришлите одно эмодзи для проекта «{html.escape(project.name)}», оно "
-                         f"встанет вместо {projects.DEFAULT_ICON} в списке, заголовках и уведомлениях. Сейчас: "
-                         f"{project.icon}. Эмодзи разделов бота не подойдут; {projects.DEFAULT_ICON} — вернуть как "
-                         "было.",
-                         parse_mode="HTML", reply_markup=cancel_kb(Projects.icon))
+    await message.edit_text(f"{head(title('icon'))} — пришлите одно эмодзи для проекта «{html.escape(project.name)}». "
+                            f"Сейчас: {project.icon}; {projects.DEFAULT_ICON} — вернуть как было.\n\n"
+                            + fold(f"Оно встанет вместо {projects.DEFAULT_ICON} в списке, заголовках и уведомлениях. "
+                                   "Эмодзи разделов бота не подойдут."),
+                            parse_mode="HTML", reply_markup=cancel_kb(Projects.icon))
 
 
 async def ask_upload(message: Message, state: FSMContext, project: projects.Project):
     await state.set_state(Projects.upload)
     await message.answer(
         f"{head(title('upload'))} — для проекта «{html.escape(project.name)}»: пришлите .txt файлом или вставьте — по "
-        "одному @username, ссылке t.me или номеру на строку. Он добавится к списку проекта, повторы не дублируются; "
-        f"рассылка «{title('pmmailing')}» предложит его кнопкой.", parse_mode="HTML",
+        "одному @username, ссылке t.me или номеру на строку.\n\n"
+        + fold(f"Он добавится к списку проекта, повторы не дублируются; «{title('pmmailing')}» предложит его кнопкой."),
+        parse_mode="HTML",
         reply_markup=cancel_kb(Projects.upload))
 
 
@@ -74,8 +75,8 @@ async def confirm_delete(message: Message, state: FSMContext, project: projects.
     token = secrets.token_hex(4)
     await state.update_data(delete_name=project.name, delete_token=token)
     await message.edit_text(  # in 🛠's place: ✖️ brings it back
-        f"{head(title('delete'))} проект «{html.escape(project.name)}»? Файлы скрапа останутся в "
-        f"{scraped_files.BASES_DIR}. Проект с аккаунтами не удаляется — сначала перенесите их ({menu_path('move')}).",
+        f"{head(title('delete'))} проект «{html.escape(project.name)}»? Файлы парсинга останутся на сервере — из них "
+        f"можно снова сделать проект: {PROJECTS} → «{views.FROM_SCRAPE}».",
         parse_mode="HTML",
         reply_markup=choice_kb("prj_del", [("🗑 Да, удалить", f"y{token}"), ("✖️ Отмена", f"n{token}")],
                                 widths=(2,)))
@@ -94,8 +95,8 @@ async def offer_clear(message: Message, state: FSMContext, project: projects.Pro
     token = secrets.token_hex(4)
     await state.update_data(clear_name=project.name, clear_token=token)
     await message.edit_text(
-        f"{head(title('clearbase'))} в проекте «{html.escape(project.name)}»? Файл уйдёт в "
-        f"{scraped_files.BASES_DIR}/{html.escape(project.name)}_previous/ — оттуда его можно вернуть (до следующего "
+        f"{head(title('clearbase'))} в проекте «{html.escape(project.name)}»? Файл уйдёт в архив проекта на сервере "
+        f"(<code>{html.escape(project.name)}_previous</code>) — оттуда его можно вернуть (до следующего "
         f"«{title('topup')}»). «{title('pmmailing')}» и «{title('addcontacts')}» его больше не увидят.",
         parse_mode="HTML",
         reply_markup=choice_kb("prj_clr", [*((f"🧹 {CLEAR_LABELS[what]} · {counts[what]}", f"{what}.{token}")
@@ -111,8 +112,10 @@ async def project_edit(message: Message, state: FSMContext, workspaces: Workspac
         await save_channels(message, state, workspaces, channels)
 
 
-async def save_channels(message: Message, state: FSMContext, workspaces: Workspaces, channels: list[str]):
-    """The current project gets `channels` in place of its own (none: `[]`, by its button), then 📥 Сбор."""
+async def save_channels(message: Message, state: FSMContext, workspaces: Workspaces, channels: list[str],
+                        edit: bool = False):
+    """The current project gets `channels` in place of its own (none: `[]`, by its button), then 📥 Сбор — `edit`: in
+    the prompt's place (📭's)."""
     project = await views.current(message, state, workspaces)
     if project is None:
         return
@@ -123,22 +126,14 @@ async def save_channels(message: Message, state: FSMContext, workspaces: Workspa
         await back_answer(message, f"⚠️ Не сохранено: {err}", COLLECT, project.id)
         return
     await views.show_done(message, state, project, COLLECT,
-                          f"✅ Каналы сохранены: {len(channels)}." if channels else "✅ Каналы убраны.")
+                          f"✅ Каналы сохранены: {len(channels)}." if channels else "✅ Каналы убраны.", edit=edit)
 
 
 @router.message(Projects.upload)
 async def project_upload(message: Message, state: FSMContext, workspaces: Workspaces):
-    if message.document is not None:
-        if not (message.document.file_name or "").lower().endswith(".txt"):
-            await message.answer("Нужен .txt файл или список текстом. Пришлите ещё раз:")
-            return
-        text = await read_text_document(message, MAX_RECIPIENTS_FILE_SIZE)
-        if text is None:
-            return
-    else:
-        text = await require_text(message)
-        if text is None:
-            return
+    text = await list_text(message)
+    if text is None:
+        return
     project = await views.current(message, state, workspaces)
     if project is None:
         return
@@ -149,7 +144,7 @@ async def project_upload(message: Message, state: FSMContext, workspaces: Worksp
         await back_answer(message, f"⚠️ Список не сохранён: {err}", BASE, project.id)
         return
     if added == 0 and total == 0:  # nothing it could take: asked again
-        await message.answer("Ни одного @username, ссылки t.me или номера в списке. Пришлите ещё раз:")
+        await ask_again(message, "Ни одного @username, ссылки t.me или номера в списке. Пришлите ещё раз:")
         return
     note = f" Пропущено строк: {skipped} — не @username, не ссылка t.me и не номер." if skipped else ""
     await views.show_done(message, state, project, BASE,
@@ -173,7 +168,7 @@ async def project_rename(message: Message, state: FSMContext, workspaces: Worksp
         await busy_step(message, running, MANAGE, "пришлите имя ещё раз")
         return
     if problem := projects.rename_problem(old, new, items):
-        await message.answer(f"Не подходит: {problem}. Пришлите другое имя:")
+        await ask_again(message, f"Не подходит: {problem}. Пришлите другое имя:")
         return
     try:
         project, moved = projects.rename(old, new)
@@ -197,7 +192,7 @@ async def project_icon(message: Message, state: FSMContext, workspaces: Workspac
     if project is None:
         return
     if problem := projects.icon_problem(icon):
-        await message.answer(f"Не подходит: {html.escape(problem)}. Пришлите другое:")
+        await ask_again(message, f"Не подходит: {html.escape(problem)}. Пришлите другое:")
         return
     try:
         project = projects.set_icon(project.name, icon)
@@ -216,8 +211,7 @@ async def project_clear(callback: CallbackQuery, callback_data: ChoiceCB, state:
     project = await views.find(callback, state, data.get("clear_name") if token == data.get("clear_token") else None)
     if project is None:
         return
-    if what != "no" and confirm_expired(callback.message):
-        await callback.answer(f"Подтверждение устарело — нажмите «{title('clearbase')}» заново.", show_alert=True)
+    if what != "no" and await confirm_late(callback, title('clearbase')):
         return
     scrapes = workspaces.open(callback.message.chat.id, project).scrapes
     if what != "no" and scrapes.active:  # its members list would add to the base cleared
@@ -245,8 +239,7 @@ async def project_delete(callback: CallbackQuery, callback_data: ChoiceCB, state
     project = await views.find(callback, state, data.get("delete_name") if current else None)
     if project is None:
         return
-    if answer == "y" and confirm_expired(callback.message):
-        await callback.answer(f"Подтверждение устарело — нажмите «{title('delete')}» заново.", show_alert=True)
+    if answer == "y" and await confirm_late(callback, title('delete')):
         return
     workspace = workspaces.get(project.id) if answer == "y" else None
     if workspace is not None and (running := next((slot for slot in workspace.slots if slot.active), None)):
@@ -262,5 +255,5 @@ async def project_delete(callback: CallbackQuery, callback_data: ChoiceCB, state
         await back_answer(callback.message, f"⚠️ Не удалено: {err}", MANAGE, project.id)
         return
     workspaces.remove(project.id)
-    await views.show_list(callback.message, state, note=f"✅ Проект «{project.name}» удалён, файлы скрапа на месте.",
+    await views.show_list(callback.message, state, note=f"✅ Проект «{project.name}» удалён, файлы парсинга на месте.",
                           edit=True)

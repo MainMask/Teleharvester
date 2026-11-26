@@ -74,7 +74,7 @@ class TestReportPeer:
             async def get_input_entity(self, peer):  # a private link's chat, from the cache
                 return peer
 
-        asyncio.run(ReportFunc(Storage(), ns(delay=[0])).report_step(_Session(), link, [1], "", b""))
+        asyncio.run(ReportFunc(Storage(), ns(delay=[0], worker_gap=[0])).report_step(_Session(), link, [1], "", b""))
         return sent[0]
 
     def test_a_post_link_reports_in_its_chat(self):
@@ -254,7 +254,7 @@ class TestReportCancelDuringConnect:
             return None
 
         instance = ns(step=step)
-        pool = ns(delegate=lambda inst: [_First()])
+        pool = ns(delegate=lambda inst, risky: [_First()])
         functions = {"ReportFunc": lambda: instance}
         msg = ns(text="-", chat=ns(id=7), answer=answer, bot=None)
         try:
@@ -342,7 +342,7 @@ class TestReportFlowHoldsItsWorkers:
             return ns(message_id=5)  # the options' message
 
         workers = [_First(), _First()]
-        pool = ns(delegate=lambda inst: workers, in_job=[])
+        pool = ns(delegate=lambda inst, risky: workers, in_job=[])
         msg = ns(text="-", chat=ns(id=7), answer=answer, bot=None)
         try:
             state = State({"link": "l", "ids": [1]})
@@ -379,7 +379,7 @@ class TestReportStepper:
 
     def test_replay_rest_reports(self):
         from functions.report import ReportFunc
-        fn = ReportFunc(Storage(), ns(delay=[0]))
+        fn = ReportFunc(Storage(), ns(delay=[0], worker_gap=[0]))
 
         called = []
 
@@ -438,10 +438,13 @@ class TestFinishLocksSlotDuringReplay:
             async def disconnect(self):
                 return None
 
-        class _ReportBot(Bot):
+        class _ReportBot(Bot):  # what the job's message says: sent, then edited to its end
             async def send_message(self, chat_id, text, **kw):
                 summaries.append(text)
                 return ns(message_id=1)
+
+            async def edit_message_text(self, text, **kw):
+                summaries.append(text)
 
         async def scenario():
             m = JobManager()
@@ -462,7 +465,7 @@ class TestFinishLocksSlotDuringReplay:
         assert active_during is True    # slot stayed held during replay_rest
         assert aborted == []            # on_abort didn't free it
         assert active_after is False    # freed once _finish returned
-        assert any("⏹ Остановлено: 🚩 На пост" in text for text in summaries)
+        assert any("⏹ Остановлено: 🚩 Жалоба на пост" in text for text in summaries)
 
 
 class TestSoftStop:
@@ -504,7 +507,7 @@ class TestSoftStop:
             async def get_me(self):
                 return ns(first_name=self.name)
 
-        fn = ReportFunc(ns(sessions=[], ainitialize_session=ctx), ns(delay=[0]))
+        fn = ReportFunc(ns(sessions=[], ainitialize_session=ctx), ns(delay=[0], worker_gap=[0]))
 
         async def replay(session, *a):
             done.append(session.name)
@@ -532,10 +535,13 @@ class TestSoftStop:
             async def disconnect(self):
                 return None
 
-        class _ReportBot(Bot):
+        class _ReportBot(Bot):  # what the job's message says: sent, then edited to its end
             async def send_message(self, chat_id, text, **kw):
                 summaries.append(text)
                 return ns(message_id=1)
+
+            async def edit_message_text(self, text, **kw):
+                summaries.append(text)
 
         async def scenario():
             m = JobManager()
@@ -545,7 +551,7 @@ class TestSoftStop:
             await _finish(_Inst(), flow, _ReportBot(), 1, m, ns(in_job=[]))
 
         asyncio.run(scenario())
-        assert any("✅ Готово: 🚩 На пост" in t for t in summaries)
+        assert any("✅ Готово: 🚩 Жалоба на пост" in t for t in summaries)
         assert not any("Остановлено" in t for t in summaries)
 
 
@@ -622,3 +628,22 @@ def test_bot_report_asks_the_numbers_for_a_chat_link_and_takes_them_typed():
     typed = Message(text="12, 13")
     asyncio.run(moderation.rm_ids(typed, state))
     assert state.data["ids"] == [12, 13] and typed.shown[0][0] == moderation.COMMENT_ASK
+
+
+def test_a_report_given_up_says_so_in_its_options_place(monkeypatch):
+    """✖️, /cancel or the inactivity timeout (on_abort): the options' message says the report is off, ⬅️ under it —
+    never left with options no tap can choose any more."""
+    from bot.routers import moderation
+
+    async def release(session):
+        pass
+
+    edited = []
+
+    async def edit_message_text(text, chat_id, message_id, reply_markup=None):
+        edited.append((text, chat_id, message_id, [b.text for row in reply_markup.inline_keyboard for b in row]))
+
+    monkeypatch.setattr(moderation, "release_client", release)
+    moderation._FLOWS[(7, 1)] = (ns(step=None), {"session": "w", "menu": 4}, [])
+    asyncio.run(moderation._abort((7, 1), ns(in_job=["w"]), ns(edit_message_text=edit_message_text), 3))
+    assert edited == [(moderation.CANCELLED, 7, 4, ["⬅️ 🚨 Жалобы"])] and (7, 1) not in moderation._FLOWS

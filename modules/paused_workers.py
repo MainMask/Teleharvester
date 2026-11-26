@@ -1,7 +1,7 @@
 """⏸ Workers paused by their numbers: one whose own last sends say no — too many of its people asked to stop, refused
 or never read it, ✈️ Автопилот's bars (outreach.worker_verdicts) — writes to no one: the mailing and the follow-up
 leave it out, its own people wait for it (as for one on hold); it still answers the replies. ▶️ Вернуть on its card
-(📋 Список) takes it back, its numbers counted afresh from then.
+(📋 Все аккаунты) takes it back, its numbers counted afresh from then.
 
 A project keeps them in its folder (paused_workers.json), by the worker's session file's name: {"at", "why"} while
 paused ("told": every admin told, bot/services/pause_alert.py), {"back": when} once taken back.

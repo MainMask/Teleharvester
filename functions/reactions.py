@@ -49,5 +49,5 @@ class ReactionsFunc(TelethonFunction):
             lambda session, report: self.set_reaction(session, peer, message_id, report,
                                                       reaction=reaction, comment=comment),
             report,
-            pause="delay",
+            pause="worker_gap",
         )

@@ -1,8 +1,7 @@
 """Offline tests for the rate-limit / account-rotation core in functions/base.
 
 These pin the behaviour the deep refactor must preserve: short flood-waits are
-waited out, exhausted accounts raise AccountLimited, and run_with_rotation retries
-the same item on the next account.
+waited out, and exhausted accounts raise AccountLimited.
 """
 
 import asyncio
@@ -21,8 +20,14 @@ from telethon.errors import (
     UserRestrictedError,
 )
 
+from telethon.tl.functions.account import UpdateUsernameRequest
+from telethon.tl.functions.channels import CreateChannelRequest, InviteToChannelRequest, JoinChannelRequest
+from telethon.tl.functions.messages import SendMessageRequest
+from telethon.tl.functions.photos import UploadProfilePhotoRequest
+
 from functions.base.base import AccountLimited, pick_seconds
 from functions.base.telethon import TelethonFunction
+from modules import flood_quarantine
 
 from fakes import Session, Storage, collect
 
@@ -69,6 +74,84 @@ class TestSafeCall:
         fn = _fn(["a"])
         with patch("functions.base.base.asyncio.sleep", new=_noop_sleep()), pytest.raises(AccountLimited):
             asyncio.run(fn.safe_call(make))
+
+    def test_the_third_wait_of_500_s_or_more_starts_a_quarantine(self):
+        async def make():
+            raise FloodWaitError(request=None, capture=500)
+
+        fn = _fn(["a"])
+        fn.storage.get_session_path = lambda session: f"sessions/{session}.jsession"
+        reasons = []
+        for hour in range(flood_quarantine.COUNT):  # each after the last one's rest
+            with pytest.raises(AccountLimited) as err, \
+                    patch("modules.flood_quarantine.time.time", return_value=hour * 3600):
+                asyncio.run(fn.safe_call(make, "a"))
+            reasons.append(str(err.value))
+
+        assert reasons[:-1] == ["флуд-лимит 500 с"] * (flood_quarantine.COUNT - 1)
+        assert "🧊 карантин до" in reasons[-1]
+        assert flood_quarantine.until("sessions/a.jsession", now=hour * 3600) is not None
+
+    def test_a_longer_wait_rests_the_worker_and_counts_once(self):
+        async def make():
+            raise FloodWaitError(request=None, capture=3000)
+
+        fn = _fn(["a"])
+        fn.storage.get_session_path = lambda session: f"sessions/{session}.jsession"
+        for _ in range(flood_quarantine.COUNT):  # the same wait, met by runs that had the worker before its rest
+            with pytest.raises(AccountLimited):
+                asyncio.run(fn.safe_call(make, "a"))
+
+        assert flood_quarantine.resting("sessions/a.jsession") is not None
+        assert flood_quarantine.until("sessions/a.jsession") is None
+
+    @pytest.mark.parametrize("request_, benched", [
+        (UpdateUsernameRequest("name"), False),  # the warmup's username: that method's wait alone
+        (UploadProfilePhotoRequest(), False),
+        (CreateChannelRequest("t", "a"), False),  # 📺
+        (SendMessageRequest("me", "hi"), True),  # a PM: the worker rests
+        (JoinChannelRequest("chat"), True),
+        (InviteToChannelRequest("chat", []), True),
+    ], ids=lambda value: type(value).__name__ if not isinstance(value, bool) else str(value))
+    def test_a_profile_s_long_wait_leaves_the_run_but_rests_the_worker_from_no_job(self, request_, benched):
+        async def make():
+            raise FloodWaitError(request=request_, capture=36000)
+
+        fn = _fn(["a"])
+        fn.storage.get_session_path = lambda session: f"sessions/{session}.jsession"
+        for _ in range(flood_quarantine.COUNT):
+            with pytest.raises(AccountLimited, match="флуд-лимит 36000 с"):
+                asyncio.run(fn.safe_call(make, "a"))
+
+        assert (flood_quarantine.resting("sessions/a.jsession") is not None) is benched
+        assert flood_quarantine.until("sessions/a.jsession") is None
+
+    def test_a_wait_waited_out_is_no_rest(self):
+        async def make():
+            raise FloodWaitError(request=None, capture=1)  # short, but never-ending
+
+        fn = _fn(["a"])
+        fn.storage.get_session_path = lambda session: f"sessions/{session}.jsession"
+        with patch("functions.base.base.asyncio.sleep", new=_noop_sleep()), pytest.raises(AccountLimited):
+            asyncio.run(fn.safe_call(make, "a"))
+
+        assert flood_quarantine.resting("sessions/a.jsession") is None
+
+    @pytest.mark.parametrize("error", [
+        FloodWaitError(request=None, capture=499),  # long enough to leave the run, not to count
+        SlowModeWaitError(request=None, capture=10_000),  # the chat's, not the account's
+    ], ids=lambda error: type(error).__name__)
+    def test_a_shorter_wait_or_a_slow_mode_does_not_count(self, error):
+        async def make():
+            raise error
+
+        fn = _fn(["a"])
+        fn.storage.get_session_path = lambda session: f"sessions/{session}.jsession"
+        for _ in range(flood_quarantine.COUNT):
+            with pytest.raises(AccountLimited):
+                asyncio.run(fn.safe_call(make, "a"))
+
+        assert flood_quarantine.until("sessions/a.jsession") is None
 
     @pytest.mark.parametrize("error", [
         PeerFloodError(request=None), UserDeactivatedBanError(request=None), UserRestrictedError(request=None),
@@ -125,67 +208,6 @@ class TestSafeCall:
             raise AssertionError("no AccountLimited")
 
 
-class TestRunWithRotation:
-    def test_rotates_to_next_account_on_limit(self):
-        # first account limits on the 2nd item; the 2nd account picks it up
-        attempts = []
-        limited_once = {"a"}
-
-        async def action(session, item):
-            attempts.append((session, item))
-            if session in limited_once and item == 2:
-                limited_once.discard(session)  # only limit once, on this item
-                raise AccountLimited("cap")
-
-        fn = _fn(["a", "b"])
-        with patch("functions.base.base.asyncio.sleep", new=_noop_sleep()):
-            asyncio.run(fn.run_with_rotation([1, 2, 3], action))
-
-        # item 2 is retried on "b" after "a" is limited; nothing is skipped
-        assert attempts == [("a", 1), ("a", 2), ("b", 2), ("b", 3)]
-
-    def test_stops_when_items_exhausted(self):
-        processed = []
-
-        async def action(session, item):
-            processed.append(item)
-
-        fn = _fn(["a", "b", "c"])
-        with patch("functions.base.base.asyncio.sleep", new=_noop_sleep()):
-            asyncio.run(fn.run_with_rotation([1, 2], action))
-
-        assert processed == [1, 2]  # finishes on "a", never touches "b"/"c"
-
-    @pytest.mark.parametrize("accounts, limited_on, processed", [
-        (["a", "b"], {1, 2, 3}, 0),  # every account limits at once: nothing through, the caller reports the rest
-        (["a", "b"], {2}, 1),        # "a" sends item 1, then both limit on item 2
-        (["a"], set(), 3),
-    ], ids=["exhausted", "partly", "all"])
-    def test_returns_how_many_items_went_through(self, accounts, limited_on, processed):
-        async def action(session, item):
-            if item in limited_on:
-                raise AccountLimited("cap")
-
-        fn = _fn(accounts)
-        with patch("functions.base.base.asyncio.sleep", new=_noop_sleep()):
-            assert asyncio.run(fn.run_with_rotation([1, 2, 3], action)) == processed
-
-    def test_delay_runs_between_items_but_not_after_the_last(self):
-        sleeps = []
-
-        async def sleep(seconds):
-            sleeps.append(seconds)
-
-        async def action(session, item):
-            pass
-
-        fn = _fn(["a"], delay=[5])
-        with patch("functions.base.base.asyncio.sleep", new=sleep):
-            asyncio.run(fn.run_with_rotation([1, 2, 3], action))
-
-        assert sleeps == [5, 5]  # 3 items -> 2 delays, none after the final item
-
-
 def _noop_sleep():
     async def sleep(_seconds):
         return None
@@ -217,11 +239,11 @@ class TestLiveDelay:
         from functions.reactions import ReactionsFunc
 
         slept = []
-        settings = ns(delay=[7])
+        settings = ns(worker_gap=[7])
 
         async def sleep(seconds):
             slept.append(seconds)
-            settings.delay = [3]  # changed in ⚙️ during the first pause
+            settings.worker_gap = [3]  # changed in ⚙️ during the first pause
 
         monkeypatch.setattr(base.base.asyncio, "sleep", sleep)
         fn = ReactionsFunc(Storage(), settings)

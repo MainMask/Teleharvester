@@ -78,20 +78,21 @@ class FollowupFunc(pmmailing.PmMailingFunc):
     async def send_one(self, session, recipient):
         me = await self.cached_me(session)
         account_key, name = str(me.id), me.first_name or ""
-        if self._limits.reached(account_key):
-            self._capped.add(id(session))  # out for today only: its people wait for it
-            raise AccountLimited(f"дневной лимит {self.settings.per_account_daily} исчерпан")
+        self.check_pm_day(session, account_key)
         if self._own.reached(account_key):
             self._capped.add(id(session))
-            raise AccountLimited(f"дневной лимит дожима {self.settings.followup_per_account_daily} исчерпан")
+            raise AccountLimited(f"дневной лимит дожима {self._own.cap_of(account_key)} исчерпан")
+        await self.rest_today(session)
 
         dialog = (await self._dialogs(session)).get(recipient["user_id"])
         reason = self._why_not(dialog)
+        if reason == NO_CHAT:  # deleted, or they blocked the worker: no worker of any project writes to them again
+            stop_list.add(recipient["user_id"], recipient.get("username"), stop_list.CLOSED)
+            reason += " — в 🚫 стоп-листе"
         if reason:
             await self._report(f"[{name}] пропущено: {self.recipient_label(recipient)} — {reason}")
             return SKIPPED
 
-        await self.pause_between_accounts(account_key, name)
         try:
             sent = await self._deliver(session, dialog.input_entity, self._content_for(recipient))
         except AccountLimited:

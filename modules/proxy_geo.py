@@ -212,23 +212,25 @@ async def ensure(home: str, before=None):
 
 def plan(accounts: dict, pool: list[Proxy], found: dict, busy=(), dead=()) -> dict:
     """Where the accounts go: `accounts` {path: (its country or None, its proxy or None)}, the ones on the pool;
-    `found` {proxy.key(): country or None} (countries). The ones on a proxy of another country, or on none (of a
-    known country, not `busy`), give their places up, then each takes the least used proxy of its country with a
-    place free;
-    one with none goes back to its proxy (or, taken meanwhile, to any with a place) and is told among "unmatched".
+    `found` {proxy.key(): country or None} (countries). The ones on a proxy of another country (of a known
+    country), or on none (of any, not `busy`), give their places up, then each takes the least used proxy of its
+    country with a place free;
+    one with none goes back to its proxy (or, taken meanwhile or on none, to any with a place: a proxy of another
+    country is better than the server's IP) and is told among "unmatched" — its country's proxies wanted, it moves
+    onto one once there is —, or among "unplaced" when no proxy has a place.
     So two accounts on each other's country's proxies, both full, change places. No one goes onto a `dead` proxy
     (its key: no answer at its last check, proxy_status.dead), and one on a dead proxy of its country moves off it
     onto a live one of its country with a place — never onto another country's: else it stays, among "stranded".
-    Returns {"moves": {path: Proxy}, "unmatched": Counter(country), "busy": [paths], "stranded": [paths]}."""
+    Returns {"moves": {path: Proxy}, "unmatched": Counter(country), "unplaced": Counter(country), "busy": [paths],
+    "stranded": [paths]}."""
     keys = {proxy.key() for proxy in pool}
     load = Counter(proxy.key() for _, proxy in accounts.values() if proxy is not None and proxy.key() in keys)
 
     def misplaced(path):
-        """Of a known country, on no proxy, on a dead one or on one known to be of another: one whose proxy's
-        country could not be told may well be on its own — not moved for it."""
+        """On no proxy (of any country, or none known), or of a known country on a dead one or on one known to be
+        of another: one whose proxy's country could not be told may well be on its own — not moved for it."""
         country, proxy = accounts[path]
-        return bool(country) and (proxy is None or proxy.key() in dead
-                                  or found.get(proxy.key()) not in (None, country))
+        return proxy is None or bool(country) and (proxy.key() in dead or found.get(proxy.key()) not in (None, country))
 
     waiting = [path for path in sorted(accounts) if misplaced(path)]
     # the ones with no proxy last: they take only places left free, never one given up by an account that, finding
@@ -241,18 +243,21 @@ def plan(accounts: dict, pool: list[Proxy], found: dict, busy=(), dead=()) -> di
     def least(candidates):
         return min(candidates, key=lambda proxy: load[proxy.key()], default=None)
 
-    moves, unmatched = {}, Counter()
+    moves, unmatched, unplaced = {}, Counter(), Counter()
     for path in movable:
         country, old = accounts[path]
-        target = least(p for p in pool if found.get(p.key()) == country and p.key() not in dead
-                       and load[p.key()] < ACCOUNTS_PER_PROXY)
-        if target is None:
-            # one on a dead proxy of its own country is on its country's still: told among "stranded" only
-            unmatched[country] += old is None or found.get(old.key()) != country
-            if old is None or load[old.key()] < ACCOUNTS_PER_PROXY:
+        target = country and least(p for p in pool if found.get(p.key()) == country and p.key() not in dead
+                                   and load[p.key()] < ACCOUNTS_PER_PROXY)
+        if not target:
+            if old is not None and load[old.key()] < ACCOUNTS_PER_PROXY:
                 target = old
-            else:  # its place taken by one of the country: any place free (as many as were given up)
+            else:  # on none, or its place taken by one of the country: any place free (as many as were given up)
                 target = least(p for p in pool if p.key() not in dead and load[p.key()] < ACCOUNTS_PER_PROXY) or old
+            # one on a dead proxy of its own country is on its country's still: told among "stranded" only
+            if target is None:
+                unplaced[country] += 1
+            elif found.get(target.key()) != country or not country:
+                unmatched[country] += 1
         if target is not None:
             load[target.key()] += 1
         if (target and target.key()) != (old and old.key()):
@@ -260,29 +265,36 @@ def plan(accounts: dict, pool: list[Proxy], found: dict, busy=(), dead=()) -> di
     held = [path for path in waiting if path in busy]
     stranded = [path for path in sorted(accounts) if path not in held
                 and (proxy := moves.get(path, accounts[path][1])) is not None and proxy.key() in dead]
-    return {"moves": moves, "unmatched": +unmatched, "busy": held, "stranded": stranded}
+    return {"moves": moves, "unmatched": +unmatched, "unplaced": +unplaced, "busy": held, "stranded": stranded}
 
 
-ALL_MATCH = "🌍 Страны аккаунтов и прокси совпадают."  # report's when there was nothing to do or tell
+ALL_MATCH = "🌍 Страны воркеров и прокси совпадают."  # report's when there was nothing to do or tell
+
+
+def _by_country(counts: Counter) -> str:
+    """«🇷🇺 Россия — 2, ❔ — 1»: the accounts by their numbers' countries (❔: none known)."""
+    return ", ".join(f"{phone_countries.label(code)} — {count}" for code, count in Counter(counts).most_common())
 
 
 def report(result: dict, unknown: int) -> str:
     """What rebalance did, in a few lines; `unknown`: the pool's proxies whose country could not be told."""
-    if not (result["moves"] or result["unmatched"] or result["busy"] or result["stranded"] or unknown):
+    unplaced = result.get("unplaced", {})
+    if not (result["moves"] or result["unmatched"] or unplaced or result["busy"] or result["stranded"] or unknown):
         return ALL_MATCH
-    lines = [f"🌍 Прокси по странам: пересажено аккаунтов — {len(result['moves'])}."]
+    lines = [f"🌍 Прокси по странам: пересажено воркеров — {len(result['moves'])}."]
     if result["unmatched"]:
-        countries_ = ", ".join(f"{phone_countries.label(code)} — {count}"
-                               for code, count in result["unmatched"].most_common())
-        lines.append(f"⚠️ Нет свободного прокси своей страны: {countries_}. Эти аккаунты остались без прокси своей "
-                     f"страны — добавьте прокси этих стран: «{PROXIES}».")
+        lines.append(f"⚠️ На прокси другой страны: {_by_country(result['unmatched'])}. Желательно, чтобы страны "
+                     f"совпадали: добавьте прокси этих стран («{PROXIES}») — бот пересадит сам.")
+    if unplaced:
+        lines.append(f"⚠️ Остались без прокси: {_by_country(unplaced)} — свободных мест на прокси нет, добавьте прокси "
+                     f"(«{PROXIES}»).")
     if result["busy"]:
         lines.append(f"⏳ Заняты сейчас: {len(result['busy'])} — пересадятся в следующий раз.")
     if result["stranded"]:
-        lines.append(f"❌ На неотвечающих прокси остались: {len(result['stranded'])} акк. — нет свободного живого "
+        lines.append(f"❌ На неотвечающих прокси остались воркеров: {len(result['stranded'])} — нет свободного живого "
                      f"прокси их страны, добавьте прокси: «{PROXIES}».")
     if unknown:
-        lines.append(f"⚠️ Не удалось узнать страну прокси: {unknown} (не отвечает?) — аккаунты на них не трогаю, "
+        lines.append(f"⚠️ Не удалось узнать страну прокси: {unknown} (не отвечает?) — воркеров на них не трогаю, "
                      "проверю позже (через 6 ч).")
     return "\n".join(lines)
 

@@ -96,7 +96,7 @@ class TestBuildContent:
     def _message(self, bot, **kw):
         replies = []
         message = msg(bot=bot, **kw)
-        message.answer = lambda text: replies.append(text) or _noop()
+        message.answer = lambda text, **_: replies.append(text) or _noop()
         message._replies = replies
         return message
 
@@ -162,7 +162,7 @@ class TestGifSentAsAnimation:
             async def send_file(self, peer, path, **kw):
                 calls.append(kw)
 
-        async def safe_call(make):
+        async def safe_call(make, session=None):
             return await make()
 
         content = RichContent(text="", media=[MediaItem(path="a.mp4", animated=True)])

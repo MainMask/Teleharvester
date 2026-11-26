@@ -1,17 +1,18 @@
 import asyncio
+import math
 import os
 import random
 from datetime import datetime
 
 from telethon import types
 from telethon.errors import (
-    InputUserDeactivatedError, PeerIdInvalidError, UsernameInvalidError, UsernameNotOccupiedError,
+    InputUserDeactivatedError, PeerIdInvalidError, UserIsBlockedError, UsernameInvalidError, UsernameNotOccupiedError,
 )
 from telethon.tl.functions.users import GetRequirementsToContactRequest
 
 from functions.base import TelethonFunction
-from functions.base.base import SKIPPED, AccountLimited, pick_seconds
-from modules import contacts_ledger, json_file, outreach, parquet_db, paused_workers, rich_message
+from functions.base.base import SKIPPED, AccountLimited, SpamLimited
+from modules import contacts_ledger, json_file, outreach, parquet_db, paused_workers, rich_message, stop_list
 from modules.projects import MAILING_STATS, as_username
 from modules.account_limits import DailyCounter
 from modules.registry import ACCOUNT_LIST, menu_path
@@ -34,8 +35,25 @@ STATS_SAVE_EVERY = 25
 REQUIREMENTS_BATCH = 100
 
 GONE = "аккаунт удалён или недоступен, больше не пишу"
+CLOSED = "заблокировал воркера — в 🚫 стоп-листе, больше не пишем"
 GONE_SKIPPED = "Пропущено недоступных (удалены или нет такого username)"
-SKIP_ASK = "Пропустить тех, кому уже писали раньше?"  # bot/routers/mailing.py
+NO_PREMIUM = "нет Premium"  # a worker the Premium pass polled without it: passes its recipient on, unsaid
+SKIP_ASK = ("Кому писать: только тем, кому рассылка ещё не писала, или всем — и тем, кому уже "
+            "писали?")  # bot/routers/mailing.py
+
+
+class NightPause(AccountLimited):
+    """Outside outreach.FIRST_HOUR..LAST_HOUR: the run stops (_stop_night), its rest left for the next run."""
+
+
+def daytime() -> bool:
+    """Between outreach.FIRST_HOUR and LAST_HOUR, Moscow time: a stranger's message at night is reported as spam
+    sooner."""
+    return outreach.FIRST_HOUR <= datetime.now().hour < outreach.LAST_HOUR
+
+
+def night_line() -> str:
+    return f"🌙 Ночная пауза: люди получают сообщения с {outreach.FIRST_HOUR}:00 до {outreach.LAST_HOUR}:00 МСК"
 
 
 def gone(err) -> bool:
@@ -51,7 +69,10 @@ def gone(err) -> bool:
 class PmMailingFunc(TelethonFunction):
     """Mailing to PM (with stats)"""
 
+    turn_gap = "pm_gap"  # a worker's PMs spread over hours (the follow-up's too: its subclass)
     _run_id = None  # the outreach run its sends are logged under (run)
+    stopped = None  # what _stop_all said: the run stopped by its workers' restrictions (the launch tells every admin)
+    _night = False  # the run stopped for the night (_stop_night): its rest unsent, said there
     _variants = {}  # recipient key -> its variant in an A/B run (_assign: replaced, never changed in place)
 
     def load_stats(self):
@@ -101,8 +122,8 @@ class PmMailingFunc(TelethonFunction):
         return recipient
 
     async def _deliver(self, session, peer, content):
-        """The sent message (a list of them for an album)."""
-        return await rich_message.send(session, peer, content, self.safe_call, report=self._report)
+        """The sent message (a list of them for an album); its {a|b|…} variants each picked anew."""
+        return await rich_message.send(session, peer, rich_message.spin(content), self.safe_call, report=self._report)
 
     def _assign(self, recipients, content, content_b):
         """An A/B run's (`content_b`): each recipient's variant, half A and half B at random, before the queues are
@@ -183,7 +204,7 @@ class PmMailingFunc(TelethonFunction):
         when another worker may take this recipient at all: one of the shared queue."""
         if self._premium_pass or me.premium:
             return False
-        if not (isinstance(recipient, str) or id(recipient) in self._shared_ids):
+        if id(recipient) in self._own_ids or not (isinstance(recipient, str) or id(recipient) in self._shared_ids):
             return False  # the base owner's only, or a worker's own contact
         if not self.premium_candidates():
             return False
@@ -196,8 +217,16 @@ class PmMailingFunc(TelethonFunction):
         return [s for s in self._shared_sessions if id(s) not in self._out
                 and (id(s) not in self._me_cache or self._me_cache[id(s)].premium)]
 
+    @staticmethod
+    def check_daytime():
+        """NightPause outside daytime(). The run stops rather than sleeps till morning: asleep, it would hold the
+        project's job slot all night (🗓 the morning's @SpamBot check, ✈️ the autopilot and 🔥 the warmup wait for it)."""
+        if not daytime():
+            raise NightPause("ночь")
+
     async def send_tracked(self, session, recipient):
         """send_one, remembering the workers that ran out this run (no Premium pass for them)."""
+        self.check_daytime()
         try:
             return await self.send_one(session, recipient)
         except AccountLimited:
@@ -206,8 +235,9 @@ class PmMailingFunc(TelethonFunction):
 
     async def send_premium(self, session, recipient):
         """send_one for the Premium pass: a worker without Premium passes the recipient on."""
+        self.check_daytime()
         if not (await self.cached_me(session)).premium:
-            raise AccountLimited("нет Premium")
+            raise AccountLimited(NO_PREMIUM)
         return await self.send_one(session, recipient)
 
     async def premium_pass(self, report):
@@ -221,24 +251,135 @@ class PmMailingFunc(TelethonFunction):
             # a requirements check now takes the next of these, not the rest of their first queue
             self._positions.update({id(row): (recipients, i) for i, row in enumerate(recipients)
                                     if isinstance(row, dict)})
-            done = await self.run_with_rotation(recipients, self.send_premium, candidates)
-        if left := len(recipients) - done:
+
+            async def on_out(worker, err, queues):
+                if isinstance(err, NightPause):
+                    await self._stop_night(queues)
+                    return
+                if str(err) != NO_PREMIUM:  # one not polled before: the candidates kept it, its "no" is no news
+                    await report(f"[{self._name(worker)}] {err} — в Premium-проходе больше не пишет")
+                await self._count_block(worker, err, queues)
+
+            # in turn, pm_gap apart, as the run's first pass: never one Premium worker's burst of PMs
+            done = await self.run_in_turn([[candidates, recipients, 0]], self.send_premium, on_out)
+        # a stopped run said what went unsent
+        if (left := len(recipients) - done) and not (self.stopped or self._night):
             self._premium_only += left
             if candidates:
                 self.progress_drop(left)
             await report(f"Нет свободного Premium-воркера: {left} получателей «только Premium» не отправлены")
 
-    async def pause_between_accounts(self, account_key, name):
-        if account_key in self._active_accounts:
+    async def _interleaved(self, own, shared, sharing, report) -> tuple[int, int]:
+        """The run's sends, the workers in turn (run_in_turn): each takes its `own` queue (its contacts) first, then
+        the `shared` one if it is among `sharing`. One out (a cap, a flood, dead, frozen) says why and sends no more
+        this run: its own rest waits for it (a daily cap, a wait) or, gone for good, goes to the shared queue if
+        anyone takes it. Returns (processed, waiting)."""
+        queues = [[[worker], queue, 0] for worker, queue in own] + [[sharing, shared, 0]]
+        self._shared_sessions = list(sharing)
+        waiting = self._blocked = 0
+        # this many restricted in one run (its Premium pass too): its text or base burns accounts, the rest must not
+        # go on with it
+        self._spam_stop = max(2, math.ceil(len({id(w) for w, _ in own} | {id(w) for w in sharing}) / 4))
+
+        async def on_out(worker, err, queues):
+            nonlocal waiting
+            if isinstance(err, NightPause):
+                await self._stop_night(queues)
+                return
+            self._shared_sessions = [s for s in self._shared_sessions if s is not worker]
+            await report(f"[{self._name(worker)}] {err} — в этом запуске больше не пишет")
+            await self._count_block(worker, err, queues)
+            mine = next((queue for queue in queues[:-1] if queue[0][0] is worker), None)
+            if mine is None or mine[2] >= len(mine[1]):
+                return
+            rest, mine[2] = mine[1][mine[2]:], len(mine[1])
+            # a contact is that worker's own: another one would write to a stranger, so
+            # its people move only when it is out for good, not for a daily cap or a wait
+            gone = id(worker) not in self._capped and await self.worker_gone(worker, report)
+            if gone and self._shared_sessions:
+                queues[-1][1] = queues[-1][1] + rest
+                self._shared_ids.update(id(row) for row in rest)
+                self._own_ids.difference_update(id(row) for row in rest)
+                await report(f"Воркер выбыл: {len(rest)} его получателей переданы другим воркерам.")
+            else:  # waiting for it, or gone with no other worker to take them (the follow-up has none)
+                waiting += len(rest)
+                await report(f"Воркер выбыл: {len(rest)} его получателей в этом запуске не отправлены." if gone
+                             else f"{len(rest)} получателей ждут своего воркера до следующего запуска.")
+                self.progress_drop(len(rest))  # not this run: out of the total
+
+        processed = await self.run_in_turn(queues, self.send_tracked, on_out)
+        return processed, waiting
+
+    async def _count_block(self, worker, err, queues):
+        """A worker out by Telegram's restriction for spam: in the run's log (the guard and the pilot count it), and
+        the run stopped at its _spam_stop-th — every queue closed: what follows finds nothing left to hand on."""
+        if not isinstance(err, SpamLimited):
             return
+        self._blocked += 1
+        await self._log_block(worker)
+        if self._blocked == self._spam_stop:
+            await self._stop_all(queues, self._blocked)
 
-        if self._active_accounts:  # not the first account to send
-            seconds = pick_seconds(self.settings.account_pause)
+    async def _log_block(self, worker):
+        """A worker out by Telegram's restriction for spam in the run's outreach log, if the run is one's."""
+        if self._run_id is None:
+            return
+        try:
+            outreach.log_block(self.storage.home, self._run_id,
+                               os.path.basename(self.storage.get_session_path(worker) or ""))
+        except Exception as err:
+            await self._report(f"аналитика: ограничение воркера не записано: {err}")
 
-            await self._report(f"переход на {name}, пауза {seconds} с")
-            await asyncio.sleep(seconds)
+    def _close(self, queues) -> int:
+        """Every queue closed (what follows finds nothing left to hand on): how many rows were left in them."""
+        left = 0
+        for queue in queues:
+            left += len(queue[1]) - queue[2]
+            queue[2] = len(queue[1])
+        self.progress_drop(left)
+        return left
 
-        self._active_accounts.add(account_key)
+    async def _stop_night(self, queues):
+        """🌙 The run's queues closed for the night (check_daytime): the rest is the next run's — a mailing's
+        «только тем, кому ещё не писали» takes them up, ✈️ the autopilot's next day too."""
+        self._night = True
+        left = self._close(queues)
+        await self._report(f"{night_line()} — рассылка остановлена. Не отправлено: {left}, их можно отправить "
+                           f"следующим запуском с {outreach.FIRST_HOUR}:00.")
+
+    async def _stop_all(self, queues, blocked: int):
+        """🛑 The run's queues closed: `blocked` of its workers restricted by Telegram; the run marked so (✈️ Автопилот's
+        guard brakes on it)."""
+        left = self._close(queues)
+        why = f"{blocked} воркеров получили ограничение Telegram"
+        self.stopped = (f"🛑 Рассылка остановлена: {why} за этот запуск — скорее всего, дело в тексте или базе. "
+                        f"Смените их, прежде чем запускать снова. Не отправлено: {left}.")
+        await self._report(self.stopped)
+        if self._run_id is not None:
+            try:
+                outreach.mark_stopped(self.storage.home, self._run_id, why)
+            except Exception as err:
+                await self._report(f"аналитика: остановка не записана: {err}")
+
+    def _name(self, session) -> str:
+        """The worker as its lines name it: its first name (polled already, as a send does first), else its file."""
+        me = self._me_cache.get(id(session))
+        return (me.first_name if me is not None else None) or str(self.storage.get_session_path(session) or "?")
+
+    async def rest_today(self, session):
+        """The worker out for today (its people wait for it) if a person it wrote to asked today not to be written to
+        (outreach.resting), as for its daily cap."""
+        worker = os.path.basename(self.storage.get_session_path(session) or "")
+        if why := await asyncio.to_thread(outreach.resting, self.storage.home, worker):
+            self._capped.add(id(session))
+            raise AccountLimited(why)
+
+    def check_pm_day(self, session, account_key: str):
+        """AccountLimited if the worker sends no more PMs today (daily_limited: its cap, a young, warming or cold
+        account): out for today only, its people wait for it."""
+        if limited := self.daily_limited(session, account_key, self._limits, "ЛС", warmed_only=True):
+            self._capped.add(id(session))
+            raise AccountLimited(limited)
 
     async def send_one(self, session, recipient):
         key = self.recipient_key(recipient)
@@ -252,11 +393,8 @@ class PmMailingFunc(TelethonFunction):
             self._skipped += 1  # only the base's owner can reach them; left unsent for it
             return SKIPPED
 
-        if self._limits.reached(account_key):
-            self._capped.add(id(session))  # out for today only: its people wait for it
-            raise AccountLimited(f"дневной лимит {self.settings.per_account_daily} исчерпан")
-
-        await self.pause_between_accounts(account_key, name)
+        self.check_pm_day(session, account_key)
+        await self.rest_today(session)
 
         # a base row with this worker's own hash: checkable before any send (a username or a
         # phone would cost a resolve each; those learn it from the send's error instead)
@@ -298,6 +436,11 @@ class PmMailingFunc(TelethonFunction):
             if reason is None and not fallback and not phone and gone(err):
                 self.record_gone(recipient)
                 reason = GONE
+            elif isinstance(err, UserIsBlockedError):  # only a send raises it: the peer is resolved
+                user = recipient["user_id"] if isinstance(recipient, dict) else getattr(peer, "id", None)
+                if user is not None:  # a list's @name: no id to keep them by
+                    stop_list.add(user, self._username(self.recipient_label(recipient)), stop_list.CLOSED)
+                    reason = CLOSED
             self.progress_failed()
             await self._report(f"[{name}] не отправлено: {self.recipient_label(recipient)} "
                                + (f"— {reason}" if reason else str(err)))
@@ -323,9 +466,10 @@ class PmMailingFunc(TelethonFunction):
         if self._run_id is None:
             return
         try:
-            source = None
+            source = premium = None
             if isinstance(recipient, dict):
                 user, username, source = recipient["user_id"], recipient.get("username"), recipient.get("group")
+                premium = recipient.get("premium")
             else:  # a list's @name or number: the id the send resolved, from the session's cache
                 user = await session.get_peer_id(peer)
                 username = None if self._is_phone(recipient) else recipient.lstrip("@")
@@ -333,7 +477,7 @@ class PmMailingFunc(TelethonFunction):
             ids = [getattr(m, "id", None) for m in (sent if isinstance(sent, list) else [sent])]
             msg = max((i for i in ids if isinstance(i, int)), default=None)
             outreach.log_send(self.storage.home, self._run_id, worker, user, username,
-                              self._variants.get(self.recipient_key(recipient)), msg, source)
+                              self._variants.get(self.recipient_key(recipient)), msg, source, premium)
         except Exception as err:
             await self._report(f"аналитика: отправка {self.recipient_label(recipient)} не записана: {err}")
 
@@ -420,7 +564,6 @@ class PmMailingFunc(TelethonFunction):
         self._run_id = run_id
         self._assign(recipients, content, content_b)
         self._me_cache = {}
-        self._active_accounts = set()
         self._unsaved = 0
         self._skipped = 0
         self._capped = set()
@@ -429,12 +572,16 @@ class PmMailingFunc(TelethonFunction):
         self._premium_only = self._paid = 0
         self._for_premium = []  # "Premium only" refusals of the shared queue, see premium_pass
         self._premium_pass = False
+        self.stopped = None
+        self._night = False
         self._out = set()  # id(session) of the workers that ran out this run
         self._shared_sessions = []
+        self._own_ids = set()  # the workers' own contacts: never handed to another (hand_to_premium)
         self.progress_prepare()
 
         self.load_stats()  # the gone ones its callers dropped (drop_gone, before their limit)
-        self._limits = DailyCounter(LIMITS_PATH, self.settings.per_account_daily)  # 0: unlimited
+        # 0: unlimited — counted all the same, for a new account's cap (RAMP); a range: each worker's day its own number
+        self._limits = DailyCounter(LIMITS_PATH, self.settings.per_account_daily, track=True)
         await self.check_workers(report)
         await self.hold_paused(report)
         self.progress_total(len(recipients))
@@ -448,6 +595,7 @@ class PmMailingFunc(TelethonFunction):
                                for i, row in enumerate(rows) if isinstance(row, dict)}
             *own, (shared_sessions, shared) = queues
             self._shared_ids = {id(row) for row in shared if isinstance(row, dict)}
+            active = []
             for (worker,), queue in own:
                 # on hold (scraping): its people wait, as for a daily cap
                 if worker in self.on_hold:
@@ -455,29 +603,19 @@ class PmMailingFunc(TelethonFunction):
                     await report(f"{len(queue)} получателей ждут своего воркера: он не участвует в этом запуске.")
                     self.progress_drop(len(queue))
                     continue
-                done = await self.run_with_rotation(queue, self.send_tracked, [worker])
-                processed += done
-                rest = queue[done:]
-                if not rest:
-                    continue
-                # it stopped short (a cap, a flood, out for good): no more sends from it this run
-                shared_sessions = [s for s in shared_sessions if s is not worker]
-                # a contact is that worker's own: another one would write to a stranger, so
-                # its people move only when it is out for good, not for a daily cap or a wait
-                gone = id(worker) not in self._capped and await self.worker_gone(worker, report)
-                if gone and shared_sessions:
-                    shared = shared + rest
-                    self._shared_ids.update(id(row) for row in rest)
-                    await report(f"Воркер выбыл: {len(rest)} его получателей переданы другим воркерам.")
-                else:  # waiting for it, or gone with no other worker to take them (the follow-up has none)
-                    waiting += len(rest)
-                    await report(f"Воркер выбыл: {len(rest)} его получателей в этом запуске не отправлены." if gone
-                                 else f"{len(rest)} получателей ждут своего воркера до следующего запуска.")
-                    self.progress_drop(len(rest))  # not this run: out of the total
-            self._shared_sessions = shared_sessions
-            processed += await self.run_with_rotation(shared, self.send_tracked, shared_sessions)
-            if self._for_premium:
+                active.append((worker, queue))
+            self._own_ids = {id(row) for _, queue in active for row in queue}
+            done, waited = await self._interleaved(active, shared, shared_sessions, report)
+            processed, waiting = processed + done, waiting + waited
+            if self._for_premium and not (self.stopped or self._night):
                 await self.premium_pass(report)
+        except asyncio.CancelledError:  # ⏹: the run marked so in the report — not as stopped, which brakes the guard
+            if self._run_id is not None:
+                try:
+                    outreach.mark_cancelled(self.storage.home, self._run_id)
+                except Exception:  # noqa: BLE001 - the analytics' only: the cancel goes on
+                    pass
+            raise
         finally:
             self.flush_stats()  # persist the tail on any exit (success, error, cancel)
 
@@ -489,9 +627,10 @@ class PmMailingFunc(TelethonFunction):
                          f"платные — {self._paid}")
 
         if processed + waiting < len(recipients):
-            await report(
-                f"Внимание: обработано {processed}/{len(recipients)} — аккаунты исчерпаны, "
-                "остаток не отправлен."
-            )
+            if not (self.stopped or self._night):  # a stopped run said why, and how many went unsent (_stop_*)
+                await report(
+                    f"Внимание: обработано {processed}/{len(recipients)} — воркеры исчерпали лимиты, "
+                    "остаток не отправлен."
+                )
         else:
             await report(f"Итого обработано получателей: {processed}")

@@ -14,7 +14,8 @@ from telethon.tl.functions.users import GetUsersRequest
 from telethon.tl.types import InputUserSelf
 
 from functions.base import TelethonFunction
-from modules import batches, contacts_ledger, profile_done, projects, restricted_workers, tdata_import
+from modules import (account_limits, batches, contacts_ledger, login, profile_done, projects, restricted_workers,
+                     tdata_import)
 from modules.storages.sessions_storage import release_client
 
 # the report's groups, in order: working first, then the ones restricted, dead, unchecked
@@ -140,9 +141,26 @@ class SpamBlockFunc(TelethonFunction):
                 return
 
             if me is None:  # get_me() swallows the auth error of a banned / logged-out account
-                self.progress_failed()
-                cause = context.causes[id(session)] = cause or await death_cause(session)
+                cause = cause or await death_cause(session)
                 why = restricted_workers.CAUSE_TEXTS.get(cause, "бан или вылет — причину узнать не удалось")
+                json_session = self.storage.jsessions_paths.get(path)
+                if cause == restricted_workers.LOGGED_OUT and json_session is not None \
+                        and json_session.account.reserve_auth_key:
+                    try:  # alive: Telegram ended its working key alone — a new one through the reserve
+                        await login.restore_worker(self.storage, path)
+                    except login.ReserveLost as err:
+                        why = f"{why}; {err}"
+                    except Exception as err:  # not now (a dead proxy, no code, too soon): a later check tries again
+                        self.progress_failed()
+                        await report(f"⚠️ {name} — сессию завершил Telegram, из запасной не восстановлена: "
+                                     f"{str(err) or type(err).__name__} — {login.next_restore(path)}")
+                        return
+                    else:  # its new client is the pool's: it works from the next job on
+                        self.progress_ok()
+                        await report(f"♻️ {name} — сессию завершил Telegram, выпущена новая через запасную")
+                        return
+                self.progress_failed()
+                context.causes[id(session)] = cause
                 await report(f"💀 {name} — сессия мертва ({why}), перенесена в inactive/ папки проекта")
                 return "dead", session
 
@@ -254,6 +272,9 @@ class SpamBlockFunc(TelethonFunction):
                 status.pop(path, None)
                 batches.mark_restricted(profile_done.worker_key(self.storage, path))  # its batch's numbers
             else:
+                # a restriction over (until a date, or a permanent one lifted): it writes again, slowly at first
+                if date == "active" and (path in excluded or status.get(path, "active") != "active"):
+                    account_limits.restart(profile_done.worker_key(self.storage, path))
                 excluded.discard(path)
                 if date == "dead":
                     status.pop(path, None)

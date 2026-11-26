@@ -116,7 +116,7 @@ class _Worker:
         return SimpleNamespace(media=f"media:{file}")
 
 
-async def _direct(make):
+async def _direct(make, session=None):
     return await make()
 
 
@@ -240,7 +240,7 @@ class TestMentionsAndCaptions:
             async def send_message(self, peer, text, formatting_entities=None, **kw):
                 sent.append(formatting_entities)
 
-        async def safe_call(make):
+        async def safe_call(make, session=None):
             return await make()
 
         entities = [tl.MessageEntityMentionName(0, 2, user_id=1),
@@ -260,9 +260,52 @@ class TestMentionsAndCaptions:
             async def send_file(self, peer, path, **kw):
                 calls.append(kw)
 
-        async def safe_call(make):
+        async def safe_call(make, session=None):
             return await make()
 
         content = RichContent(text="use **kwargs", media=[MediaItem(path="a.jpg")])
         asyncio.run(_send_once(_S(), "peer", content, [], safe_call))
         assert calls[0]["parse_mode"] is None
+
+
+class TestSpin:
+    """{a|b|…}: each recipient's variant, the formatting moved along (UTF-16 offsets)."""
+
+    @staticmethod
+    def _spun(text, entities, picks, monkeypatch):
+        import random
+
+        from modules.rich_message import spin
+
+        picks = iter(picks)
+        monkeypatch.setattr(random, "choice", lambda variants: variants[next(picks)])
+        return spin(RichContent(text=text, entities=entities))
+
+    def test_a_variant_each_group_and_the_formatting_fits_it(self, monkeypatch):
+        # 😀 is two UTF-16 units; bold before the group, over it (whole and across its start), after it
+        text = "😀 {Привет|Здравствуйте}, мир {a|bbb}!"
+        entities = [types.MessageEntityBold(0, 2), types.MessageEntityItalic(3, 21),
+                    types.MessageEntityUnderline(2, 5), types.MessageEntityCode(26, 3)]
+        spun = self._spun(text, entities, [1, 0], monkeypatch)
+        assert spun.text == "😀 Здравствуйте, мир a!"
+        assert [(type(e).__name__, e.offset, e.length) for e in spun.entities] == [
+            ("MessageEntityBold", 0, 2),  # before: kept
+            ("MessageEntityItalic", 3, 12),  # the whole group: the variant
+            ("MessageEntityUnderline", 2, 13),  # into the group: to the variant's end
+            ("MessageEntityCode", 17, 3)]  # after: moved along
+        assert entities[1].offset == 3 and entities[1].length == 21  # the content's own are untouched
+
+    def test_an_entity_left_empty_is_dropped_and_media_shared(self, monkeypatch):
+        from modules.rich_message import spin
+
+        content = RichContent(text="{x|}y", entities=[types.MessageEntityBold(1, 2)])
+        monkeypatch.setattr("random.choice", lambda variants: variants[1])
+        spun = spin(content)
+        assert spun.text == "y" and spun.entities == [] and spun.sent_media is content.sent_media
+
+    def test_a_text_of_no_group_is_the_content_itself(self):
+        from modules.rich_message import spin
+
+        for text in ("hi", "{no bar}", "a | b", ""):
+            content = RichContent(text=text)
+            assert spin(content) is content

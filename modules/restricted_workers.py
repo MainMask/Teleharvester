@@ -15,7 +15,7 @@ permanently restricted worker's people wait for it: a misread @SpamBot reply mus
 them to strangers.
 
 Why the status check found a worker dead: {its file's path in sessions/inactive/: BANNED or
-LOGGED_OUT} in stats/dead.json, for 📋 Список's 💀 Мёртвые. A dead one found before this was kept
+LOGGED_OUT} in stats/dead.json, for 📋 Все аккаунты's 💀 Мёртвые. A dead one found before this was kept
 has no entry: its cause is unknown.
 """
 import os

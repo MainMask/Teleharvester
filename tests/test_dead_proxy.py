@@ -98,7 +98,7 @@ def test_profile_job_skips_the_dead_worker(tmp_path):
     asyncio.run(fn.run(report, bio="hi"))  # must not raise
 
     assert len(ok.requests) == 1 and dead.requests == []
-    assert any("не удалось опросить аккаунт" in m for m in msgs) and any("bio изменено" in m for m in msgs)
+    assert any("не удалось опросить воркера" in m for m in msgs) and any("bio изменено" in m for m in msgs)
 
 
 def test_clear_dialogs_skips_the_dead_worker(tmp_path):
@@ -109,7 +109,7 @@ def test_clear_dialogs_skips_the_dead_worker(tmp_path):
 
     asyncio.run(fn.run(report))  # must not raise
 
-    assert any("не удалось опросить аккаунт" in m for m in msgs)
+    assert any("не удалось опросить воркера" in m for m in msgs)
 
 
 @pytest.mark.parametrize("error", [None, PROXY_REFUSED], ids=["dead_worker", "refusing_proxy"])
@@ -117,7 +117,7 @@ def test_mailing_rotates_past_a_dead_worker(tmp_path, monkeypatch, error):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(pm, "LIMITS_PATH", str(tmp_path / "limits.json"))
     dead, ok = _Worker("dead", dead=True, error=error), _Worker("ok")
-    settings = types.SimpleNamespace(delay=[0], per_account_daily=0, account_pause=[0])
+    settings = types.SimpleNamespace(delay=[0], worker_gap=[0], per_account_daily=[0], pm_gap=[0])
     fn = PmMailingFunc(_storage(tmp_path), settings)
     fn.sessions = [dead, ok]
 
@@ -134,10 +134,10 @@ def test_mailing_rotates_past_a_dead_worker(tmp_path, monkeypatch, error):
 
 @pytest.mark.parametrize("function, call, settings", [
     ("changebio.ChangeBioFunc", lambda f, r: f.run(r, bio="x"), ns(profile_pause=[0])),
-    ("reactions.ReactionsFunc", lambda f, r: f.run("https://t.me/c/1/2", "👍", r), ns(delay=[0])),
+    ("reactions.ReactionsFunc", lambda f, r: f.run("https://t.me/c/1/2", "👍", r), ns(delay=[0], worker_gap=[0])),
     ("broadcast_comments.CommentsBroadcastFunc",
      lambda f, r: f.run("https://t.me/name/5", [RichContent(text="hi")], r),
-     ns(messages_count=1, comments_per_account_daily=0)),
+     ns(messages_count=1, comments_per_account_daily=[0], worker_gap=[0])),
 ], ids=["profile", "reactions", "comments"])
 def test_a_worker_that_can_t_be_polled_is_skipped_the_others_go_on(function, call, settings):
     module, name = function.split(".")
@@ -146,7 +146,7 @@ def test_a_worker_that_can_t_be_polled_is_skipped_the_others_go_on(function, cal
     msgs, report = collect()
     asyncio.run(call(cls(Storage([dead, alive]), settings), report))
     assert not dead.requests and len(alive.requests) == 1
-    assert any("не удалось опросить аккаунт" in m for m in msgs)
+    assert any("не удалось опросить воркера" in m for m in msgs)
 
 
 class _DeadSession(Session):
@@ -161,11 +161,11 @@ class TestDeadWorkerSkipped:
 
     def test_report_user_skips_dead_worker(self):
         from functions.report_user import ReportUserFunc
-        fn = ReportUserFunc(Storage(), ns(delay=[0]))
+        fn = ReportUserFunc(Storage(), ns(delay=[0], worker_gap=[0]))
         fn.sessions = [_DeadSession(), Session()]
         msgs, report = collect()
         asyncio.run(fn.run("@someone", fn.reasons[0][1], "spam", report))
-        assert any("не удалось опросить аккаунт" in m for m in msgs)  # dead one reported...
+        assert any("не удалось опросить воркера" in m for m in msgs)  # dead one reported...
         assert any("жалоба отправлена" in m for m in msgs)      # ...and the healthy one still ran
 
     def test_changename_survives_dead_worker(self):
@@ -174,5 +174,5 @@ class TestDeadWorkerSkipped:
         fn.sessions = [_DeadSession(), Session()]
         msgs, report = collect()
         asyncio.run(fn.run(report, first_name="Ivan", last_name=None))  # must not raise
-        assert any("не удалось опросить аккаунт" in m for m in msgs)
+        assert any("не удалось опросить воркера" in m for m in msgs)
         assert any("Имя изменено" in m for m in msgs)

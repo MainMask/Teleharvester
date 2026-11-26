@@ -52,9 +52,18 @@ def channel_slug(channel: str) -> str:
 CHAT_FORMAT = "@name, ссылка t.me, инвайт t.me/+… или числовой id"
 
 
+STARTED, LONG = "запущено", "Это может занять много времени."  # a scraper job's status, while it runs
+
+
 def started(title: str, account: str) -> str:
     """A scraper job's first word (a scrape, a verify, a members' export)."""
-    return f"{title} — запущено на аккаунте {account}. Это может занять много времени."
+    return f"{title} — {STARTED} на аккаунте {account}. {LONG}"
+
+
+def finished(status: str) -> str:
+    """A started() status once its job is over (its result in a message of its own, below it): never left saying it
+    runs; the rest of it — what ran meanwhile — goes with it."""
+    return status.split("\n", 1)[0].replace(f" — {STARTED} ", " — закончено ").replace(LONG, "Итог — ниже.")
 
 
 def parse_channels(raw: str) -> list[str]:

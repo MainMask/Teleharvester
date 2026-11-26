@@ -36,9 +36,9 @@ def chat_list(project: Project | None, raws: list[str], problems: dict | None = 
 
 
 def label(project: Project) -> str:
-    """The project in a list (a bot button); ⏸ marks an interrupted scrape."""
+    """The project in a list (a bot button); ⏯ marks an interrupted scrape."""
     channels = f"каналов: {len(project.channels)}" if project.channels else "без каналов"
-    return f"{project.icon} {project.name} · {channels}{' ⏸' if unfinished(project.name) else ''}"
+    return f"{project.icon} {project.name} · {channels}{' ⏯' if unfinished(project.name) else ''}"
 
 
 def _head(project: Project, workers: int, warmup: str = "") -> list[str]:
@@ -51,7 +51,7 @@ def _head(project: Project, workers: int, warmup: str = "") -> list[str]:
             html_text.escape(base_line(project)),
             _waiting_line(project),
             f"📢 Каналы — {len(project.channels)}" if project.channels else
-            f"📢 Каналов нет — для скрапа добавьте их: «{COLLECT}» → «{ADD_CHANNELS}»."]
+            f"📢 Каналов нет — для парсинга добавьте их: «{COLLECT}» → «{ADD_CHANNELS}»."]
 
 
 def _waiting_line(project: Project) -> str | None:
@@ -68,14 +68,15 @@ def _scrape_state(project: Project) -> str | None:
     """An interrupted scrape, or the top-up there is to make."""
     meta = unfinished(project.name)
     if meta is not None:
-        return f"⏸ Незавершённый скрап: собрано постов {meta.get('t_index', 0)} — скрап проекта предложит продолжить."
+        return (f"⏯ Незавершённый парсинг: собрано постов {meta.get('t_index', 0)} — парсинг проекта предложит "
+                f"продолжить.")
     plan = topup(project)
     if plan is None:
         return None
     text = (f"⏩ Дособор: с {plan.date_min:%d.%m.%Y} по {plan.date_max:%d.%m.%Y} — новое вольётся "
-            f"в файлы проекта, последние {TOPUP_OVERLAP.days} дней прошлого скрапа перечитаются.")
+            f"в файлы проекта, последние {TOPUP_OVERLAP.days} дней прошлого парсинга перечитаются.")
     if plan.channels != project.channels:  # a top-up continues the previous scrape as it was
-        text += (f"\nКаналы дособора — как в прошлом скрапе (новому каналу нужна вся история: «{title('scrape')}»):"
+        text += (f"\nКаналы дособора — как в прошлом парсинге (новому каналу нужна вся история: «{title('scrape')}»):"
                  f"\n\n{chat_list(project, plan.channels, budget=MAX_CHANNELS_TEXT)}")
     return text
 
@@ -94,7 +95,10 @@ def _people_line(project: Project, files: list[tuple[str, str]]) -> str:
     """🎯 База's people, each once (📚 Вся база: project_base), or that there is no base yet."""
     if not files:
         return f"🎯 Базы пока нет — {FIRST_BASE}."
-    return f"🎯 База: людей {project_base.people(project.name)} (без повторов)"
+    line = f"🎯 База: людей {project_base.people(project.name)} (без повторов)"
+    if premium := project_base.premium_people(project.name):  # the mailing writes to them first
+        line += f", из них ⭐ Premium: {premium}"
+    return line
 
 
 def base_line(project: Project, files: list[tuple[str, str]] | None = None) -> str:
@@ -128,7 +132,7 @@ def mailing_text(project: Project) -> str:
 
 def _files_block(files: list[tuple[str, str]]) -> str:
     if not files:
-        return "📂 Файлов скрапа пока нет."
+        return "📂 Файлов парсинга пока нет."
     lines = [f"📂 Файлы в {html_text.escape(scraped_files.BASES_DIR)} — {len(files)}",
              *(f"• {html_text.escape(text)}" for _, text in files[:MAX_CARD_FILES])]
     if len(files) > MAX_CARD_FILES:
@@ -140,7 +144,7 @@ def summary(project: Project, workers: int, warmup: str = "") -> str:
     """The bot's card: its head (`warmup`: the workers' warmup), the scrape's state, the files counted —
     📥 Сбор lists them and the channels (collect_text)."""
     files = len(_files(project))
-    count = f"📂 Файлов скрапа: {files} — список в «{COLLECT}»" if files else "📂 Файлов скрапа пока нет."
+    count = f"📂 Файлов парсинга: {files} — список в «{COLLECT}»" if files else "📂 Файлов парсинга пока нет."
     blocks = (*_head(project, workers, warmup), _scrape_state(project), count)
     return "\n\n".join(block for block in blocks if block)
 

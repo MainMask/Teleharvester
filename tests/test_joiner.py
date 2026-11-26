@@ -17,7 +17,7 @@ class TestJoinResult:
             async def __call__(self, request):
                 return reply(request)
 
-        fn = JoinerFunc(Storage(), ns(delay=[0]))
+        fn = JoinerFunc(Storage(), ns(delay=[0], worker_gap=[0]))
         _, report = collect()
         return asyncio.run(fn.join(_S(), link, 0, mode, report))
 
@@ -74,7 +74,7 @@ class TestCaptchaHandler:
             return buttons
 
         msg = ns(mentioned=True, get_buttons=get_buttons, click=click)
-        asyncio.run(JoinerFunc(Storage(), ns(delay=[0])).on_message(msg))
+        asyncio.run(JoinerFunc(Storage(), ns(delay=[0], worker_gap=[0])).on_message(msg))
         return clicked
 
     def test_url_or_reply_button_ignored(self):
@@ -104,7 +104,7 @@ class TestCaptchaHandler:
                 return buttons
             return ns(mentioned=mentioned, get_buttons=get_buttons, click=click)
 
-        fn = JoinerFunc(Storage(), ns(delay=[0]))
+        fn = JoinerFunc(Storage(), ns(delay=[0], worker_gap=[0]))
         assert asyncio.run(fn.on_message(msg(True, [[ns(data=b"x")]]))) is True
         assert asyncio.run(fn.on_message(msg(True, [[ns(data=None)]]))) is False
         assert asyncio.run(fn.on_message(msg(False, [[ns(data=b"x")]]))) is False
@@ -140,7 +140,7 @@ class TestJoinerBotCaptcha:
         from functions import joiner
 
         monkeypatch.setattr(joiner, "CAPTCHA_WAIT", 0.05)
-        fn = joiner.JoinerFunc(Storage(), ns(delay=[0]))
+        fn = joiner.JoinerFunc(Storage(), ns(delay=[0], worker_gap=[0]))
         fn.sessions = [session]
         msgs, report = collect()
         asyncio.run(fn.run("1", "@chat", report, captcha=captcha))
@@ -155,7 +155,7 @@ class TestJoinerBotCaptcha:
         msgs = self._run(monkeypatch, s, captcha=True)
         assert getattr(s, "clicked", []) == clicked
         assert any(said in m for m in msgs)
-        assert "Итого: 1/1 аккаунтов" in msgs and "[аккаунт 1] вступил" in msgs
+        assert "Итого: 1/1 воркеров" in msgs and "[воркер 1] вступил" in msgs
         assert s.handlers == []
 
     def test_disabled_registers_no_handler(self, monkeypatch):
@@ -177,7 +177,7 @@ def test_joiner_link_forms(link, request_name, arg):
     from functions.joiner import JoinerFunc
 
     session = Worker(ns(id=1, first_name="w"))
-    fn = JoinerFunc(Storage([session]), ns(delay=[0]))
+    fn = JoinerFunc(Storage([session]), ns(delay=[0], worker_gap=[0]))
     msgs, report = collect()
 
     asyncio.run(fn.join(session, link, 0, "1", report))
@@ -202,7 +202,7 @@ class _JoinSession:
 def test_joiner_run_reports_and_delegates():
     from functions.joiner import JoinerFunc
 
-    fn = JoinerFunc(Storage(), types.SimpleNamespace(delay=[0]))
+    fn = JoinerFunc(Storage(), types.SimpleNamespace(delay=[0], worker_gap=[0]))
     fn.sessions = [_JoinSession()]
 
     messages = []
@@ -219,7 +219,7 @@ def test_joiner_run_reports_and_delegates():
 def test_joiner_waits_between_accounts_not_after_the_last():
     from functions.joiner import JoinerFunc
 
-    fn = JoinerFunc(Storage(), types.SimpleNamespace(delay=[0]))
+    fn = JoinerFunc(Storage(), types.SimpleNamespace(delay=[0], worker_gap=[0]))
     fn.sessions = [_JoinSession(), _JoinSession(), _JoinSession()]
     delays = []
 
@@ -229,6 +229,6 @@ def test_joiner_waits_between_accounts_not_after_the_last():
     async def report(text):
         pass
 
-    fn.delay = delay
+    fn.gap = delay
     asyncio.run(fn.run("1", "@channel", report))
     assert len(delays) == 2

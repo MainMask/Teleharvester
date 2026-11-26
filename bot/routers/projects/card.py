@@ -52,10 +52,12 @@ async def _topup(tap: Tap):
 
 
 async def _region(tap: Tap):
-    """🌍: the project's next region (its content's: 🪪 Профиль's lists, the warmup), 🛠 Управление anew in place."""
+    """🌍: the project's next region (its content's: 🪪 Профиль's lists, the warmup), 🛠 Управление anew in place, the
+    new one said over it."""
     home = projects.home(tap.project)
     warmup.save_settings(home, warmup.cycle(warmup.load_settings(home), "region"))
-    await views.show_screen(tap.message, tap.project, MANAGE)
+    await views.show_screen(tap.message, tap.project, MANAGE,
+                            note=f"✅ {warmup.region_title(home)} — для новых имён, bio, фото и прогрева.")
 
 
 async def _base(tap: Tap, kinds: tuple[str, ...], ask):

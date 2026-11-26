@@ -33,11 +33,11 @@ async def gather(client, home: str, links: list[str]) -> list[str]:
         try:
             invite = await client(CheckChatInviteRequest(link.rsplit("+", 1)[-1]))
             if not isinstance(invite, types.ChatInviteAlready):
-                lines.append(f"{link}: основной аккаунт не состоит в этом чате")
+                lines.append(f"{link}: личный аккаунт не состоит в этом чате")
                 continue
             joined = await _importers(client, invite.chat, link)
         except ChatAdminRequiredError:
-            lines.append(f"{link}: основной аккаунт не админ этого чата")
+            lines.append(f"{link}: личный аккаунт не админ этого чата")
             continue
         except (ConnectionError, asyncio.CancelledError):
             raise

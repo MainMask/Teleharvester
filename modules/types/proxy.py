@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from urllib.parse import unquote, urlparse
 
-ACCOUNTS_PER_PROXY = 3  # how many accounts share one proxy when distributing a list
+ACCOUNTS_PER_PROXY = 5  # how many accounts share one proxy when distributing a list
 PROXY_SCHEMES = ("socks5", "socks4", "http")  # the only types Telethon accepts
 
 
@@ -101,5 +101,5 @@ def choose_pool_proxy(used: list[Proxy | None], available: list[Proxy]) -> Proxy
             return proxy
 
     raise ValueError(
-        f"все прокси заняты (по {ACCOUNTS_PER_PROXY} аккаунта) — добавьте прокси в пул"
+        f"все прокси заняты (по {ACCOUNTS_PER_PROXY} аккаунтов) — добавьте прокси в пул"
     )

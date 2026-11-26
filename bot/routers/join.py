@@ -7,10 +7,10 @@ from bot.keyboards.common import cancel_kb, choice_kb, yes_no_kb
 from bot.routers._common import STALE_STEP, back_answer, busy_step, left_flow, require_text, resolve, start_form
 from bot.services.delegation import WorkerPool
 from bot.services.jobs import JobManager
-from bot.services.screens import head
+from bot.services.screens import fold, head
 from bot.states import Join
 from functions.joiner import CAPTCHA_WAIT
-from modules.registry import ACTIVITY, title
+from modules.registry import IN_CHATS, title
 
 router = Router()
 
@@ -21,10 +21,10 @@ BY_LINK, TO_COMMENTS = "🚪 По ссылке", "💬 В комментарии
 async def start(callback: CallbackQuery, state: FSMContext, pool: WorkerPool):
     await start_form(
         callback, state, Join.mode,
-        f"{head(title('join'))} — куда вступят воркеры?\n\n"
-        f"{head(BY_LINK)} — в канал или группу, куда она ведёт (и приглашение t.me/+…).\n"
-        f"{head(TO_COMMENTS)} — в группу комментариев канала по его публичной ссылке: чтобы писать под постами.",
-        pool, choice_kb("join_mode", [(BY_LINK, "1"), (TO_COMMENTS, "2")]), choice=True,
+        f"{head(title('join'))} — куда вступят воркеры?\n\n" + fold(
+            f"{head(BY_LINK)} — в канал или группу, куда она ведёт (и приглашение t.me/+…).\n"
+            f"{head(TO_COMMENTS)} — в группу комментариев канала по его публичной ссылке: чтобы писать под постами."),
+        pool, choice_kb("join_mode", [(BY_LINK, "1"), (TO_COMMENTS, "2")]),
     )
 
 
@@ -34,7 +34,7 @@ async def pick_mode(callback: CallbackQuery, callback_data: ChoiceCB, state: FSM
         return
     await state.update_data(mode=callback_data.value)
     await callback.message.edit_text(
-        f"Нажимать капчу после вступления? (каждый воркер ждёт её до {CAPTCHA_WAIT} с)",
+        f"Проходить капчу, если чат её попросит? (каждый воркер ждёт её до {CAPTCHA_WAIT} с)",
         reply_markup=cancel_kb(Join.mode, yes_no_kb("join_captcha")),
     )
     await callback.answer()
@@ -66,10 +66,10 @@ async def got_link(
     data = await state.get_data()
     if "mode" not in data:  # stale flow after a state clear
         await state.clear()
-        await back_answer(message, STALE_STEP, ACTIVITY, manager.project_id)
+        await back_answer(message, STALE_STEP, IN_CHATS, manager.project_id)
         return
     if manager.active:
-        await busy_step(message, manager, ACTIVITY, "пришлите ссылку ещё раз")
+        await busy_step(message, manager, IN_CHATS, "пришлите ссылку ещё раз")
         return
     await state.clear()
 

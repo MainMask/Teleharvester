@@ -16,10 +16,13 @@ from modules.scraper_creds import PERSONAL_DIR, personal_storage
 from bot.config import BotConfig
 from bot.keyboards.menu import main_menu
 from bot.middlewares.auth import AuthMiddleware
+from bot.middlewares.step import StepMiddleware
 from bot.services import (autoreply, autopilot_daily, backup, digest, id_dates_update, inbox_remind, pause_alert,
-                          proxy_daily, toolsy_sync, warmup_daily, watchdog)
+                          proxy_daily, security_daily, status_daily, toolsy_sync, warmup_daily, watchdog)
 from bot.services.admins import tell as tell_admins
 from bot.services.album import AlbumMiddleware
+from bot.services.button_style import ButtonStyler
+from bot.services.old_prompts import OldPrompts
 from bot.services.capture import clear_orphan_temp
 from bot.services.safe_edit import SafeEdit
 from bot.services.workspaces import ProjectMiddleware, Workspaces
@@ -90,7 +93,7 @@ ROUTERS = (
 )
 # the work in a project (bot/services/workspaces.py): its handlers run on the chat's current project's
 # workers — every router's but these, so a new one is a project's by default; of 📁 Проекты's, its card's
-OUTSIDE_PROJECTS = (menu, projects, settings_menu, stale)
+OUTSIDE_PROJECTS = (menu, projects, settings_menu, stopped, stale)
 IN_PROJECT = (*(module for module in ROUTERS if module not in OUTSIDE_PROJECTS), projects.card, projects.manage)
 
 
@@ -229,6 +232,8 @@ async def run_bot():
 
     bot = Bot(config.token)
     bot.session.middleware(SafeEdit())  # an edit Telegram refuses: nothing, or the screen as a new message
+    bot.session.middleware(ButtonStyler())  # inline buttons coloured by what they do
+    bot.session.middleware(OldPrompts())  # a form's ✖️ only under its latest question
     dp = Dispatcher()
 
     dp["workspaces"] = workspaces  # each project's pool and job slots
@@ -246,12 +251,16 @@ async def run_bot():
     dp.shutdown.register(scraping.stop_for_shutdown)
     dp.startup.register(autoreply.start)
     dp.shutdown.register(autoreply.stop)
+    dp.startup.register(status_daily.start)
+    dp.shutdown.register(status_daily.stop)
     dp.startup.register(warmup_daily.start)
     dp.shutdown.register(warmup_daily.stop)
     dp.startup.register(autopilot_daily.start)
     dp.shutdown.register(autopilot_daily.stop)
     dp.startup.register(proxy_daily.start)
     dp.shutdown.register(proxy_daily.stop)
+    dp.startup.register(security_daily.start)
+    dp.shutdown.register(security_daily.stop)
     dp.startup.register(toolsy_sync.start)
     dp.shutdown.register(toolsy_sync.stop)
     dp.startup.register(digest.start)
@@ -269,6 +278,7 @@ async def run_bot():
 
     dp.update.outer_middleware(AuthMiddleware(config.admins))
     dp.message.outer_middleware(AlbumMiddleware())
+    dp.message.outer_middleware(StepMiddleware())  # a step's question asked again: its ✖️ (_common.ask_again)
 
     for module in ROUTERS:
         dp.include_router(module.router)

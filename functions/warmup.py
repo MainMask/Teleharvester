@@ -1,7 +1,6 @@
 import asyncio
 import os
 import random
-import secrets
 from types import SimpleNamespace
 
 from telethon import functions, types, utils
@@ -10,14 +9,16 @@ from telethon.errors import FreshResetAuthorisationForbiddenError, UserAlreadyPa
 from functions import changename, changeusername, hide_last_seen, inviting
 from functions.base import TelethonFunction
 from functions.base.base import AccountLimited, pick_seconds
-from modules import content, profile_done, projects, tdata_import, warmup
+from functions.set_personal_channel import ChannelStepError, SetPersonalChannelFunc
+from functions import reissue_session, reserve_session  # modules, not their *Func: discover() takes those once
+from modules import content, login, profile_done, projects, tdata_import, two_step, warmup
 from scraper.channels import channel_slug
 from modules.types.account import full_name
 
-PASSWORD_ALPHABET = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 READ_POSTS = (5, 20)  # a channel's latest posts viewed
 READ_CHANNELS = 3  # channels already joined read on a day
 BOT_ANSWER = (3, 8)  # seconds before a started bot's answer is read
+LAST = ("reissue", "reserve")  # a day's steps that end with `session` no longer the working key
 
 
 class Skipped(Exception):
@@ -32,12 +33,13 @@ class WarmupFunc(TelethonFunction):
         paths = {self.storage.get_session_path(session): session for session in self.sessions}
         due = [paths[path] for path in warmup.due(self.storage, list(paths))]
         if not due:
-            await report("Некого прогревать сегодня: все прогреты, уже прогревались сегодня или ограничены.")
+            await report("Некого прогревать сегодня: все прогреты, уже прогревались сегодня, ограничены или без "
+                         "прокси.")
             return
 
         threads = settings["threads"]
         region = settings["region"]
-        await report(f"Прогрев: аккаунтов {len(due)}, регион {content.REGIONS[region]}, потоков {threads} "
+        await report(f"Прогрев: воркеров {len(due)}, регион {content.REGIONS[region]}, потоков {threads} "
                      f"(одновременно — не больше одного на прокси, прокси: {warmup.proxy_count(self.storage)}), "
                      f"дней {settings['days']}")
         self.progress_total(len(due))
@@ -46,6 +48,7 @@ class WarmupFunc(TelethonFunction):
             names=changename.ChangeNameFunc.current_names(self.storage),
             bios=profile_done.used("ChangeBioFunc"), photos=profile_done.used("ChangeProfilePhotoFunc"),
             usernames=set(),
+            channel=SetPersonalChannelFunc(self.storage, self.settings),  # 📺's, one a run: its usernames shared
         )
         semaphore = asyncio.Semaphore(threads)
         # one account per proxy at a time: the accounts of one address never warm side by side
@@ -86,6 +89,14 @@ class WarmupFunc(TelethonFunction):
             if me is not None:
                 steps = warmup.setup_today(run.settings, done, entry.get("day", 0), entry.get("failed", [])) + [
                     key for key, _, _ in warmup.ACTIVITY if run.settings["steps"][key] != warmup.OFF]
+                json_session = self.storage.jsessions_paths.get(path)
+                if "reissue" in steps and json_session is not None and (
+                        not json_session.account.own_key or login.new_device(json_session.account) is not None):
+                    # a key reissued today (a bought one, or one on a device no real one): the reserve a day after
+                    # it, of the new key — `session` is logged out by then
+                    steps = [step for step in steps if step != "reserve"]
+                # the day's last: `session` is logged out after a reissue, the reserve after a reserve
+                steps.sort(key=lambda step: LAST.index(step) + 1 if step in LAST else 0)
                 full = None
                 if any(run.settings["steps"][step] == warmup.KEEP for step in steps):
                     try:  # what is filled: a field kept must not be overwritten for want of it
@@ -227,29 +238,70 @@ class WarmupFunc(TelethonFunction):
             stickerset=types.InputStickerSetShortName(name.rsplit("/", 1)[-1]), archived=False))
         return f"стикерпак: {name}"
 
+    async def _channel(self, session, me, full, run):
+        if not run.settings["channel_post"]:  # an error, not Skipped: tried again once the post is set
+            raise ValueError("не задан пост для канала (🧩 Шаги прогрева)")
+        try:
+            channel, outcome = await run.channel.put(session, run.settings["channel_post"])
+        except ChannelStepError as err:
+            if isinstance(err.err, AccountLimited):  # a long flood wait, a frozen account: the rest tomorrow, as any
+                raise err.err                        # step's
+            raise
+        return f"канал @{channel.username} {outcome} и стоит в профиле"
+
     async def _lastseen(self, session, me, full, run):
         await self.call(session, hide_last_seen.HIDE)
         self.mark_done(session, classname="HideLastSeenFunc")
         return "последний визит скрыт"
 
     async def _password(self, session, me, full, run):
-        if self.storage.jsessions_paths.get(self.storage.get_session_path(session)) is None:
-            raise Skipped("у .session-воркера негде сохранить пароль — пропущено")  # a random one would be lost
-        if (await self.call(session, functions.account.GetPasswordRequest())).has_password:
-            raise Skipped("пароль 2FA уже стоит")
-        password = "".join(secrets.choice(PASSWORD_ALPHABET) for _ in range(14))
-        await session.edit_2fa(new_password=password)
+        if not (password := two_step.warmup_password()):  # failed, not skipped: tried again once it is set
+            raise ValueError("нет WARMUP_2FA_PASSWORD в .env — пароль 2FA не поставлен")
+        state = await self.call(session, functions.account.GetPasswordRequest())
+        json_session = self.storage.jsessions_paths.get(self.storage.get_session_path(session))
+        known = json_session.account.password if json_session else None
+        if state.has_password:
+            if known is None:
+                raise Skipped("⚠️ пароль 2FA уже стоит, но он неизвестен"
+                              + (", и привязана почта восстановления" if state.has_recovery else ""))
+            if known == password and not state.has_recovery:
+                raise Skipped("пароль 2FA прогрева уже стоит")  # its value never in the chat
+        email_left = await two_step.set_password(session, known, password, state.has_password)
         tdata_import.remember_password(self.storage, session, password)
         self.mark_done(session, classname="SetPasswordFunc")
-        return "пароль 2FA поставлен и сохранён в файле сессии"
+        if email_left:
+            raise ValueError("пароль 2FA прогрева поставлен, но почта восстановления осталась")
+        return "пароль 2FA прогрева поставлен" + (", старый и почта сняты" if state.has_password else "")
 
     async def _terminate(self, session, me, full, run):
+        json_session = self.storage.jsessions_paths.get(self.storage.get_session_path(session))
+        reserve = json_session.account.reserve_hash if json_session is not None else None
         try:
-            await self.call(session, functions.auth.ResetAuthorizationsRequest())
+            if reserve is None:
+                await self.call(session, functions.auth.ResetAuthorizationsRequest())
+            else:  # one by one: the reserve stays
+                await login.end_other_sessions(session, reserve)
         except FreshResetAuthorisationForbiddenError:
             raise ValueError("Telegram не даёт новой сессии сбросить чужие — повтор завтра")
         self.mark_done(session, classname="TerminateSessionsFunc")
         return "чужие сессии сброшены"
+
+    async def _session_step(self, session, func) -> str:
+        """`func`'s (functions/reissue_session.SessionStep's) step on the worker, marked as `func` done; Skipped if
+        it never can be (login.NotReissuable)."""
+        path = self.storage.get_session_path(session)  # before: the storage then holds the new client, not `session`
+        try:
+            done = await getattr(login, func.step)(self.storage, session, path)
+        except login.NotReissuable as why:
+            raise Skipped(why)
+        self.mark_done(session, classname=func.__name__, path=path)
+        return done
+
+    async def _reissue(self, session, me, full, run):
+        return await self._session_step(session, reissue_session.ReissueSessionFunc)
+
+    async def _reserve(self, session, me, full, run):
+        return await self._session_step(session, reserve_session.ReserveSessionFunc)
 
     async def _channels(self, session, me, full, run):
         joined = []
@@ -262,7 +314,7 @@ class WarmupFunc(TelethonFunction):
                     joined.append(chat)
             except UserAlreadyParticipantError:  # an invite's chat it is in already: read with the others
                 pass
-            await self.delay()
+            await self.gap()  # a fresh account joining every few seconds is flood-waited
         ids = {channel.id for channel in joined}
         read = [dialog.entity async for dialog in session.iter_dialogs(limit=50)
                 if dialog.is_channel and dialog.unread_count and dialog.entity.id not in ids]
@@ -272,7 +324,7 @@ class WarmupFunc(TelethonFunction):
                 await self.call(session, functions.messages.GetMessagesViewsRequest(
                     peer=channel, id=[post.id for post in posts], increment=True))
                 await session.send_read_acknowledge(channel, max_id=posts[0].id)
-            await self.delay()
+            await self.gap()  # a channel read as a person would, not one every few seconds
         return f"вступил в каналов: {len(joined)}, прочитано: {len(joined) + min(READ_CHANNELS, len(read))}"
 
     @staticmethod
@@ -284,7 +336,7 @@ class WarmupFunc(TelethonFunction):
     async def _bots(self, session, me, full, run):
         self._chance(run, "bots_chance")
         bot = random.choice(self._pool(run, "bots"))
-        await self.safe_call(lambda: session.send_message(bot, "/start"))
+        await self.safe_call(lambda: session.send_message(bot, "/start"), session)
         await asyncio.sleep(random.randint(*BOT_ANSWER))  # its answer, read as a person would
         await session.send_read_acknowledge(bot)
         return f"/start в {bot}"
@@ -295,6 +347,6 @@ class WarmupFunc(TelethonFunction):
         for index, note in enumerate(random.sample(notes, k=min(random.randint(1, 3), len(notes)))):
             if index:
                 await self.delay()
-            sent.append(await self.safe_call(lambda: session.send_message("me", note)))
+            sent.append(await self.safe_call(lambda: session.send_message("me", note), session))
         await session.pin_message("me", random.choice(sent), notify=False)
         return f"заметок в «Избранном»: {len(sent)}, одна закреплена"

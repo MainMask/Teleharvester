@@ -11,14 +11,14 @@ COMMENTS_LIMITS = "stats/comments_limits.json"  # the comments a worker wrote to
 
 
 def comments_cap(settings) -> DailyCounter:
-    """[limits] comments_per_account_daily, kept in COMMENTS_LIMITS (0: no limit)."""
+    """[limits] comments_per_account_daily, kept in COMMENTS_LIMITS ([0]: no limit; a range: each worker its own)."""
     return DailyCounter(COMMENTS_LIMITS, settings.comments_per_account_daily)
 
 
 def worker_key(storage, session, limits: DailyCounter) -> str | None:
     """The worker in COMMENTS_LIMITS: its Telegram id, or its file's path if that is unknown; None with no cap set
     (`limits` then reads and writes nothing)."""
-    if not limits.cap:
+    if not limits.track:
         return None
     path = storage.get_session_path(session)
     return profile_done.worker_key(storage, path) or path
@@ -40,8 +40,10 @@ class CommentsBroadcastFunc(TelethonFunction):
         self.messages_count = settings.messages_count
         self._limits = comments_cap(settings)
 
-    async def broadcast(self, session, channel, post_id, texts, report):
-        """`texts`: the contents to send, one a comment (variants) — the post's, shared by its workers."""
+    async def broadcast(self, session, channel, post_id, texts, report, start=0):
+        """`texts`: the contents to send, one a comment (variants) — the post's, shared by its workers; `start`: the
+        seconds the worker waits before its first (BaseFunction.starts)."""
+        await asyncio.sleep(start)
         async with self.storage.ainitialize_session(session):
             me = await self.poll_me(session, report)
             if me is None:
@@ -91,9 +93,9 @@ class CommentsBroadcastFunc(TelethonFunction):
                     self.progress_ok()
                     await report(f"[{me.first_name}] отправлено, всего: {count}")
 
-                # delay between sends only; a break (limit / 5 errors) skips it, as does the last send
+                # a pause between sends only; a break (limit / 5 errors) skips it, as does the last send
                 if not (self.messages_count and count >= self.messages_count):
-                    await self.delay()
+                    await self.gap()
 
             if self.messages_count:  # stopped early: its unsent rest leaves the total
                 self.progress_drop(self.messages_count - count)
@@ -107,6 +109,6 @@ class CommentsBroadcastFunc(TelethonFunction):
         self.progress_total(len(self.sessions) * per_worker if per_worker else None)
 
         await asyncio.gather(*[
-            self.broadcast(session, channel, post_id, texts, report)
-            for session in self.sessions
+            self.broadcast(session, channel, post_id, texts, report, start)
+            for session, start in zip(self.sessions, self.starts(len(self.sessions)))
         ])

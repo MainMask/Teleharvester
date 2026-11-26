@@ -43,5 +43,5 @@ class ReportUserFunc(TelethonFunction):
         await self.run_sequential(
             lambda session, report: self.report_one(session, link, reason_type, comment, report),
             report,
-            pause="delay",
+            pause="worker_gap",
         )

@@ -9,11 +9,12 @@ from types import SimpleNamespace as ns
 
 import pytest
 
-from bot.callbacks import InboxCB, ReplyCB
+from bot.callbacks import InboxCB, NavCB, ReplyCB
 from bot.routers import inbox as screen
 from bot.routers import replies
 from bot.services import autoreply, inbox_remind
 from modules import inbox, outreach, stop_list
+from modules.registry import INBOX
 
 import conftest
 from fakes import Callback, Message, button_texts
@@ -110,8 +111,9 @@ def test_the_screen_lists_them_each_with_its_answer_and_close(home):
     text, markup = screen._view(_pool(home), 3, inbox.queue(home))
     assert "Ждут ответа: <b>1</b>" in text and "1. @u1 · @worker1 · ждёт" in text and "🙋 Аня" in text
     assert "«а сколько?»" in text
-    assert button_texts(markup)[:2] == ["✍️ 1", "✅ 1"]
-    assert ReplyCB.unpack(markup.inline_keyboard[0][0].callback_data) == ReplyCB(project=3, worker=W, user=1)
+    assert button_texts(markup)[:2] == ["✍️ 1", "☑️ 1"]
+    reply = ReplyCB.unpack(markup.inline_keyboard[0][0].callback_data)
+    assert reply == ReplyCB(project=3, worker=W, user=1, edit=True)  # its prompt in 📮's place
 
 
 def test_an_empty_queue_says_so(home):
@@ -149,6 +151,7 @@ def test_claim_marks_them_the_admin_s_and_tells_the_others(home):
 
     assert inbox.queue(home)[0]["claimed"] == 42
     assert [(chat, text) for chat, text, _ in bot.sent] == [(43, "🙋 Аня отвечает: @u1")]
+    assert button_texts(bot.sent[0][2]) == ["📮 Входящие ›"]  # not a dead end
     assert notice.markups[-1].inline_keyboard[0][0].text == "🙋 Аня"
 
 
@@ -185,6 +188,9 @@ def test_a_reminder_once_they_wait_past_its_time_once_each(home, _no_reminded):
     assert [chat for chat, _, _ in bot.sent] == [7, 8]
     assert "ждут ответа 1 дольше 30 мин" in bot.sent[0][1] and "@u2, 45 мин" in bot.sent[0][1]
     assert button_texts(bot.sent[0][2]) == ["📮 Входящие ›"]
+    # 📮 as a new message, as the digest's: the reminder stays
+    assert NavCB.unpack(bot.sent[0][2].inline_keyboard[0][0].callback_data) == NavCB(screen=INBOX, project=3,
+                                                                                     fresh=True)
     asyncio.run(inbox_remind.run_due(bot, _workspaces(home), {7, 8}, NOW + timedelta(minutes=5)))
     assert len(bot.sent) == 2  # not again for the same messages
     asyncio.run(inbox_remind.run_due(bot, _workspaces(home), {7, 8}, NOW + timedelta(minutes=25)))

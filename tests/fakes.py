@@ -41,6 +41,7 @@ class Bot:
     def __init__(self, file=b"", file_path="documents/file"):
         self.file, self.file_path = file, file_path
         self.sent, self.edits, self.documents = [], [], []  # sent: (text, reply_markup)
+        self.edit_markups = []  # each edit's reply_markup, by the edits' order
 
     async def send_message(self, chat_id, text, reply_markup=None, **kwargs):
         self.sent.append((text, reply_markup))
@@ -48,6 +49,7 @@ class Bot:
 
     async def edit_message_text(self, text, **kwargs):
         self.edits.append(text)
+        self.edit_markups.append(kwargs.get("reply_markup"))
 
     async def send_document(self, chat_id, document, **kwargs):
         self.documents.append(document)
@@ -68,6 +70,7 @@ class Message:
     def __init__(self, text=None, document=None, *, chat_id=1, bot=None, file=b"", file_path="documents/file",
                  message_id=1):
         self.text, self.document, self.message_id = text, document, message_id
+        self.entities = self.caption_entities = None  # as Telegram marks a link or an @mention: none
         self.chat, self.from_user = ns(id=chat_id), ns(id=chat_id)
         self.date, self.edit_date = datetime.now(timezone.utc), None  # as Telegram's
         self.bot = bot or Bot(file, file_path)
@@ -264,8 +267,8 @@ def spambot_storage(monkeypatch, tmp_path, sessions):
         open(s.path, "w").write("x")
         storage.full_sessions[s.path] = s
         storage.jsessions_paths[s.path] = ns(account=ns(
-            account=ns(user_id=s.uid, username=None, first_name="w", last_name=None),
-            save=lambda path: None))
+            account=ns(user_id=s.uid, username=None, first_name="w", last_name=None, added_at=0),  # long with the bot
+            save=lambda path: None, registered_at=None, registration_month=None))
     return storage
 
 
@@ -355,3 +358,15 @@ def buttons(markup) -> list:
 
 def button_texts(markup) -> list:
     return [button.text for button in buttons(markup)]
+
+
+def go(chat: int = 1):
+    """▶️ Запустить under the run's summary the chat awaits (bot/routers/_common.ask_go), as if tapped: its run starts
+    (the slot's freedom, the step: bot/routers/mailing.run_go's, tested there)."""
+    import asyncio
+
+    from bot.routers._common import take_go
+
+    start = take_go(chat)
+    assert start is not None, "no run awaits ▶️ Запустить"
+    asyncio.run(start())

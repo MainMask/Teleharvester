@@ -190,8 +190,8 @@ def test_workers_are_ticked_and_moved_to_another_project_with_their_restrictions
     asyncio.run(accounts.move.move_start(callback, state, source.pool))
     text, markup = callback.message.edits[0]  # in 🤖 Аккаунты' place
     assert text.endswith("Отмечено: 0 из 3")
-    assert _ticks(markup) == ["⬜ W (@w111)", "⬜ W (@w112)", "⬜ W (@w113) ⏳ занят задачей", "☑️ Все", "⬜ Никого",
-                              "▶️ Далее", "✖️ Отмена"]
+    assert _ticks(markup) == ["⬜ W (@w111)", "⬜ W (@w112)", "⬜ W (@w113) ⏳ занят задачей", "☑️ Отметить все",
+                              "🔲 Снять все", "▶️ Далее", "✖️ Отмена"]
 
     _, answers = _tap(accounts.move.move_pick, "mv_out", "go", state, source)
     assert answers == ["Отметьте хотя бы одного воркера"]  # nothing ticked yet
@@ -200,9 +200,20 @@ def test_workers_are_ticked_and_moved_to_another_project_with_their_restrictions
     assert text.endswith("Отмечено: 3 из 3") and _ticks(markup)[0] == "✅ W (@w111)"
     callback, _ = _tap(accounts.move.move_pick, "mv_out", "go", state, source)
     text, markup = callback.message.edits[0]
-    assert text == "Куда перенести отмеченных (3)?" and _ticks(markup) == ["📁 Blue", "🆓 В свободные", "✖️ Отмена"]
+    assert text == "<b>↪️ Перенести</b> — куда перенести отмеченных (3)?"
+    assert _ticks(markup) == ["📁 Blue", "🆓 В свободные", "⬅️ Назад", "✖️ Отмена"]
 
-    callback, _ = _tap(accounts.move.move_to, "mv_to", str(blue.id), state, source.pool, source, workspaces)
+    back, _ = _tap(accounts.move.move_to, "mv_to", "back", state, source.pool, source, workspaces)
+    text, markup = back.message.edits[0]  # the ticks again, as they were left
+    assert text.endswith("Отмечено: 3 из 3") and _ticks(markup)[0] == "✅ W (@w111)"
+    assert state.state == accounts.move.MoveWorkers.out
+    _tap(accounts.move.move_pick, "mv_out", "go", state, source)
+
+    ask, _ = _tap(accounts.move.move_to, "mv_to", str(blue.id), state, source.pool, source, workspaces)
+    text, markup = ask.message.edits[0]  # asked first: nothing moved yet
+    assert "воркеров: 3 — в проект «Blue»?" in text and source.pool.count() == 3
+    assert _ticks(markup) == ["↪️ Да, перенести", "⬅️ Назад", "✖️ Отмена"]
+    callback, _ = _tap(accounts.move.move_to, "mv_to", f"ok.{blue.id}", state, source.pool, source, workspaces)
     assert callback.message.edits[0][0] == ("✅ Перенесено в проект «Blue»: 2 из 3.\n\nНе перенесены:\n"
                                             "• W (@w113) — занят задачей — перенесите после её окончания")
     new = os.path.join(projects.sessions_dir(blue), "111.jsession")
@@ -226,14 +237,16 @@ def test_the_projects_to_move_to_come_a_page_at_a_time():
     callback, _ = _tap(accounts.move.move_pick, "mv_out", "go", state, source)
     buttons = _ticks(callback.message.edits[0][1])
     assert buttons[:2] == ["📁 P00", "📁 P01"] and "📁 P20" not in buttons
-    assert buttons[-5:] == ["◀️", "📄 стр. 1/2", "▶️", "🆓 В свободные", "✖️ Отмена"]
+    assert buttons[-6:] == ["◀️", "📄 стр. 1/2", "▶️", "🆓 В свободные", "⬅️ Назад", "✖️ Отмена"]
 
     callback, _ = _tap(accounts.move.move_to, "mv_to", "pg.1", state, source.pool, source, workspaces)
     buttons = _ticks(callback.message.markups[0])
-    assert buttons[0] == "📁 P20" and "📁 P19" not in buttons and buttons[-2:] == ["🆓 В свободные", "✖️ Отмена"]
+    assert buttons[0] == "📁 P20" and "📁 P19" not in buttons
+    assert buttons[-3:] == ["🆓 В свободные", "⬅️ Назад", "✖️ Отмена"]
     assert state.data["move_chosen"]  # a page turned: nothing moved, the step goes on
 
-    callback, _ = _tap(accounts.move.move_to, "mv_to", str(others[21].id), state, source.pool, source, workspaces)
+    callback, _ = _tap(accounts.move.move_to, "mv_to", f"ok.{others[21].id}", state, source.pool, source,
+                       workspaces)
     assert callback.message.edits[0][0].startswith("✅ Перенесено в проект «P21»: 1 из 1")
 
 
@@ -262,10 +275,10 @@ def test_a_project_with_a_job_or_with_workers_is_not_deleted():
     green = _project("Green", ["111"])
     workspaces = _workspaces(green)
     state = State({"delete_name": "Green", "delete_token": "t"})
-    workspaces.get(green.id).scrapes.acquire("Скрап", timeout=0)
+    workspaces.get(green.id).scrapes.acquire("Парсинг", timeout=0)
     callback = Callback()
     asyncio.run(router.project_delete(callback, ChoiceCB(scope="prj_del", value="yt"), state, workspaces))
-    assert callback.alerts == ["⛔ Занято: идёт «Скрап». Дождитесь окончания или остановите в 📊 Задачи."]
+    assert callback.alerts == ["⛔ Занято: идёт «Парсинг». Дождитесь окончания или остановите в 📊 Задачи."]
     assert not callback.message.answers
 
     workspaces.get(green.id).scrapes.release()
@@ -289,5 +302,5 @@ def test_a_personal_account_another_project_scrapes_on_is_refused():
 
     account = ns(path="personal_sessions/me.jsession", personal=True)
     pool = workspaces.get(blue.id).pool
-    assert asyncio.run(common.take_slot(JobManager(), pool, account, "Скрап", say)) is None
+    assert asyncio.run(common.take_slot(JobManager(), pool, account, "Парсинг", say)) is None
     assert said == [common.PERSONAL_SCRAPING] and pool.scraping is None

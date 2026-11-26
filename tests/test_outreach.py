@@ -74,14 +74,14 @@ def test_the_rate_counts_only_the_sends_whose_window_is_over(tmp_path):
                     [_reply(5, 99)])
     numbers = outreach.stats(home, NOW)[1]
     assert (numbers["sent"], numbers["counted"], numbers["replied"], numbers["rate"]) == (4, 2, 1, 50.0)
-    assert outreach.flags(numbers) == "мало данных, 2 отправок моложе 72 ч ещё не в доле"
+    assert outreach.flags(numbers) == "мало данных, 2 отправок моложе 72 ч ещё не в RR"
 
 
 def test_while_no_send_is_old_enough_the_rate_is_of_all_and_provisional(tmp_path):
     home = _project(tmp_path, [_send(1, 5, 2), _send(1, 6, 1)], [_reply(5, 1)])
     numbers = outreach.stats(home, NOW)[1]
     assert (numbers["counted"], numbers["replied"]) == (2, 1)
-    assert outreach.flags(numbers) == "мало данных, ответы ещё приходят — доля предварительная"
+    assert outreach.flags(numbers) == "мало данных, ответы ещё приходят — RR предварительный"
 
 
 def test_the_interval_narrows_with_more_sends():
@@ -98,7 +98,7 @@ def test_the_report_has_each_source_s_numbers_and_none_for_sends_without_one(tmp
     home = _project(tmp_path, sends, [_reply(5, 98)])
     report = outreach.report_md(home, "Green", now=NOW)
     assert "## Источники (каналы, все гипотезы)" in report
-    assert "| @cats | 2 | 1 из 2 | 50.0 | 9.5–90.5 | 0 | — |" in report and "| @dogs | 1 | 0 из 1 |" in report
+    assert "| @cats | 2 | 1/2 | 50.0% | 9.5–90.5% | 0 | 0.0% | — |" in report and "| @dogs | 1 | 0/1 |" in report
 
     home = _project(tmp_path / "old", [_send(1, 5, 100)], [])
     assert "Источники" not in outreach.report_md(home, "Green", now=NOW)  # none known: no table
@@ -109,6 +109,29 @@ def test_a_send_keeps_its_source(tmp_path):
     outreach.log_send(str(tmp_path), 1, "w1.jsession", 6, None)
     first, second = [json.loads(line) for line in (tmp_path / outreach.SENDS_NAME).read_text().splitlines()]
     assert first["source"] == "@cats" and "source" not in second
+
+
+def test_a_send_keeps_whether_its_person_has_premium_when_known(tmp_path):
+    for user, premium in ((5, True), (6, False), (7, None)):
+        outreach.log_send(str(tmp_path), 1, "w1.jsession", user, None, premium=premium)
+    logged = [json.loads(line) for line in (tmp_path / outreach.SENDS_NAME).read_text().splitlines()]
+    assert [entry.get("premium", "unknown") for entry in logged] == [True, False, "unknown"]
+
+
+def test_premium_against_the_rest_on_the_screen_and_in_the_report(tmp_path):
+    sends = [{**_send(1, 5, 100), "premium": True}, {**_send(1, 6, 100), "premium": True},
+             {**_send(1, 7, 100), "premium": False}, {**_send(1, 8, 100), "premium": False},
+             _send(1, 9, 100)]  # sent before Premium was kept: in neither
+    home = _project(tmp_path, sends, [_reply(5, 98), _reply(9, 98)])
+    numbers = outreach.stats(home, NOW)
+    assert outreach.premium_line(numbers, NOW) == ("⭐ Premium: Sent 2 · RR 50.0% (CI 9.5–90.5%) | "
+                                                   "👤 Без Premium: Sent 2 · RR 0.0% (CI 0.0–65.8%)")
+    report = outreach.report_md(home, "Green", now=NOW)
+    assert "## Premium и остальные (все гипотезы)" in report
+    assert "| ⭐ Premium | 2 | 1/2 | 50.0% |" in report and "| 👤 Без Premium | 2 | 0/2 | 0.0% |" in report
+
+    home = _project(tmp_path / "one", [{**_send(1, 5, 100), "premium": True}, _send(1, 6, 100)], [])
+    assert outreach.premium_line(outreach.stats(home, NOW), NOW) is None  # nothing to compare with yet
 
 
 def _sourced(tmp_path, counts: dict, fresh=()):
@@ -167,7 +190,7 @@ def test_once_enough_sends_are_paid_for_the_sources_go_by_the_revenue_per_send(t
     scores, p0, by = outreach.source_scores(home, NOW)
     assert by == outreach.REVENUE and p0 == pytest.approx(20 * 1000 / 200)
     assert scores["@dogs"][0] > scores["@cats"][0] and scores["@cats"][0] == pytest.approx(50 * p0 / 150)
-    assert outreach.sources_line(scores, by).startswith("@dogs — 166.67 на отправку (100)")
+    assert outreach.sources_line(scores, by).startswith("@dogs — RPS 166.67 ₽ (100)")
 
     # the sends stats read already give the same
     numbers = outreach.stats(home, NOW)
@@ -184,7 +207,7 @@ def test_a_send_never_read_in_a_week_is_counted_as_unseen(tmp_path):
     _write(tmp_path / outreach.READS_NAME, [{"worker": "w1.jsession", "user": 6, "max_id": 10, "at": _at(150)}])
     numbers = outreach.stats(home, NOW)[1]
     assert numbers["unseen"] == 1
-    assert outreach.summary(numbers).endswith(f"🙈 не прочитали за {outreach.UNSEEN_DAYS} дн. 1")
+    assert outreach.summary(numbers).endswith(f"🙈 Unread {outreach.UNSEEN_DAYS}d 1")
     assert "🙈" not in outreach.summary({**numbers, "unseen": 0})
 
 
@@ -194,8 +217,8 @@ def test_a_refusal_is_no_lead_and_is_counted_apart_until_its_mark_is_taken_off(t
     outreach.log_refusal(home, "w1.jsession", 5)
     numbers = outreach.stats(home, NOW)[1]
     assert (numbers["replied"], numbers["refused"], numbers["replied_all"]) == (1, 1, 2)
-    assert "🙅 отказов 1" in outreach.summary(numbers)
-    assert "— 🙅 отказ:" in outreach.report_md(home, "Green", now=NOW)
+    assert "🙅 Not interested 50.0% (1)" in outreach.summary(numbers)
+    assert "— 🙅 Not interested:" in outreach.report_md(home, "Green", now=NOW)
 
     outreach.log_refusal(home, "w1.jsession", 5, on=False)  # ↩️: a lead again
     assert outreach.stats(home, NOW)[1]["replied"] == 2
@@ -237,16 +260,17 @@ def test_what_a_client_costs_and_where_the_money_went(tmp_path):
     eco, entries = outreach.project_economy(home, outreach.stats(home, NOW), NOW)
     assert len(entries) == 3
     # 4 sends, 1 lead (the refusal is none), 1 payer of 3000
-    assert (eco["spent"], eco["revenue"], eco["send"], eco["lead"], eco["payer"]) == (2000, 3000, 500, 2000, 2000)
+    assert (eco["spent"], eco["revenue"], eco["profit"], eco["cpm"], eco["cpl"], eco["cac"]) == (
+        2000, 3000, 1000, 500000, 2000, 2000)
     assert eco["roi"] == 50
-    assert outreach.economy_line(eco) == ("💸 потрачено 2000 · выручка 3000 · ROI +50% · отправка ≈500 · лид ≈2000 · "
-                                          "платящий ≈2000")
+    assert outreach.economy_line(eco) == ("💸 Spend 2000 ₽ · Revenue 3000 ₽ · Profit +1000 ₽ · ROI +50% · "
+                                          "CPM 500000 ₽ · CPL 2000 ₽ · CAC 2000 ₽ · Payback ✅")
     report = outreach.report_md(home, "Green", now=NOW)
     # hypothesis #1: 3 of the 4 sends, so ≈1500 of the spending; its payer brought 3000
-    assert "| #1 Короткий оффер | 3 | 1500 | 3000 | +100% | 1500 | 1500 |" in report
-    assert "| Без гипотезы | 1 | 500 | 0 | -100% | — | — |" in report
-    assert "| @cats | 2 | 1000 | 3000 | +200% | 1000 | 1000 |" in report
-    assert "- " + entries[0]["at"][:10] + " · 1500 · 20 аккаунтов" in report
+    assert "| #1 Короткий оффер | 3 | 1500 ₽ | 3000 ₽ | +1500 ₽ | +100% | 1500 ₽ | 1500 ₽ |" in report
+    assert "| Без гипотезы | 1 | 500 ₽ | 0 ₽ | -500 ₽ | -100% | — | — |" in report
+    assert "| @cats | 2 | 1000 ₽ | 3000 ₽ | +2000 ₽ | +200% | 1000 ₽ | 1000 ₽ |" in report
+    assert "- " + entries[0]["at"][:10] + " · 1500 ₽ · 20 аккаунтов" in report
 
 
 def test_a_line_cut_by_a_crash_is_skipped(tmp_path):
@@ -265,12 +289,12 @@ def test_the_report_has_the_table_each_hypothesis_and_the_answers(tmp_path, monk
     assert report.startswith("# Аутрич: Green — отчёт на 09.11.2026 12:00")
     assert "До учёта гипотез рассылка написала 12 людям" in report
     # whom it went to and when, next to its numbers: hypotheses compare only alike
-    assert ("| 1 | Короткий оффер | ❌ не подтвердилась | 📚 Вся база | 05.11 | 2 | — | 1 из 2 | 50.0 | 9.5–90.5 | 1 | "
-            "— | 0 | — | мало данных |") in report
+    assert ("| 1 | Короткий оффер | I · ❌ Rejected | 📚 Вся база | 05.11 | 2 | — | 1/2 | 50.0% | 9.5–90.5% | 1 | "
+            "— | 0 | 0.0% | — | мало данных |") in report
     assert "- 09.11.2026" in report and "сегмент: 📚 Вся база · отправлено 2 из 10 · 05.11" in report
-    assert "## Гипотеза #1" in report and "- **Вывод:** оффер слишком длинный" in report
+    assert "## Гипотеза #1" in report and "- **Insight:** оффер слишком длинный" in report
     assert "> Привет!" in report
-    assert "## Воркеры (все гипотезы)" in report and "| @worker1 | 2 | 1 из 2 | 50.0 | 9.5–90.5 |" in report
+    assert "## Воркеры (все гипотезы)" in report and "| @worker1 | 2 | 1/2 | 50.0% | 9.5–90.5% |" in report
     assert report.count("← пишет человек") == 1  # the legend once, in «Как читать»
     assert "- **@ann** — ответ через 2.0 ч:\n  - ← а сколько \\| стоит? и когда" in report  # one line, no column break
     assert "## Без гипотезы" in report and "_+ медиа: 1_" in report
@@ -314,8 +338,10 @@ def test_a_hypothesis_is_edited_and_deleted_only_while_no_mailing_ran_under_it(t
     home = str(tmp_path)
     used, unused = outreach.add_hypothesis(home, "опечатка"), outreach.add_hypothesis(home, "лишняя")
     outreach.add_run(home, used, "s", "t", 0, 1)
-    assert outreach.edit_hypothesis(home, used, "исправлено")
-    assert outreach.find_hypothesis(home, used)["text"] == "исправлено"
+    assert not outreach.edit_hypothesis(home, used, "исправлено")  # its numbers are of the text it had
+    assert outreach.find_hypothesis(home, used)["text"] == "опечатка"
+    assert outreach.edit_hypothesis(home, unused, "точнее")
+    assert outreach.find_hypothesis(home, unused)["text"] == "точнее"
     assert not outreach.edit_hypothesis(home, 9, "нет такой")
     assert not outreach.delete_hypothesis(home, used)  # its mailing is data: closed instead
     assert outreach.delete_hypothesis(home, unused) and outreach.find_hypothesis(home, unused) is None
@@ -326,8 +352,8 @@ def test_the_workers_table_counts_every_hypothesis_s_sends(tmp_path):
     home = _project(tmp_path, [_send(1, 5, 100), _send(2, 6, 100), _send(1, 7, 100, worker="w2.jsession")],
                     [_reply(6, 99)])
     report = outreach.report_md(home, "Green", now=NOW)
-    assert "| w1.jsession | 2 | 1 из 2 | 50.0 |" in report and "| w2.jsession | 1 | 0 из 1 | 0.0 |" in report
-    assert "| — | Без гипотезы | — | список (3) | 05.11 | 1 | — | 1 из 1 |" in report
+    assert "| w1.jsession | 2 | 1/2 | 50.0% |" in report and "| w2.jsession | 1 | 0/1 | 0.0% |" in report
+    assert "| — | Без гипотезы | — | список (3) | 05.11 | 1 | — | 1/1 |" in report
 
 
 def test_a_deleted_hypothesis_s_number_is_never_given_again(tmp_path):
@@ -379,7 +405,8 @@ def test_the_last_payment_mark_stands_and_0_takes_it_off(tmp_path):
                                  _paid(3, None, 80)])
     numbers = outreach.stats(home, NOW)[1]
     assert (numbers["paid"], numbers["revenue"]) == (2, 1500)  # 1 at its last amount, 2 off, 3 without one
-    assert "💰 оплатили 2, доход 1500 (500 на отправку)" in outreach.summary(numbers)
+    assert ("💰 Customers 2 · Revenue 1500 ₽ · CR 66.7% · L2C 50.0% · LTV 750 ₽ · RPS 500 ₽ · RPL 750 ₽"
+            in outreach.summary(numbers))
 
 
 def test_the_two_proportion_test_and_the_sends_needed():
@@ -393,10 +420,27 @@ def test_the_two_proportion_test_and_the_sends_needed():
 def test_compare_names_the_better_variant_or_how_many_sends_it_takes():
     def n(hits, total):
         return {"replied": hits, "counted": total}
-    assert outreach.compare(n(50, 1000), n(80, 1000), "replied", "counted").startswith("B лучше A: 8.0% против 5.0%")
+    assert outreach.compare(n(50, 1000), n(80, 1000), "replied", "counted") == (
+        "A 5.0% · B 8.0% · Uplift +60% · p=0.007 → 🏆 B")
     line = outreach.compare(n(5, 100), n(8, 100), "replied", "counted")
-    assert "не значима" in line and "нужно ~" in line and "(сейчас 100)" in line
+    assert "→ не значимо, нужно ~" in line and "(сейчас 100)" in line
     assert outreach.compare(n(0, 0), n(1, 10), "replied", "counted") == "данных пока нет"
+
+
+def test_an_ab_line_gives_the_uplift_of_b_over_a_its_p_and_its_verdict():
+    def n(hits, total):
+        return {"replied": hits, "counted": total}
+    assert outreach.compare(n(80, 1000), n(50, 1000), "replied", "counted") == (
+        "A 8.0% · B 5.0% · Uplift -38% · p=0.007 → 🏆 A")
+    line = outreach.compare(n(5, 100), n(8, 100), "replied", "counted")
+    assert line.startswith("A 5.0% · B 8.0% · Uplift +60% · p=0.") and line.endswith("на вариант (сейчас 100)")
+    assert "Uplift" not in outreach.compare(n(0, 100), n(3, 100), "replied", "counted")  # nothing to grow from
+
+
+def test_the_report_opens_with_every_metric_of_the_glossary(tmp_path):
+    report = outreach.report_md(_project(tmp_path, [_send(1, 5, 100)], [_reply(5, 99)]), "Green", now=NOW)
+    assert all(f"| **{abbr}** |" in report for abbr, _, _ in outreach.GLOSSARY)
+    assert report.index("**Метрики**") < report.index("**Как читать**") < report.index("## Сводка")
 
 
 def test_the_report_has_the_ab_test_and_both_texts(tmp_path):
@@ -404,7 +448,7 @@ def test_the_report_has_the_ab_test_and_both_texts(tmp_path):
     home = _ab_project(tmp_path, sends, replies=[_reply(2, 99)])
     report = outreach.report_md(home, "Green", now=NOW)
     assert "### 🆎 Тест 1: A «Привет!» / B «Как дела с каналом?»" in report
-    assert "- 💬 Ответы: A 0.0%, B 100.0%" in report
+    assert "- 💬 RR: A 0.0% · B 100.0% · p=" in report
     assert "**Вариант A:**" in report and "> Как дела с каналом?" in report and "_+ медиа: 1_" in report
 
 
@@ -439,7 +483,8 @@ def test_a_winner_only_once_each_variant_has_its_sends(tmp_path):
     def n(hits, total):
         return {"replied": hits, "counted": total}
     early = outreach.compare(n(5, 100), n(20, 100), "replied", "counted")
-    assert early.startswith("предварительно B впереди: 20.0% против 5.0%") and "(сейчас 100)" in early
+    assert early == ("A 5.0% · B 20.0% · Uplift +300% · p=0.001 → предварительно B, итог после 1000 на вариант "
+                     "(n 100/1000)")
     assert outreach.winner({"A": n(5, 100), "B": n(20, 100)}) is None  # p < 0.05, but 100 a variant
     assert outreach.winner({"A": n(50, 1000), "B": n(80, 1000)}) == "B"
     assert outreach.winner({"A": n(50, 1000), "B": n(55, 1000)}) is None  # enough sends, no difference
@@ -474,7 +519,7 @@ def test_a_join_by_the_link_counts_for_the_last_send_with_it_before(tmp_path):
     _write(tmp_path / outreach.JOINS_NAME, entries)
     numbers = outreach.stats(home, NOW)[None]
     assert (numbers["joined"], numbers["linked"]) == (1, 3)  # 8's run had no link: not among them
-    assert "🔗 вступили 1 из 3 (33.3%)" in outreach.summary(numbers)
+    assert "🔗 JR 33.3% (1/3)" in outreach.summary(numbers)
 
 
 def test_a_mailed_person_is_found_by_id_or_username(tmp_path):
@@ -556,7 +601,7 @@ def test_the_report_lists_each_payer_with_where_the_payment_came_from(tmp_path):
     outreach.sync_payments(home, [_toolsy(1, 1500, 76)])
     report = outreach.report_md(home, "P")
     assert "### Оплаты (2)" in report
-    assert "- **@anna** — 1500 · Toolsy, через 24.0 ч после отправки · вариант A · без ответа" in report
+    assert "- **@anna** — 1500 ₽ · Toolsy, через 24.0 ч после отправки · вариант A · без ответа" in report
     assert "- **🆔 2** — сумма не указана · отмечено вручную · вариант B · ответил" in report
 
 
@@ -567,3 +612,241 @@ def test_a_toolsy_payment_outranks_a_mark_by_hand_by_another_worker_too(tmp_path
     numbers = outreach.stats(home, NOW)[1]
     assert (numbers["paid"], numbers["revenue"]) == (1, 1000)  # one person, once
     assert outreach.synced_payment(home, 1) == 1000
+
+
+def test_a_synced_payment_keeps_its_currency_and_one_not_in_rubles_is_told(tmp_path):
+    home = _ab_project(tmp_path, [_ab_send(1, "A", 10), _ab_send(2, "B", 11)])
+    _write(tmp_path / outreach.PAYMENTS_NAME, [{"worker": "w1.jsession", "user": 1, "amount": 1000, "at": _at(90),
+                                                "toolsy": True}])  # synced before the currency was kept
+    assert _synced(home, [_toolsy(1, 1000, 90)]) == (1, [])  # the same sum: no news, its currency written
+    numbers = outreach.stats(home, NOW)[1]
+    assert numbers["currencies"] == ["RUB"] and "Revenue 1000 ₽ ·" in outreach.summary(numbers)
+
+    _synced(home, [_toolsy(1, 1000, 90), _toolsy(2, 20, 90, currency="USD")])
+    numbers = outreach.stats(home, NOW)[1]
+    assert numbers["currencies"] == ["RUB", "USD"]
+    assert "Revenue 1020 ₽ ⚠️ оплаты в USD посчитаны как рубли — ROI неточен" in outreach.summary(numbers)
+    assert "⚠️ оплаты в USD" in outreach.economy_line(outreach.economy(500, numbers))
+
+
+def test_payback_is_the_sends_that_bring_the_spending_back_at_the_rps_so_far():
+    numbers = {"sent": 1000, "leads": 50, "paid": 4, "revenue": 4000}  # RPS 4
+    assert outreach.economy(10000, numbers)["payback"] == 1500  # 6000 to go, 4 a send
+    assert outreach.economy(3000, numbers)["payback"] == 0
+    assert outreach.economy(3000, {**numbers, "paid": 0, "revenue": 0})["payback"] is None
+    assert outreach.economy(0, numbers)["payback"] is None  # a period of no expenses: nothing to bring back
+    assert outreach.economy(0, {**numbers, "paid": 0, "revenue": 0})["payback"] is None
+    assert outreach.economy_line(outreach.economy(10000, numbers)).endswith("CAC 2500 ₽ · Payback ≈1500 отправок")
+
+
+def test_rtr_shows_only_once_a_read_is_seen_apart_from_the_answers(tmp_path):
+    def send(user):
+        return {**_send(1, user, 100), "msg": 10}
+    home = _project(tmp_path, [send(5), send(6)], [_reply(5, 98)])
+    assert "RTR" not in outreach.summary(outreach.stats(home, NOW)[1])  # the only read is the answer: 100% of nothing
+    _write(tmp_path / outreach.READS_NAME, [{"worker": "w1.jsession", "user": 6, "max_id": 10, "at": _at(99)}])
+    assert "RTR 50.0%" in outreach.summary(outreach.stats(home, NOW)[1])
+
+
+def test_an_ab_test_with_payments_compares_their_cr_too(tmp_path):
+    home = _ab_project(tmp_path, [_ab_send(1, "A", 10), _ab_send(2, "B", 11)], payments=[_paid(2, 500, 80)])
+    lines = outreach.ab_lines(outreach.stats(home, NOW)[1]["ab"][0])
+    assert lines[-1].startswith("💰 CR: A 0.0% · B 100.0% · p=")
+
+
+def test_the_numbers_of_a_period_are_its_sends_against_its_costs(tmp_path):
+    from modules import costs
+
+    home = _project(tmp_path, [_send(1, 5, 24 * 10), _send(1, 6, 24 * 2)], [])
+    outreach.log_payment(home, "w1.jsession", 6, 900, NOW - timedelta(hours=40))
+    _write(tmp_path / costs.NAME, [{"at": _at(24 * 10), "amount": 1000, "note": "старое"},
+                                   {"at": _at(24 * 3), "amount": 300, "note": "новое"}])
+    numbers = outreach.stats(home, NOW)
+    week = NOW - timedelta(days=7)
+    assert outreach.overall(numbers, NOW, week)["sent"] == 1 and outreach.overall(numbers, NOW)["sent"] == 2
+    eco, entries = outreach.project_economy(home, numbers, NOW, week)
+    assert (eco["spent"], eco["revenue"], eco["roi"], len(entries)) == (300, 900, 200, 1)
+    assert outreach.project_economy(home, numbers, NOW)[0]["spent"] == 1300
+
+
+def test_a_run_s_restrictions_are_shown_and_a_stopped_one_brakes_the_autopilot(tmp_path):
+    """log_block / mark_stopped (functions/pmmailing.py): blocked_line tells them; guard stops ✈️ Автопилот after its
+    last run stopped — not after one before it was switched on, nor another hypothesis's."""
+    home = str(tmp_path)
+    first = outreach.add_run(home, 1, "s", "t", 0, 10)
+    outreach.log_block(home, first, "a.jsession")
+    assert outreach.blocked_line(outreach.load(home)["runs"]) == "🚫 Ограничений Telegram у воркеров: 1 (в запусках: 1)"
+    assert outreach.guard(home, False, 1, "") is None  # restricted, not stopped
+
+    outreach.log_block(home, first, "b.jsession")
+    outreach.mark_stopped(home, first, "2 воркеров получили ограничение Telegram")
+    outreach.log_block(home, 99, "c.jsession")  # no such run: nothing
+    assert outreach.blocked_line(outreach.load(home)["runs"]) == (
+        "🚫 Ограничений Telegram у воркеров: 2 (в запусках: 1, остановлено: 1)")
+    assert outreach.guard(home, False, 1, "") == "последний запуск остановлен: 2 воркеров получили ограничение Telegram"
+    assert outreach.guard(home, False, 2, "") is None  # another hypothesis
+    assert outreach.guard(home, True, 1, "") is None  # its follow-up
+    assert outreach.guard(home, False, 1, "2999-01-01 00:00") is None  # switched on again since
+
+    outreach.add_run(home, 1, "s", "t", 0, 10)  # a later run went fine
+    assert outreach.guard(home, False, 1, "") is None
+    assert outreach.blocked_line([{"id": 1}]) is None
+
+
+def test_restrictions_are_told_per_1000_sends_too():
+    runs = [{"id": 1, "blocked": ["a", "b"]}, {"id": 2, "blocked": ["c"], "stopped": "…"}, {"id": 3}]
+    assert outreach.blocked_line(runs, 1200) == (
+        "🚫 Ограничений Telegram у воркеров: 3 (в запусках: 2, остановлено: 1) — 2.5 на 1000 отправок")
+    assert outreach.blocked_line(runs) == "🚫 Ограничений Telegram у воркеров: 3 (в запусках: 2, остановлено: 1)"
+
+
+def test_a_worker_s_restriction_is_shared_by_its_sends_of_that_run(tmp_path):
+    sends = [{**_send(1, 1, 100), "source": "@cats"}, {**_send(1, 2, 100), "source": "@dogs"},
+             _send(1, 3, 100, worker="w2.jsession"), _send(2, 4, 100)]
+    home = _project(tmp_path, sends, [])
+    outreach.log_block(home, 1, "w1.jsession")
+    outreach.log_block(home, 2, "w3.jsession")  # restricted before any send of its: no one carries it
+    assert [s["block"] for s in outreach.all_sends(home)] == [0.5, 0.5, 0.0, 0.0]
+
+    report = outreach.report_md(home, "Green", now=NOW)
+    assert "🚫 на 1000 |" in report
+    assert report.count("| 500.0 |") == 2  # @cats and @dogs: half a restriction on a send each
+
+
+def test_a_source_whose_people_carry_the_workers_restrictions_goes_last(tmp_path):
+    """outreach.source_verdicts: BLOCKS_MAX of the restrictions per send — not with fewer than GUARD_MIN sends."""
+    sends = ([{**_send(1, user, 100), "source": "@cats"} for user in range(100)]
+             + [{**_send(1, user, 100, worker="w2.jsession"), "source": "@dogs"} for user in range(100, 200)]
+             + [{**_send(1, user, 100, worker="w3.jsession"), "source": "@owls"} for user in range(200, 250)])
+    home = _project(tmp_path, sends, [])
+    outreach.log_block(home, 1, "w2.jsession")
+    outreach.log_block(home, 1, "w3.jsession")
+    assert outreach.source_verdicts(outreach.all_sends(home), NOW) == {
+        "@dogs": "ограничений Telegram 10.0 на 1000 из 100 последних отправок (порог 10)"}
+
+
+def test_a_chat_found_closed_is_no_request_to_stop(tmp_path):
+    """A follow-up's closed chat on the stop list ("closed"): no one asked — its send is counted unseen already."""
+    from modules import stop_list
+    home = _sourced(tmp_path, {"@cats": (100, 5), "@dogs": (100, 30)})
+    for user in range(101, 104):  # @dogs' people
+        stop_list.add(user, None, stop_list.CLOSED)
+    assert outreach.source_verdicts(outreach.all_sends(home), NOW) == {}
+
+
+def test_a_source_past_the_guard_s_bars_goes_last(tmp_path):
+    """outreach.source_verdicts: its people asked to stop too often — the mailing takes them after everyone (rank),
+    however well they answer."""
+    from modules import stop_list
+    home = _sourced(tmp_path, {"@cats": (100, 5), "@dogs": (100, 30)})
+    for user in range(101, 104):  # @dogs' people
+        stop_list.add(user, None, stop_list.AUTO)
+    burnt = outreach.source_verdicts(outreach.all_sends(home), NOW)
+    assert burnt == {"@dogs": "попросили не писать 3.0% из 100 последних отправок (порог 2%)"}
+
+    scores, p0, _ = outreach.source_scores(home, NOW)
+    people = [{"user_id": 1, "group": "@dogs"}, {"user_id": 2, "group": "@cats"}, "@list",
+              {"user_id": 3, "group": "@dogs"}]
+
+    def order(*last):
+        return [p if isinstance(p, str) else p["user_id"] for p in outreach.rank(people, scores, p0, *last)]
+
+    assert order() == [1, 3, "@list", 2]  # a list's line at the project's rate
+    assert order(burnt) == ["@list", 2, 1, 3]  # within @dogs, the order they came in
+
+
+def test_premium_people_go_first_whatever_their_source_a_burnt_source_still_last(tmp_path):
+    scores, p0, _ = outreach.source_scores(_sourced(tmp_path, {"@cats": (100, 20), "@dogs": (100, 0)}), NOW)
+    people = [{"user_id": 1, "group": "@cats"}, {"user_id": 2, "group": "@dogs", "premium": True}, "@list",
+              {"user_id": 3, "group": "@burnt", "premium": True}, {"user_id": 4, "group": "@dogs", "premium": None},
+              {"user_id": 5, "group": "@cats", "premium": True}]
+    ranked = outreach.rank(people, scores, p0, {"@burnt": "why"})
+    assert [p if isinstance(p, str) else p["user_id"] for p in ranked] == [5, 2, 1, "@list", 4, 3]
+    assert outreach.rank(people[:3], {}, 0.0) == [people[1], people[0], "@list"]  # no analytics yet: Premium still
+
+
+def test_a_stored_time_is_shown_as_the_bot_shows_dates():
+    assert outreach.shown_time("2026-11-20 14:05:33") == "20.11.2026 14:05"
+    assert outreach.shown_time("2026-11-20 14:05", with_time=False) == "20.11.2026"
+    assert outreach.shown_time("2026-11-20") == "20.11.2026" and outreach.shown_time("—") == "—"
+
+
+# --- HADI: a hypothesis's target, its stage and the result its numbers suggest ---
+
+@pytest.mark.parametrize("replied, counted, verdict", [
+    (90, 1000, "yes"),  # 9%, CI ~7.4–11%: even its low end reaches 5%
+    (20, 1000, "no"),  # 2%, CI ~1.3–3.1%: even its high end falls short
+    (5, 100, "unclear"),  # 5%, CI ~2.2–11%: either way
+])
+def test_a_target_s_result_is_suggested_by_its_metric_s_ci(replied, counted, verdict):
+    hypothesis = {"id": 1, "text": "x", "target": {"metric": "RR", "value": 5, "baseline": 3.2}}
+    numbers = {"replied": replied, "counted": counted, "matured": True}
+    assert outreach.suggested(hypothesis, numbers) == verdict
+    assert outreach.goal_line(hypothesis) == "🎯 Цель: RR ≥ 5% (было по проекту 3.2%)"
+    line = outreach.result_line(hypothesis, numbers)
+    so_far = "пока " if verdict == "unclear" else ""  # open: inconclusive so far
+    assert line.startswith("RR ") and line.endswith(f"n={counted}) → {so_far}{outreach.VERDICTS[verdict]}")
+
+
+def test_no_target_or_no_data_suggests_nothing():
+    assert outreach.suggested({"id": 1, "text": "x"}, {"replied": 5, "counted": 100, "matured": True}) is None
+    assert outreach.goal_line({"id": 1, "text": "x"}) is None
+    with_target = {"id": 1, "text": "x", "target": {"metric": "OR", "value": 40, "baseline": None}}
+    assert outreach.suggested(with_target, None) is None
+    assert outreach.goal_line(with_target) == "🎯 Цель: OR ≥ 40%"
+    assert outreach.result_line(with_target, {"read": 0, "readable": 0, "matured": True}) == (
+        "OR: данных для итога ещё нет — считаются отправки старше 72 ч")
+
+
+def test_a_hypothesis_is_not_judged_by_answers_or_payments_still_to_come():
+    """RR and OR while no send is past REPLY_WINDOW (their answers may still come), CR by the sends past ATTRIBUTION
+    only (a payment counts for 30 days): nothing to judge by — no premature ❌ Rejected."""
+    rr = {"id": 1, "text": "x", "target": {"metric": "RR", "value": 5, "baseline": None}}
+    fresh = {"replied": 2, "counted": 1000, "matured": False}  # every send younger than 72 h: replies on the way
+    assert outreach.measure(fresh, "RR") is None and outreach.suggested(rr, fresh) is None
+    assert outreach.stage(rr, True, fresh) == "A"
+    cr = {"id": 2, "text": "y", "target": {"metric": "CR", "value": 1, "baseline": None}}
+    young = {"paid": 0, "sent": 1000, "settled_paid": 0, "settled": 0, "matured": True}
+    assert outreach.suggested(cr, young) is None
+    assert outreach.result_line(cr, young) == "CR: данных для итога ещё нет — считаются отправки старше 30 дн."
+    settled = {**young, "settled": 1000, "settled_paid": 30}  # 3%: CI clear of 1%
+    assert outreach.suggested(cr, settled) == "yes" and outreach.stage(cr, True, settled) == "D"
+
+
+def test_the_due_hypotheses_are_the_open_ones_at_d(tmp_path, monkeypatch):
+    home = str(tmp_path)
+    for text in ("данных хватает", "идея"):
+        outreach.add_hypothesis(home, text, {"metric": "RR", "value": 5, "baseline": None})
+    outreach.add_run(home, 1, "s", "t", 0, 1)
+    enough = {"replied": 90, "counted": 1000, "matured": True}
+    assert outreach.due(home, {1: enough, 2: enough}) == [1]  # #2: no mailing under it, H
+    outreach.close_hypothesis(home, 1, "yes", "работает")
+    assert outreach.due(home, {1: enough}) == []
+
+
+def test_each_letter_of_hadi_is_a_stage(tmp_path):
+    home = str(tmp_path)
+    number = outreach.add_hypothesis(home, "x", {"metric": "RR", "value": 5, "baseline": None})
+    hypothesis = outreach.find_hypothesis(home, number)
+    few, enough = {"replied": 5, "counted": 100, "matured": True}, {"replied": 90, "counted": 1000, "matured": True}
+    assert outreach.stage(hypothesis, False, None) == "H"  # no mailing under it yet
+    assert outreach.stage(hypothesis, True, few) == "A"  # its mailings go: too few to judge
+    assert outreach.status(hypothesis, True, enough) == "D · Data"  # its CI clear of the target: judge it
+    assert outreach.stage({"id": 2, "text": "без цели"}, True, enough) == "A"  # no target: nothing to judge by
+    outreach.close_hypothesis(home, number, "unclear", "мало ответов")
+    closed = outreach.find_hypothesis(home, number)
+    assert outreach.status(closed, True, enough) == "I · 🤷 Inconclusive" and closed["insight"] == "мало ответов"
+
+
+def test_a_target_is_set_before_the_data_not_after(tmp_path):
+    home = str(tmp_path)
+    target = {"metric": "RR", "value": 5, "baseline": None}
+    legacy = outreach.add_hypothesis(home, "без цели")
+    outreach.add_run(home, legacy, "s", "t", 0, 1)
+    assert outreach.set_target(home, legacy, target)  # one made before targets: set it, even after it ran
+    assert not outreach.set_target(home, legacy, {**target, "value": 2})  # changed once seen: fitted to the data
+    assert outreach.find_hypothesis(home, legacy)["target"]["value"] == 5
+
+    nxt = outreach.add_hypothesis(home, "следующая", target, parent=legacy)
+    assert outreach.find_hypothesis(home, nxt)["parent"] == legacy
+    assert outreach.set_target(home, nxt, {**target, "value": 7})  # no mailing under it yet: free to change

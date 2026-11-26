@@ -1,8 +1,8 @@
 from aiogram.fsm.state import State, StatesGroup
 
-from modules.registry import (ACCOUNT_LIST, ADD, ACTIVITY, AUTOREPLY, BASE, BOT_FUNCTIONS_BY_KEY, COLLECT, FUNNEL,
-                              HYPOTHESES, MAILING, MANAGE, PROFILE, PROJECTS, PROXIES, RESULTS, SECURITY, SETTINGS,
-                              WARMUP)
+from modules.registry import (ACCOUNT_LIST, ADD, AUTOREPLY, BASE, BOT_FUNCTIONS_BY_KEY, COLLECT, FUNNEL, HYPOTHESES,
+                              IN_CHATS, INBOX, MAILING, MANAGE, PROFILE, PROJECTS, PROXIES, REPORTS, RESULTS, SECURITY,
+                              SETTINGS, STOP_LIST, WARMUP, WARMUP_STEPS, WRITE, screen_of)
 
 
 class PmBroadcast(StatesGroup):
@@ -34,6 +34,12 @@ class ProfileText(StatesGroup):
     text = State()  # a name, a username's base or a bio (FSM data "pick_key" says which): typed or a list
 
 
+class ProfileChannel(StatesGroup):
+    link = State()   # the post each worker forwards to its channel
+    card = State()   # the channel's fields (as the post's channel's, each changeable), then ▶️
+    value = State()  # a field's own value (FSM data "channel_field" says which)
+
+
 class ChangePhoto(StatesGroup):
     photo = State()
 
@@ -57,21 +63,28 @@ class SetAutoreplyText(StatesGroup):
     input = State()
 
 
+class StopListAdd(StatesGroup):
+    input = State()  # 🚫 Стоп-лист's ➕: a list, typed or a .txt
+
+
 class ManualReply(StatesGroup):
     text = State()  # ✍️ Ответить's text (FSM data: the worker and the person: bot/routers/replies.py)
 
 
 class LeadReason(StatesGroup):
-    text = State()  # ❌ Потерян's reason typed (FSM data: the lead: bot/routers/leads.py)
+    text = State()  # ❌ Lost's reason typed (FSM data: the lead: bot/routers/leads.py)
 
 
 class Payment(StatesGroup):
     who = State()     # 💰 Отметить оплату's person, typed (bot/routers/results.py)
-    amount = State()  # 💰 Оплатил's amount (FSM data: the worker and the person: bot/routers/replies.py)
+    amount = State()  # 💰 Оплата's amount (FSM data: the worker and the person: bot/routers/replies.py)
 
 
 class Hypotheses(StatesGroup):
-    insight = State()  # a hypothesis's insight, as it is closed (FSM data: its id and verdict)
+    new = State()  # ➕ a new hypothesis's text (FSM data: the one it goes on from, 🔁, if any)
+    metric = State()  # 🎯 its target's metric picked (FSM data: a new one's text and parent, or an existing one's id)
+    target = State()  # 🎯 the target's value typed (FSM data: as at metric, the metric and its baseline too)
+    insight = State()  # 🏁 a hypothesis's insight, as it is concluded (FSM data: its id and verdict)
     text = State()  # its text anew, ✏️ (FSM data: its id)
 
 
@@ -83,7 +96,12 @@ class SetWarmupNumber(StatesGroup):
     value = State()  # data: field — 📅 days or 🧵 threads
 
 
+class SetWarmupPost(StatesGroup):
+    link = State()  # the post the warmup's 📺 channel step makes the worker's channel like (🧩 Шаги прогрева)
+
+
 class AddByPhone(StatesGroup):
+    no_proxy = State()  # a worker's, with no proxy list: added all the same, or the proxies uploaded first
     batch = State()  # a worker's: 🏷 its batch — its price and seller, or none (modules/batches.py)
     phone = State()
     code = State()
@@ -91,6 +109,7 @@ class AddByPhone(StatesGroup):
 
 
 class ImportFiles(StatesGroup):
+    no_proxy = State()  # with no proxy list: imported all the same, or the proxies uploaded first
     batch = State()  # 🏷 the batch the files are: its price and name, or none (modules/batches.py)
     files = State()  # tdata ZIPs, .session / .json files, ZIPs of them (FSM data "batch": their batch's name)
     password = State()  # a tdata's 2FA password (FSM data "queue": the tdata ZIPs waiting)
@@ -107,6 +126,7 @@ class PollVote(StatesGroup):
 
 class AddContacts(StatesGroup):
     path = State()
+    confirm = State()  # its summary: ▶️ Запустить (bot/routers/_common.ask_go)
 
 
 class ReportUser(StatesGroup):
@@ -118,8 +138,11 @@ class PmMailing(StatesGroup):
     path = State()
     limit = State()
     hypothesis = State()  # 🧪: an open one by button, a new one typed (modules/outreach.py)
+    goal = State()  # 🎯 a new one's target: its metric by button, or none
+    target = State()  # 🎯 its % typed
     daily = State()  # 🗓 every day by itself (a base's run: modules/autopilot.py), or only now
     message = State()
+    confirm = State()  # its summary: ▶️ Запустить (bot/routers/_common.ask_go)
 
 
 class FollowUp(StatesGroup):
@@ -127,12 +150,15 @@ class FollowUp(StatesGroup):
     days = State()  # how long after the last send, by button or typed
     who = State()  # read and silent, not read, or both
     hypothesis = State()  # as the mailing's
+    goal = State()  # as the mailing's
+    target = State()  # as the mailing's
     daily = State()  # 🗓 every day by itself, or only now
     message = State()
+    confirm = State()  # its summary: ▶️ Запустить (bot/routers/_common.ask_go)
 
 
 class ChatPost(StatesGroup):
-    """🗨 Комменты к посту, 🆕 к новым постам, ⚡ В чат сразу, 🔔 В чат по слову
+    """🗨 Комменты к посту, 🆕 к новым постам, ⚡ В чат сразу, 🔔 В чат по сигналу
     (bot/routers/chat_broadcasts.py); FSM data "flow" says which."""
     mode = State()  # stays through the mentions' taps
     sticker = State()
@@ -188,30 +214,42 @@ class Analysis(StatesGroup):
 
 # where each form was started from: its ✖️ Отмена and /cancel lead back there (bot/routers/menu.py)
 _ORIGINS = {
-    ACTIVITY: (PmBroadcast, Invite, Join, Reactions, PollVote, ReportUser, ChatPost, ReportMessage),
+    WRITE: (PmBroadcast, ChatPost),
+    IN_CHATS: (Invite, Join, Reactions, PollVote),
+    REPORTS: (ReportUser, ReportMessage),
     ACCOUNT_LIST: (MoveWorkers,),
     PROXIES: (SetProxy,),
     ADD: (AddByPhone, ImportFiles),
     SECURITY: (SetPassword,),
-    PROFILE: (ProfileText, ChangePhoto),
-    AUTOREPLY: (SetAutoreplyText, ManualReply),
+    PROFILE: (ProfileText, ProfileChannel, ChangePhoto),
+    AUTOREPLY: (SetAutoreplyText,),
+    INBOX: (ManualReply,),
+    STOP_LIST: (StopListAdd,),
     RESULTS: (Costs, Payment),
     HYPOTHESES: (Hypotheses,),
     FUNNEL: (LeadReason,),
     WARMUP: (SetWarmupNumber,),
+    WARMUP_STEPS: (SetWarmupPost,),  # 📺 Канал's post: its 🔗 Пост is on 🧩 Шаги прогрева
     COLLECT: (Scrape, Members, Verify, Analysis),
     MAILING: (AddContacts, PmMailing, FollowUp),
-    SETTINGS: (SetSetting,),
 }
 ORIGINS = {group.__name__: screen for screen, groups in _ORIGINS.items() for group in groups}
 
 
 def origin(step: str | None, data: dict) -> str | None:
-    """The screen the form at `step` (a state's name, "Group:step") was started from; None: the main menu's."""
+    """The screen the form at `step` (a state's name, "Group:step") was started from; None: the main menu's. A form
+    started from several places keeps its own in its data (`back_to`): 💰's, ❌'s reason."""
+    if data.get("back_to"):
+        return data["back_to"]
     group, _, name = (step or "").partition(":")
     if group == PickWorkers.__name__:  # a profile's or a security's function: its own screen
         function = BOT_FUNCTIONS_BY_KEY.get(data.get("pick_key"))
         return function and function.category
+    if group == SetSetting.__name__:  # a value's: the screen of its button (🕰 Паузы, 📏 Лимиты в день…)
+        try:
+            return screen_of(data.get("setting", ""))
+        except KeyError:
+            return SETTINGS
     if group == MoveWorkers.__name__ and name == "free":  # the free accounts taken in: ➕ Добавить's
         return ADD
     if group == Projects.__name__:  # a new project's name and channels: the list; the others: their screen

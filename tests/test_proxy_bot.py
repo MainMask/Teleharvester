@@ -45,6 +45,13 @@ class _Storage:
         return {"accounts": 6, "proxies_used": 2, "restricted": 0, "string_sessions_skipped": 0}
 
 
+def test_the_list_is_asked_for_in_a_project_with_no_worker_yet():
+    """📤 Загрузить список with no worker: asked all the same — the list goes to the accounts added later."""
+    callback, state = Callback(), State()
+    asyncio.run(accounts.proxies.proxy_start(callback, state, ns(storage=_Storage(), count=lambda: 0), _manager()))
+    assert state.state == accounts.proxies.SetProxy.input and callback.message.edits  # in 🌐 Прокси' place
+
+
 def test_text_proxies_applied_and_file_written(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "assets").mkdir()
@@ -61,7 +68,16 @@ def test_text_proxies_applied_and_file_written(tmp_path, monkeypatch):
         "socks5://u:p@1.1.1.1:1080",
         "http://2.2.2.2:3128",
     ]
-    assert any("применены" in r for r in msg.texts)
+    # the result in the progress line's place; the optional question below it, a message of its own
+    progress = msg.sent[0]
+    assert progress.edits[-1][0].startswith("✅ Прокси применены") and progress.edits[-1][1] is None
+    assert msg.answers[-1][0].startswith("Ещё, по желанию")
+
+    skip = Callback()
+    skip.message = msg.sent[-1]
+    asyncio.run(accounts.proxies.proxy_spare_choice(skip, ns(value="skip"), state, _Pool(storage), _manager()))
+    assert skip.message.edits[-1][0] == "✅ Прокси для ограниченных — без изменений."
+    assert progress.edits[-1][0].startswith("✅ Прокси применены")  # ⏭ answers in the question's place only
 
 
 def test_a_new_list_moves_the_accounts_onto_their_countries_proxies_at_once(tmp_path, monkeypatch):
@@ -72,12 +88,12 @@ def test_a_new_list_moves_the_accounts_onto_their_countries_proxies_at_once(tmp_
 
     async def rebalance(storage, in_use, before=None):
         seen.append(os.path.exists(projects.proxies_path(conftest.home())))  # the new list saved before
-        return "🌍 Прокси по странам: пересажено аккаунтов — 3."
+        return "🌍 Прокси по странам: пересажено воркеров — 3."
 
     monkeypatch.setattr(proxy_geo, "rebalance", rebalance)
     msg = Message(text="socks5://u:p@1.1.1.1:1080")
     asyncio.run(accounts.proxies.proxy_apply(msg, State(), _Pool(_Storage()), _manager()))
-    assert seen == [True] and any("применены" in r and "пересажено аккаунтов — 3" in r for r in msg.texts)
+    assert seen == [True] and any("применены" in r and "пересажено воркеров — 3" in r for r in msg.sent[0].texts)
 
 
 def test_refuses_while_job_active(tmp_path, monkeypatch):
@@ -159,14 +175,14 @@ def test_after_the_rehome_the_pool_s_accounts_go_to_their_countries_proxies(tmp_
 
     async def rebalance(storage, in_use, before=None):
         calls.append(storage.rehomed[:])  # after the rehome
-        return "🌍 Прокси по странам: пересажено аккаунтов — 1."
+        return "🌍 Прокси по странам: пересажено воркеров — 1."
 
     monkeypatch.setattr(proxy_geo, "rebalance", rebalance)
     storage = _Rehoming()
     msg = Message(text="socks5://9.9.9.9:1080")
     asyncio.run(accounts.proxies.proxy_spare_apply(msg, State(), _Pool(storage), _manager()))
     assert calls == [[(0, 1, False, [])]]
-    assert any("На прокси для ограниченных: 1" in r and "пересажено аккаунтов — 1" in r for r in msg.texts)
+    assert any("На прокси для ограниченных: 1" in r and "пересажено воркеров — 1" in r for r in msg.texts)
 
 
 def test_the_restricted_proxies_may_not_repeat_the_pool(tmp_path, monkeypatch):
@@ -348,7 +364,7 @@ def test_a_broken_list_for_the_restricted_can_be_dropped_too(tmp_path, monkeypat
     asyncio.run(accounts.proxies.proxy_apply(msg, state, _Pool(storage), _manager()))
 
     labels = [b.text for markup in sent if markup for row in markup.inline_keyboard for b in row]
-    assert "🗑 Не отделять" in labels
+    assert "↩️ Не отделять" in labels
 
 
 def _proxied(proxy):
@@ -360,7 +376,7 @@ def test_the_prompt_says_what_the_project_has_now(tmp_path, monkeypatch):
 
     storage = _Storage()
     storage.jsessions_paths = {"a": _proxied(Proxy("socks5", "1.1.1.1", 1080)), "b": _proxied(None)}
-    assert accounts.proxies.proxy_state(storage) == "Сейчас: списка прокси нет · с прокси 1 из 2 аккаунтов."
+    assert accounts.proxies.proxy_state(storage) == "Сейчас: списка прокси нет · с прокси 1 из 2 воркеров."
 
     os.makedirs(conftest.home(), exist_ok=True)
 
@@ -369,7 +385,7 @@ def test_the_prompt_says_what_the_project_has_now(tmp_path, monkeypatch):
     with open(projects.restricted_proxies_path(conftest.home()), "w") as fileobj:
         fileobj.write("socks5://3.3.3.3:1080\n")
     assert accounts.proxies.proxy_state(storage) == \
-        "Сейчас: в списке 2 прокси (+1 для ограниченных) · с прокси 1 из 2 аккаунтов."
+        "Сейчас: в списке 2 прокси (+1 для ограниченных) · с прокси 1 из 2 воркеров."
 
     with open(projects.proxies_path(conftest.home()), "w") as fileobj:
         fileobj.write("не прокси\n")  # edited by hand

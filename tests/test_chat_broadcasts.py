@@ -145,7 +145,7 @@ def test_the_project_s_channels_are_one_tap_away():
     asyncio.run(broadcasts.start(callback, FunctionCB(key="watch"), state, ns(count=lambda: 2),
                                  _workspaces(["@a", "@b"])))
     text, markup = callback.message.shown[-1]
-    assert text.startswith("<b>🆕 Под новые посты</b> — за какими каналами следить?")
+    assert text.startswith("<b>🆕 Комменты к новым постам</b> — за какими каналами следить?")
     assert state.state == ChatPost.channels
     assert markup.inline_keyboard[0][0].text == "📢 Каналы проекта (2)"
 
@@ -247,7 +247,7 @@ def test_resume_continues_a_kept_watch_after_the_posts_it_saw(monkeypatch):
     workspace = ns(pool=_pool(), functions={}, manager=manager)
     monkeypatch.setattr(broadcasts, "resolve", lambda functions, key: (object(), object()))
     asyncio.run(broadcasts.resume_watches(ns(send_message=send_message), ns(all=lambda: [workspace])))
-    assert sent == [(5, "🔄 Бот перезапущен — продолжаю «🆕 Под новые посты».")]
+    assert sent == [(5, "🔄 Бот перезапущен — продолжаю «🆕 Комменты к новым постам».")]
     [args] = manager.runs
     calls = []
     args[5](ns(run=lambda *a, **k: calls.append((a, k))), "report")
@@ -259,11 +259,13 @@ def test_resume_without_workers_says_so_and_forgets_the_watch():
     watch_state.save(conftest.home(), 5, ["@a"], 1, [60], [RichContent(text="hi")])
     manager, sent = _Manager(), []
 
-    async def send_message(chat_id, text, **kwargs):
-        sent.append(text)
-    asyncio.run(broadcasts.resume_watches(ns(send_message=send_message),
-                                          ns(all=lambda: [ns(pool=_pool(0), functions={}, manager=manager)])))
-    assert manager.runs == [] and "нет воркеров" in sent[0] and watch_state.load(conftest.home()) is None
+    async def send_message(chat_id, text, reply_markup=None, **kwargs):
+        sent.append((text, reply_markup))
+    asyncio.run(broadcasts.resume_watches(ns(send_message=send_message), ns(all=lambda: [
+        ns(project_id=3, pool=_pool(0), functions={}, manager=manager)])))
+    [(text, markup)] = sent
+    assert manager.runs == [] and "нет воркеров" in text and watch_state.load(conftest.home()) is None
+    assert button_texts(markup) == ["➕ Добавить ›"]  # where to add them: not a dead end
 
 
 def test_the_end_of_a_watch_forgets_it_but_a_bot_stopping_keeps_it(monkeypatch):

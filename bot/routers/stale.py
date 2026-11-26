@@ -3,7 +3,7 @@ from aiogram.filters import StateFilter
 from aiogram.types import CallbackQuery, Message
 
 from bot.keyboards.menu import main_menu
-from bot.routers._common import stale_tap
+from bot.routers._common import ask_again, stale_tap
 
 router = Router()
 
@@ -24,4 +24,4 @@ async def no_step(message: Message):
 
 @router.message()  # in a step no handler took the message of: one that waits for a button
 async def button_step(message: Message):
-    await message.answer("Нажмите кнопку выше — или /cancel, чтобы выйти.")
+    await ask_again(message, "Нажмите кнопку выше — или «✖️ Отмена», чтобы выйти.")

@@ -1,4 +1,4 @@
-"""🔥 Прогрев's daily run: a project with «🗓 Ежедневно» on is warmed once a day by itself, at a random time
+"""🔥 Прогрев's daily run: a project with «🗓 Автозапуск» on is warmed once a day by itself, at a random time
 between FIRST_HOUR and LAST_HOUR (a fixed hour every day would be a pattern), once its job slot is free — a busy
 one is tried again on the next round, until LAST_HOUR: past it (the slot busy all evening, the bot started late) the
 run waits for the next day. It reports to the chat that switched it on (modules/warmup.py "chat"),

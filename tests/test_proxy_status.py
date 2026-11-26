@@ -9,6 +9,8 @@ from types import SimpleNamespace as ns
 
 import pytest
 
+from bot.services import lists
+from bot.callbacks import ChoiceCB
 from bot.routers.accounts import proxy_list
 from bot.services import proxy_daily
 from modules import phone_countries, projects, proxy6, proxy_geo, proxy_status
@@ -141,7 +143,7 @@ def test_no_account_moves_onto_a_dead_proxy():
     found = {RU.key(): "RU", KZ.key(): "RU"}
     assert proxy_geo.plan({"a": ("RU", None)}, [RU, KZ], found, dead={RU.key()})["moves"] == {"a": KZ}
     result = proxy_geo.plan({"a": ("RU", None)}, [RU], found, dead={RU.key()})
-    assert result["moves"] == {} and result["unmatched"] == {"RU": 1}
+    assert result["moves"] == {} and result["unplaced"] == {"RU": 1} and not result["unmatched"]
 
 
 def _checked(proxy, state, ip=None, ping=None, at="2026-11-16T14:20"):
@@ -157,24 +159,24 @@ def test_the_screen_tells_the_countries_needs_the_shared_ips_and_the_terms_endin
     _checked(KZ, "dead")
     _checked(third, "no_tg", "5.5.5.5")
     proxy_status.set_until(_home(), {proxy_status.name(KZ): datetime.date.today()}, proxy_status.MANUAL)
-    # four Russian numbers, one on the Kazakh proxy; four Kazakh ones: two proxies short of theirs
+    # four Russian numbers, one on the Kazakh proxy; six Kazakh ones: two proxies short of theirs
     storage = _Storage({**{f"ru{i}": (f"7916123456{i}", RU) for i in range(3)}, "ru3": ("79161234569", KZ),
-                        **{f"kz{i}": (f"7701123456{i}", None) for i in range(4)}})
+                        **{f"kz{i}": (f"7701123456{i}", None) for i in range(6)}})
     lines = proxy_list._summary(storage, *proxy_daily.proxies_of(_home()), datetime.date.today())
-    assert lines[0] == "Прокси: <b>3</b> · ✅ 1 · ⚠️ 1 · ❌ 1 · с прокси 4 из 8 аккаунтов"
-    assert "🇰🇿 Казахстан: прокси 0 (+❌ 1) · аккаунтов 4 → не хватает 2 прокси 🇰🇿" in lines  # the live ones count
-    assert "🇷🇺 Россия: прокси 2 · аккаунтов 4" in lines
-    assert any(line.startswith("⚠️ Не на прокси своей страны: 1 акк.") for line in lines)
+    assert lines[0] == "Прокси: <b>3</b> · ✅ 1 · ⚠️ 1 · ❌ 1 · с прокси 4 из 10 воркеров"
+    assert "🇰🇿 Казахстан: прокси 0 (+❌ 1) · воркеров 6 → не хватает 2 прокси 🇰🇿" in lines  # the live ones count
+    assert "🇷🇺 Россия: прокси 2 · воркеров 4" in lines
+    assert any(line.startswith("⚠️ Не на прокси своей страны воркеров: 1 ") for line in lines)
     assert any(line.startswith("⚠️ Один IP выхода 5.5.5.5 у прокси: 1.1.1.1:1080, 3.3.3.3:1080") for line in lines)
     assert "⏳ Истекают за ≤3 дн. или истекли: 1" in lines and lines[-1] == "Проверено: 16.11 14:20"
 
     message, state = Message(), State()
     asyncio.run(proxy_list.proxies_screen(message, state, False, pool=ns(storage=storage), workspace=ns(project_id=3)))
     text, markup = message.answers[-1]
-    assert "🇷🇺 ✅ socks5 1.1.1.1:1080 · 85 мс · 👥 3/3" in text
-    assert "🇰🇿 ❌ http 2.2.2.2:3128 · ⏳ сегодня · 👥 1/3" in text
+    assert "🇷🇺 ✅ socks5 1.1.1.1:1080 · 85 мс · 👥 3/5" in text
+    assert "🇰🇿 ❌ http 2.2.2.2:3128 · ⏳ сегодня · 👥 1/5" in text
     labels = [button.text for row in markup.inline_keyboard for button in row]
-    assert "🇷🇺 ✅ 1.1.1.1:1080 · 3/3" in labels and "📅 Срок" in labels and "📶 Проверить" in labels
+    assert "🇷🇺 ✅ 1.1.1.1:1080 · 3/5" in labels and "📅 Срок оплаты" in labels and "📶 Проверить" in labels
 
 
 def test_a_proxy_s_card_has_its_accounts_and_tells_one_of_another_country(monkeypatch):
@@ -185,15 +187,17 @@ def test_a_proxy_s_card_has_its_accounts_and_tells_one_of_another_country(monkey
     monkeypatch.setattr(proxy_list.projects, "account_label", lambda path: path)
     message, state = Message(), State()
     asyncio.run(proxy_list.proxies_screen(message, state, False, pool=ns(storage=storage), workspace=ns(project_id=3)))
-    data = asyncio.run(state.get_data())
+    data = lists.get(1, "pxy")
     callback = Callback(message)
-    asyncio.run(proxy_list.proxy_card(callback, ns(value=f"0.{data['pxy_token']}"), state, ns(storage=storage),
+    asyncio.run(proxy_list.proxy_card(callback, ns(value=f"0.{data['token']}"), state, ns(storage=storage),
                                       ns(project_id=3)))
-    card = message.edits[-1][0]
+    card, markup = message.edits[-1]
+    back = ChoiceCB.unpack(markup.inline_keyboard[0][0].callback_data)  # ⬅️: the list on the proxy's page
+    assert back == ChoiceCB(scope="pxy", value=f"pg.0.{data['token']}")
     assert card.startswith("<b>🌐 http://2.2.2.2:3128</b>\n🇰🇿 Казахстан · AS1 Rostelecom · IP выхода "
                            "<code>6.6.6.6</code>\n✅ Telegram доступен, 120 мс · проверено 16.11 14:20\n"
                            "📅 Срок не задан")
-    assert "👥 Аккаунты: 2/3\n• 🇰🇿 kz\n• 🇷🇺 ru ⚠️ номер 🇷🇺, прокси 🇰🇿" in card
+    assert "👥 Воркеры: 2/5\n• 🇰🇿 kz\n• 🇷🇺 ru ⚠️ номер 🇷🇺, прокси 🇰🇿" in card
     asyncio.run(proxy_list.proxy_card(callback, ns(value="0.old"), state, ns(storage=storage), ns(project_id=3)))
     assert callback.answers[-1] == (proxy_list.STALE, True)  # another screen's button
 
@@ -327,7 +331,7 @@ def test_the_daily_check_tells_proxy6_s_terms_not_got_and_the_accounts_moved(mon
         raise ValueError("proxy6: Error key")
 
     async def rebalance_now(pool):
-        return "🌍 Прокси по странам: пересажено аккаунтов — 2."
+        return "🌍 Прокси по странам: пересажено воркеров — 2."
 
     monkeypatch.setattr(proxy_daily.proxy_geo, "check_all", check_all)
     monkeypatch.setattr(proxy_daily.proxy6, "fetch", fetch)
@@ -339,7 +343,7 @@ def test_the_daily_check_tells_proxy6_s_terms_not_got_and_the_accounts_moved(mon
     (_, text), = bot.sent
     assert "🌐 <b>📁 3</b>: прокси — ✅ все в порядке" in text
     assert "Сроки с proxy6.net не получены: proxy6: Error key" in text
-    assert "пересажено аккаунтов — 2" in text
+    assert "пересажено воркеров — 2" in text
 
 
 def test_the_check_button_moves_the_accounts_off_the_dead_and_shows_it(monkeypatch):
@@ -349,7 +353,7 @@ def test_the_check_button_moves_the_accounts_off_the_dead_and_shows_it(monkeypat
         _checked(KZ, "dead")
 
     async def rebalance_now(pool):
-        return "🌍 Прокси по странам: пересажено аккаунтов — 1."
+        return "🌍 Прокси по странам: пересажено воркеров — 1."
 
     monkeypatch.setattr(proxy_daily.proxy_geo, "check_all", check_all)
     monkeypatch.setattr(proxy_list, "rebalance_now", rebalance_now)
@@ -357,7 +361,7 @@ def test_the_check_button_moves_the_accounts_off_the_dead_and_shows_it(monkeypat
     callback = Callback(Message())
     asyncio.run(proxy_list.proxy_check(callback, State(), ns(storage=_Storage({})), ns(project_id=3)))
     text = callback.message.edits[-1][0]
-    assert "🌍 Прокси по странам: пересажено аккаунтов — 1." in text and "❌ http 2.2.2.2:3128" in text
+    assert "🌍 Прокси по странам: пересажено воркеров — 1." in text and "❌ http 2.2.2.2:3128" in text
 
 
 def test_a_new_account_takes_a_live_proxy_first_a_dead_one_last():
@@ -376,8 +380,9 @@ def test_an_account_on_a_dead_proxy_moves_to_a_live_one_of_its_country_never_of_
     # its country's other proxy dead too: it stays, told as stranded, not as of no proxy of its country
     result = proxy_geo.plan({"a": ("RU", RU), "b": ("RU", KZ)}, [RU, KZ, third], found, dead={RU.key(), KZ.key()})
     assert result["moves"] == {} and result["stranded"] == ["a", "b"] and not result["unmatched"]
-    assert "❌ На неотвечающих прокси остались: 2 акк." in proxy_geo.report(result, 0)
-    assert proxy_geo.report({"moves": {}, "unmatched": {}, "busy": [], "stranded": []}, 0) == proxy_geo.ALL_MATCH
+    assert "❌ На неотвечающих прокси остались воркеров: 2 " in proxy_geo.report(result, 0)
+    assert proxy_geo.report({"moves": {}, "unmatched": {}, "unplaced": {}, "busy": [], "stranded": []},
+                            0) == proxy_geo.ALL_MATCH
 
 
 def test_the_check_button_waits_for_a_check_under_way_and_needs_a_list():

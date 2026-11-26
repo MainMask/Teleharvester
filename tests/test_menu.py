@@ -22,6 +22,12 @@ from modules.registry import (
     ADD,
     AUTOREPLY,
     BASE,
+    CAPS as CAPS_SCREEN,
+    FILTERS,
+    IN_CHATS,
+    PAUSES,
+    REPORTS,
+    WRITE,
     MAILING,
     BOT_FUNCTIONS,
     BOT_FUNCTIONS_BY_KEY,
@@ -50,8 +56,9 @@ import conftest
 from fakes import Bot, Callback, Message, Pool, State, button_texts, worker_pool
 
 # ⚙️ Настройки' daily caps: 0 is no limit
-CAPS = dict(per_account_daily=40, invite_per_account_daily=0, contacts_per_account_daily=0,
-            comments_per_account_daily=0, followup_per_account_daily=10, cross_project_days=30)
+CAPS = dict(per_account_daily=[40], invite_per_account_daily=[0], contacts_per_account_daily=[0],
+            comments_per_account_daily=[0], followup_per_account_daily=[10], cross_project_days=30,
+            inactive_days=0)
 
 
 class _StateData(State):
@@ -87,9 +94,12 @@ def test_every_function_has_one_place_and_the_work_on_a_base_is_a_project_s():
     assert by_category(BASE) == []
     assert [f.key for f in by_category(MAILING)] == ["addcontacts", "pmmailing", "followup"]
     assert by_category(PROJECTS) == []
-    assert [f.key for f in by_category(ACTIVITY)][:5] == ["pm", "comments", "watch", "instant", "chat"]  # one target
-    assert "invite" in [f.key for f in by_category(ACTIVITY)]  # chat to chat: no base, no project
-    assert by_category(ACCOUNTS) == []  # its actions and screens only: the checks are 📋 Список's
+    # 💬 Активность: its screens only — every worker on one target, the actions in chats, the reports
+    assert by_category(ACTIVITY) == []
+    assert [f.key for f in by_category(WRITE)] == ["pm", "comments", "watch", "instant", "chat"]
+    assert [f.key for f in by_category(IN_CHATS)] == ["join", "reactions", "poll", "invite"]  # chat to chat too
+    assert [f.key for f in by_category(REPORTS)] == ["report", "reportuser"]
+    assert by_category(ACCOUNTS) == []  # its actions and screens only: the checks are 📋 Все аккаунты's
     assert [f.key for f in by_category(ACCOUNT_LIST)] == ["status"]
     assert "scrape" not in BOT_FUNCTIONS_BY_KEY  # ▶️ on a project's card only
 
@@ -102,13 +112,15 @@ def test_screen_kb_lists_its_functions_in_order_then_the_way_back():
     assert NavCB.unpack(buttons[-1].callback_data).screen == ACCOUNTS
 
 
-def test_sections_explain_their_groups():
-    from modules.registry import IN_CHATS, ONE_TARGET, REPORTS
-
+def test_activity_and_settings_are_hubs_of_their_screens():
+    # 💬 Активность and ⚙️ Настройки: their screens only, each explained, two in a row
     activity = screen_text(ACTIVITY)
-    assert activity.index(f"<i>{ONE_TARGET}</i>") < activity.index("✉️ ЛС человеку") \
-        < activity.index(f"<i>{IN_CHATS}</i>") < activity.index("🗳 Голосовать") < activity.index("🤝 Инвайтинг") \
-        < activity.index(f"<i>{REPORTS}</i>") < activity.index("🚩 На пост")
+    assert activity.index(WRITE) < activity.index(IN_CHATS) < activity.index(REPORTS)
+    assert all(f"<b>{child}</b> — {SCREENS[child].hint}" in activity for child in (WRITE, IN_CHATS, REPORTS))
+    assert [[b.text for b in row] for row in screen_kb(ACTIVITY).inline_keyboard] == [
+        [f"{WRITE} ›", f"{IN_CHATS} ›"], [f"{REPORTS} ›"], ["⬅️ Назад"]]
+    assert [[b.text for b in row] for row in screen_kb(SETTINGS).inline_keyboard] == [
+        [f"{PAUSES} ›", f"{CAPS_SCREEN} ›"], [f"{FILTERS} ›"]]
     assert "<i>" not in screen_text(SECURITY).split("\n\n<i>⚠️")[0]  # no groups: no subheadings, only the note
 
 
@@ -116,17 +128,20 @@ def test_hub_screens_pair_only_short_buttons_and_mark_the_submenus():
     from bot.keyboards.menu import SHORT
 
     rows = [[b.text for b in row] for row in screen_kb(ACCOUNTS).inline_keyboard]
-    # only the screens opened from it: the move and the batches are 📋 Список's
-    assert rows == [["➕ Добавить ›", "📋 Список ›"], ["🌐 Прокси ›", "🔥 Прогрев ›"],
-                    ["🪪 Профиль ›", "🔐 Безопасность ›"], ["⬅️ Назад"]]
+    # only the screens opened from it: the move and the batches are 📋 Все аккаунты's
+    assert rows == [["➕ Добавить ›", "📋 Все аккаунты ›"], ["🌐 Прокси ›", "🔥 Прогрев ›"],
+                    ["🪪 Профиль ›", "🔐 Безопасность ›"], ["🔄 Обновить", "⬅️ Назад"]]
     assert all(len(text) <= SHORT for row in rows if len(row) == 2 for text in row)
     submenus = [NavCB.unpack(b.callback_data).screen for b in _buttons(screen_kb(ACCOUNTS))
                 if b.callback_data.startswith("nav:") and b.text.endswith(" ›")]
     assert submenus == [ADD, ACCOUNT_LIST, PROXIES, WARMUP, "🪪 Профиль", SECURITY]
-    # the pauses and the daily caps on one screen (its view: their values on them)
-    assert [[b.text for b in row] for row in screen_kb(SETTINGS).inline_keyboard] == [
-        ["⏱ Задержка", "⏳ Пауза профиля"], ["🔀 Между проектами"], ["📨 ЛС", "🤝 Инвайты"],
-        ["📇 Контакты", "🗨 Комменты"], ["🔁 Дожим"]]
+    # the pauses, the daily caps and whom not to write to, each a screen of ⚙️ Настройки (their views: the values on
+    # them); the stop list right under whom not to write to
+    rows = {title: [[b.text for b in row] for row in screen_kb(title).inline_keyboard]
+            for title in (PAUSES, CAPS_SCREEN, FILTERS)}
+    assert rows == {PAUSES: [["⏱ Общая пауза", "⏲ Пауза воркера"], ["🐢 Между ЛС", "⏳ Смена профиля"], ["⬅️ Назад"]],
+                    CAPS_SCREEN: [["📨 ЛС", "🤝 Инвайты"], ["📇 Контакты", "🗨 Комменты"], ["🔁 Дожим"], ["⬅️ Назад"]],
+                    FILTERS: [["🔀 Писал другой проект"], ["💤 Давно не в сети"], ["🚫 Стоп-лист ›"], ["⬅️ Назад"]]}
 
 
 def test_the_card_holds_its_screens_two_in_a_row_each_acting_on_its_project():
@@ -134,15 +149,16 @@ def test_the_card_holds_its_screens_two_in_a_row_each_acting_on_its_project():
     # in the order of the work: the accounts, collect, the base, its mailings, the answers, what they brought; then
     # the workers' activity, the project
     assert rows == [["🤖 Аккаунты ›", "📥 Сбор ›"], ["🎯 База ›", "📣 Рассылки ›"], ["📮 Входящие ›", "📈 Итоги ›"],
-                    ["💬 Активность ›", "🛠 Управление ›"], ["⬅️ Назад"]]
+                    ["💬 Активность ›", "🛠 Управление ›"], ["🔄 Обновить", "⬅️ Назад"]]
     *screens, back = _buttons(screen_kb(CARD, 7))
     assert {NavCB.unpack(b.callback_data).project for b in screens} == {7}
     assert NavCB.unpack(back.callback_data) == NavCB(screen=PROJECTS)  # the list: no project's
     # a screen's own buttons carry it too: they act on the project they were shown for
     assert {MenuCB.unpack(b.callback_data).project for b in _buttons(screen_kb(COLLECT, 7))
             if b.callback_data.startswith("menu:")} == {7}
-    assert {FunctionCB.unpack(b.callback_data).project for b in _buttons(screen_kb(ACTIVITY, 7))
+    assert {FunctionCB.unpack(b.callback_data).project for b in _buttons(screen_kb(IN_CHATS, 7))
             if b.callback_data.startswith("fn:")} == {7}
+    assert {NavCB.unpack(b.callback_data).project for b in _buttons(screen_kb(ACTIVITY, 7))} == {7}
 
 
 def test_a_main_menu_button_closes_a_sign_in_waiting_for_its_code(monkeypatch):
@@ -155,7 +171,8 @@ def test_a_main_menu_button_closes_a_sign_in_waiting_for_its_code(monkeypatch):
 
     monkeypatch.setattr(logins, "_logins", {1: ns(timer=None, client=ns(disconnect=disconnect))})
     state = State()
-    asyncio.run(menu.open_from_menu(Message(SETTINGS), state, settings=ns(delay=[1], profile_pause=[60], **CAPS)))
+    settings = ns(delay=[1], worker_gap=[60], pm_gap=[600, 1200], profile_pause=[60], **CAPS)
+    asyncio.run(menu.open_from_menu(Message(SETTINGS), state, settings=settings))
     assert logins._logins == {} and disconnected and state.cleared  # as /cancel: now, not after its timeout
 
 
@@ -192,7 +209,7 @@ def test_a_message_in_a_step_that_waits_for_a_button_is_answered():
 
     msg = Message("да")
     asyncio.run(stale.button_step(msg))
-    assert msg.answers == [("Нажмите кнопку выше — или /cancel, чтобы выйти.", None)]
+    assert msg.answers == [("Нажмите кнопку выше — или «✖️ Отмена», чтобы выйти.", None)]
     handlers = [h.callback for h in stale.router.message.handlers]
     assert handlers.index(stale.no_step) < handlers.index(stale.button_step)  # outside a step: the menu
 
@@ -286,7 +303,8 @@ def test_a_main_menu_button_in_any_step_opens_its_screen(monkeypatch):
     storage = MemoryStorage()
     dp = Dispatcher(storage=storage)
     dp["workspaces"] = conftest.Workspaces()
-    dp["settings"] = ns(delay=[1], profile_pause=[60], trigger="go", messages_count=0, **CAPS)
+    dp["settings"] = ns(delay=[1], worker_gap=[60], pm_gap=[600, 1200], profile_pause=[60], trigger="go",
+                        messages_count=0, **CAPS)
     for module in ROUTERS:
         monkeypatch.setattr(module.router, "_parent_router", None)  # included again, in this dispatcher
     dp.include_routers(*(module.router for module in ROUTERS))
@@ -333,19 +351,19 @@ def test_back_button_leads_to_the_parent_and_only_off_the_main_menu():
 
 def test_screen_kb_rows_follow_the_subheadings():
     # two short ones in a row, each subheading on a new row
-    rows = [[b.text for b in row] for row in screen_kb(ACTIVITY).inline_keyboard]
-    assert rows == [["✉️ ЛС человеку", "🗨 Под пост"], ["🆕 Под новые посты"],
-                    ["⚡ В чат сразу", "🔔 В чат по слову"],
-                    ["🚪 Вступить", "❤️ Реакции"], ["🗳 Голосовать", "🤝 Инвайтинг"],
-                    ["🚩 На пост", "📛 На аккаунт"], ["⬅️ Назад"]]
+    rows = [[b.text for b in row] for row in screen_kb(WRITE).inline_keyboard]
+    assert rows == [["✉️ Написать человеку"], ["🗨 Коммент к посту"], ["🆕 Комменты к новым постам"],
+                    ["⚡ В чат сразу"], ["🔔 В чат по сигналу"], ["⬅️ Назад"]]  # past SHORT: a row of its own
+    rows = [[b.text for b in row] for row in screen_kb(IN_CHATS).inline_keyboard]
+    assert rows == [["🚪 Вступить в чат", "❤️ Реакции"], ["🗳 Голосовать"], ["🤝 Пригласить в чат"], ["⬅️ Назад"]]
     rows = [[b.text for b in row] for row in screen_kb(SECURITY).inline_keyboard]
     assert rows[-1] == ["⬅️ Назад"]  # the way back on a row of its own
 
 
 def test_risky_functions_are_marked_in_the_screen_s_text_not_on_their_buttons():
     texts = {b.text for b in _buttons(screen_kb(SECURITY))}
-    assert "🧹 Очистить диалоги" in texts and "🔒 Пароль 2FA" in texts
-    assert "<b>🧹 Очистить диалоги</b> ⚠️" in screen_text(SECURITY)
+    assert "🧨 Стереть диалоги" in texts and "🔒 Пароль 2FA" in texts
+    assert "<b>🧨 Стереть диалоги</b> ⚠️" in screen_text(SECURITY)
     assert not any("⚠️" in b.text for title in SCREENS for b in _buttons(screen_kb(title)))
 
 
@@ -366,17 +384,21 @@ def test_activity_button_answers_with_its_functions():
     msg = Message("💬 Активность")
     asyncio.run(menu.open_from_menu(msg, state, workspace=conftest.Workspaces().workspace))
     text, markup = msg.answers[0]
-    assert text.startswith("<b>💬 Активность</b> ⚠️\n")  # every function risky: marked once, on the title
-    assert "\n<b>🚪 Вступить</b> — воркеры вступают" in text  # each item explained
-    assert [b.text for b in _buttons(markup)][0] == "✉️ ЛС человеку"
+    assert text.startswith("<b>💬 Активность</b>\n")  # its screens: none of them a worker's action
+    assert f"\n<b>{IN_CHATS}</b> — {SCREENS[IN_CHATS].hint}" in text  # each one explained
+    assert [b.text for b in _buttons(markup)][0] == f"{WRITE} ›"
     assert state.cleared
+
+    text = screen_text(IN_CHATS)
+    assert text.startswith(f"<b>{IN_CHATS}</b> ⚠️\n")  # every function risky: marked once, on the title
+    assert "<blockquote expandable><b>🚪 Вступить в чат</b> — воркеры вступают" in text  # each explained, folded
 
 
 def test_a_mixed_section_marks_only_its_risky_functions():
 
     text = screen_text(SECURITY)
     assert text.startswith("<b>🔐 Безопасность</b>\n")
-    assert "<b>🧹 Очистить диалоги</b> ⚠️" in text and "\n<b>📴 Чужие сессии</b>" in text
+    assert "<b>🧨 Стереть диалоги</b> ⚠️" in text and "\n<b>📴 Выйти с устройств</b>" in text
 
 
 def test_add_account_is_a_screen_offering_phone_for_both_roles_files_and_the_free_ones(monkeypatch):
@@ -413,9 +435,47 @@ def test_cancel_button_leaves_its_own_step():
     [button] = _buttons(cancel_kb(SetSetting.value))
     assert button.text == "✖️ Отмена"
     callback, state = Callback(), _StepState(SetSetting.value.state)
-    asyncio.run(menu.cancel_button(callback, ChoiceCB.unpack(button.callback_data), state, ns(active=False)))
-    # in the prompt's place, back to the screen the form was started from
-    assert state.cleared and callback.message.edits == [("Отменено.", back_kb(SETTINGS))]
+    settings = ns(delay=[2, 5], worker_gap=[60, 180], pm_gap=[600, 1200], profile_pause=[60, 180], **CAPS)
+    asyncio.run(menu.cancel_button(callback, ChoiceCB.unpack(button.callback_data), state, manager=ns(active=False),
+                                   settings=settings))
+    # one tap: the screen the form was started from, in the prompt's place; «Отменено» in a pop-up
+    [(text, _)] = callback.message.edits
+    assert state.cleared and text.startswith(f"<b>{SETTINGS}</b>") and callback.answers == [("Отменено.", False)]
+
+
+def test_a_form_opens_in_its_screen_s_place_and_its_cancel_brings_the_screen_back_there():
+    """No screen is left above a prompt: ✖️ would make it a second copy of that screen."""
+    from bot.routers import _common
+    from bot.states import StopListAdd
+
+    callback, state = Callback(), State()
+    assert asyncio.run(_common.start_form(callback, state, StopListAdd.input, "<b>🚫 Стоп-лист</b> — пришлите список"))
+    assert callback.message.edits and not callback.message.answers  # the prompt: in the screen's place
+    [cancel] = _buttons(callback.message.edits[-1][1])
+    asyncio.run(menu.cancel_button(callback, ChoiceCB.unpack(cancel.callback_data), state, manager=ns(active=False)))
+    assert not callback.message.answers and callback.message.edits[-1][0].startswith(f"<b>{STOP_LIST}</b>")
+
+
+def test_a_question_asked_again_has_its_step_s_cancel():
+    """A wrong answer is asked again with the step's ✖️ Отмена (the step: StepMiddleware's, for its handler's
+    time), so the way out is under the last message; outside a step's handler, without it."""
+    from bot.middlewares.step import StepMiddleware
+    from bot.routers._common import ask_again
+    from bot.states import SetSetting
+
+    message = Message("abc")
+
+    async def handler(event, data):
+        await ask_again(event, "Нужно число. Пришлите ещё раз:")
+
+    asyncio.run(StepMiddleware()(handler, message, {"raw_state": SetSetting.value.state}))
+    [(text, markup)] = message.answers
+    assert text == "Нужно число. Пришлите ещё раз:" and button_texts(markup) == ["✖️ Отмена"]
+    assert ChoiceCB.unpack(markup.inline_keyboard[0][0].callback_data).value == "SetSetting.value"
+
+    outside = Message("abc")
+    asyncio.run(ask_again(outside, "Пришлите ещё раз:"))
+    assert outside.answers == [("Пришлите ещё раз:", None)]
 
 
 def test_a_prompt_with_its_own_buttons_has_the_cancel_last():
@@ -440,7 +500,7 @@ def test_cancel_button_of_an_old_prompt_leaves_another_step_alone():
 
     callback, state = Callback(), _StepState(SetAutoreplyText.input.state)
     callback.answer = answer
-    asyncio.run(menu.cancel_button(callback, ChoiceCB.unpack(button.callback_data), state, ns(active=False)))
+    asyncio.run(menu.cancel_button(callback, ChoiceCB.unpack(button.callback_data), state, manager=ns(active=False)))
     assert not state.cleared and callback.message.answers == []
     assert alerts == ["Кнопка устарела — откройте раздел заново."]
 
@@ -516,27 +576,30 @@ def test_accounts_screen_explains_its_buttons(tmp_path):
     # each button in the text where it is in the keyboard: the actions, the screens it opens
     for button in SCREENS[ACCOUNTS].buttons:
         assert f"<b>{button.title}</b> — {button.hint}" in text
-    assert "📡 Опросить" not in text and "🩺 SpamBot" not in text  # 📋 Список's
+    assert "📡 Опрос профилей" not in text and "🩺 Ограничения" not in text  # 📋 Все аккаунты's
     for child in (ACCOUNT_LIST, "🪪 Профиль", SECURITY):
         assert f"<b>{child}</b> — {SCREENS[child].hint}" in text
     assert "Задержка" not in text  # a setting: ⚙️ Настройки
 
 
-def test_settings_screen_shows_the_values_on_its_buttons_and_explains_them():
-    from bot.routers import settings as screen
+def test_settings_screens_show_the_values_on_their_buttons_and_explain_them():
+    import bot.routers.settings  # noqa: F401 — registers the views
+    from bot.services.screens import VIEWS
 
-    settings = ns(delay=[2, 5], profile_pause=[60, 180], **CAPS)
-    msg = Message(SETTINGS)
-    asyncio.run(screen.settings_screen(msg, State(), False, settings))
-    text, markup = msg.answers[0]
-    values = ["⏱ Задержка: 2–5 с", "⏳ Пауза профиля: 60–180 с", "🔀 Между проектами: 30 дн.", "📨 ЛС: 40",
-              "🤝 Инвайты: ♾", "📇 Контакты: ♾", "🗨 Комменты: ♾", "🔁 Дожим: 10"]
-    assert [b.text for b in _buttons(markup)] == values
-    for button, shown in zip(SCREENS[SETTINGS].buttons, values):
-        assert f"<b>{shown}</b> — {html.escape(button.hint)}" in text
-    # the pauses, then the daily caps, each under its subheading
-    assert text.index("<i>Паузы</i>") < text.index("⏱ Задержка") < text.index("🔀 Между проектами") \
-        < text.index("<i>Дневные лимиты на аккаунт</i>") < text.index("📨 ЛС")
+    settings = ns(delay=[2, 5], worker_gap=[60, 180], pm_gap=[600, 1200], profile_pause=[60, 180], **CAPS)
+    values = {PAUSES: ["⏱ Общая пауза: 2–5 с", "⏲ Пауза воркера: 60–180 с", "🐢 Между ЛС: 600–1200 с",
+                       "⏳ Смена профиля: 60–180 с"],
+              CAPS_SCREEN: ["📨 ЛС: 40", "🤝 Инвайты: ♾", "📇 Контакты: ♾", "🗨 Комменты: ♾", "🔁 Дожим: 10"],
+              FILTERS: ["🔀 Писал другой проект: 30 дн.", "💤 Давно не в сети: ⭕ выкл"]}
+    for title, shown in values.items():
+        msg = Message(title)
+        asyncio.run(VIEWS[title](msg, State(), False, settings=settings))
+        text, markup = msg.answers[0]
+        assert text.startswith(f"<b>{title}</b> — общие для всех проектов")
+        assert [b.text for b in _buttons(markup)] == [*shown, *(["🚫 Стоп-лист ›"] if title == FILTERS else []),
+                                                      "⬅️ Назад"]
+        for button, label in zip(SCREENS[title].buttons, shown):
+            assert f"<b>{label}</b> — {html.escape(button.hint)}" in text
 
 
 def test_a_live_screen_s_refresh_is_on_its_last_row_by_its_back():
@@ -549,27 +612,54 @@ def test_a_live_screen_s_refresh_is_on_its_last_row_by_its_back():
             assert refresh == NavCB(screen=title, project=7)
     assert {title for title, screen in SCREENS.items() if screen.refresh} == {TASKS, WARMUP, AUTOREPLY, ACCOUNT_LIST,
                                                                                 RESULTS, HYPOTHESES, PROXIES, AUTOPILOT,
-                                                                                INBOX, FUNNEL, STOP_LIST}
+                                                                                INBOX, FUNNEL, STOP_LIST, CARD,
+                                                                                ACCOUNTS, COLLECT, BASE}
 
 
 def test_a_saved_setting_brings_back_the_settings_screen_with_the_new_value():
     from bot.routers import settings as screen
 
-    settings = ns(delay=[2, 5], profile_pause=[60, 180], **CAPS)
+    settings = ns(delay=[2, 5], worker_gap=[60, 180], pm_gap=[600, 1200], profile_pause=[60, 180], **CAPS)
     settings.set_delay = lambda value: setattr(settings, "delay", value)
-    settings.set_profile_pause = lambda value: setattr(settings, "profile_pause", value)
+    settings.set_limit = lambda key, value: setattr(settings, key, value)
 
     msg = Message("3-6")
     asyncio.run(screen.setting_typed(msg, _StateData({"setting": "delay"}), settings))
     text, markup = msg.answers[0]
-    assert text.startswith("✅ Задержка: 3–6 с.") and "<b>⏱ Задержка: 3–6 с</b>" in text
-    assert "⏱ Задержка: 3–6 с" in [b.text for b in _buttons(markup)]
+    assert text.startswith("✅ Общая пауза: 3–6 с.") and "<b>⏱ Общая пауза: 3–6 с</b>" in text
+    assert "⏱ Общая пауза: 3–6 с" in [b.text for b in _buttons(markup)]
 
     msg = Message("120")
     asyncio.run(screen.setting_typed(msg, _StateData({"setting": "ppause"}), settings))
     text, markup = msg.answers[0]
-    assert text.startswith("✅ Пауза профиля: 120 с.") and "<b>⏳ Пауза профиля: 120 с</b>" in text
-    assert "⏳ Пауза профиля: 120 с" in [b.text for b in _buttons(markup)]
+    assert text.startswith("✅ Смена профиля: 120 с.") and "<b>⏳ Смена профиля: 120 с</b>" in text
+    assert "⏳ Смена профиля: 120 с" in [b.text for b in _buttons(markup)]
+
+    msg = Message("90-240")
+    asyncio.run(screen.setting_typed(msg, _StateData({"setting": "worker_gap"}), settings))
+    text, markup = msg.answers[0]
+    assert text.startswith("✅ Пауза воркера: 90–240 с. Действует сразу, и в идущих задачах.")
+    assert settings.worker_gap == [90, 240]
+    assert "⏲ Пауза воркера: 90–240 с" in [b.text for b in _buttons(markup)]
+
+    # back on the screen of the value set, not another's: a cap's on 📏 Лимиты в день, its ⬅️ to ⚙️ Настройки
+    settings.set_daily_cap = lambda key, value: setattr(settings, key, value)
+    msg = Message("25")
+    asyncio.run(screen.setting_typed(msg, _StateData({"setting": "cap_pm"}), settings))
+    text, markup = msg.answers[0]
+    assert text.startswith("✅ ЛС: 25.") and f"<b>{CAPS_SCREEN}</b>" in text
+    assert [b.text for b in _buttons(markup)] == ["📨 ЛС: 25", "🤝 Инвайты: ♾", "📇 Контакты: ♾", "🗨 Комменты: ♾",
+                                                  "🔁 Дожим: 10", "⬅️ Назад"]
+    assert NavCB.unpack(_buttons(markup)[-1].callback_data) == NavCB(screen=SETTINGS)
+
+
+def test_no_function_nor_action_is_lost_from_the_menu():
+    """Every function and every screen's action has its screen, and that screen is reached from the main menu."""
+    from modules.registry import MAIN_MENU, screen_of, trail
+
+    keys = [f.key for f in BOT_FUNCTIONS] + [b.action for screen in SCREENS.values() for b in screen.buttons]
+    assert (len(BOT_FUNCTIONS), len(keys)) == (32, 63) and len(set(keys)) == len(keys)
+    assert all(trail(screen_of(key))[0] in MAIN_MENU for key in keys)
 
 
 def test_start_names_every_main_menu_button():
@@ -608,7 +698,7 @@ def test_status_shows_every_running_job_in_one_message_with_its_stop_and_a_refre
 
     manager.acquire("Рассылка", timeout=0)
     manager.progress = Progress()
-    scrapes.acquire("Скрап", cancelable=False, timeout=0)
+    scrapes.acquire("Парсинг", cancelable=False, timeout=0)
     scrapes.soft_stop()  # a scrape stops by itself: its ⏹ keeps what it collected
     scrapes.progress = Progress()
     analyses.acquire("Анализ", cancelable=False, timeout=0)  # can't be stopped: no ⏹
@@ -618,8 +708,8 @@ def test_status_shows_every_running_job_in_one_message_with_its_stop_and_a_refre
     [(text, markup)] = msg.answers
     assert text == "\n\n".join(["<b>📊 Задачи</b> — выполняется: 3",
                                  html.escape(manager.progress.render("📁 ? · Рассылка")),
-                                 html.escape(scrapes.progress.render("📁 ? · Скрап")), "▶️ 📁 ? · Анализ"])
-    assert [b.text for b in _buttons(markup)] == ["⏹ 📁 ? · Рассылка", "⏹ 📁 ? · Скрап", "🔄 Обновить"]
+                                 html.escape(scrapes.progress.render("📁 ? · Парсинг")), "▶️ 📁 ? · Анализ"])
+    assert [b.text for b in _buttons(markup)] == ["⏹ 📁 ? · Рассылка", "⏹ 📁 ? · Парсинг", "🔄 Обновить"]
     stops = [ChoiceCB.unpack(b.callback_data) for b in _buttons(markup)[:2]]
     assert stops == [ChoiceCB(scope="job_stop", value=str(manager.key)),
                      ChoiceCB(scope="scrape_stop", value=str(scrapes.key))]
@@ -695,7 +785,8 @@ def test_the_screens_with_live_values_or_of_their_own_kind_register_their_views(
     from bot.services.screens import VIEWS
 
     # the rest: as the registry has them (a project's: with its name)
-    assert set(VIEWS) == {PROJECTS, CARD, COLLECT, BASE, MAILING, MANAGE, ACCOUNTS, ACCOUNT_LIST, SETTINGS, AUTOREPLY,
+    assert set(VIEWS) == {PROJECTS, CARD, COLLECT, BASE, MAILING, MANAGE, ACCOUNTS, ACCOUNT_LIST, PAUSES, CAPS_SCREEN,
+                          FILTERS, AUTOREPLY,
                           TASKS, WARMUP, WARMUP_STEPS, RESULTS, HYPOTHESES, PROXIES, AUTOPILOT, INBOX, FUNNEL,
                           STOP_LIST}
 
@@ -772,8 +863,8 @@ class TestCancelNonCancelable:
 
         async def scenario():
             manager = JobManager()
-            manager.acquire("Скрапинг", cancelable=False, timeout=0)
-            await menu.cancel(ns(answer=answer), _State(), manager)
+            manager.acquire("Парсинг", cancelable=False, timeout=0)
+            await menu.cancel(ns(answer=answer), _State(), manager=manager)
             return manager
 
         manager = asyncio.run(scenario())
@@ -805,7 +896,7 @@ class TestCancelInsideForm:
             replies.append(text)
 
         asyncio.run(menu.cancel(ns(answer=answer, chat=ns(id=1)), _State(),
-                                ns(stop=stop, active=True, label="Рассылка")))
+                                manager=ns(stop=stop, active=True, label="Рассылка")))
         assert stopped == [] and replies[0].startswith("Отменено.") and "/cancel ещё раз" in replies[0]
 
 
@@ -950,6 +1041,17 @@ def test_the_contacts_and_profile_flows_start_without_leftovers(tmp_path, monkey
     assert not leftovers.keys() & state.data.keys()
 
 
+def test_the_worker_picker_s_last_button_says_whether_it_runs_or_asks_on(tmp_path, monkeypatch):
+    """A function with nothing more to ask runs on the picker's last button: ▶️ Запустить, not ▶️ Далее."""
+    from bot.routers import profile
+
+    monkeypatch.chdir(tmp_path)  # the picker reads stats/ (empty here)
+    for key, go in (("bio", "▶️ Далее"), ("terminate", "▶️ Запустить"), ("lastseen", "▶️ Запустить")):
+        callback = Callback()
+        asyncio.run(profile._ask_workers(callback.message, State(), key, worker_pool()))
+        assert go in [b.text for row in callback.message.edits[-1][1].inline_keyboard for b in row], key
+
+
 # (router, handler, button value, the step its keyboard is shown at, extra handler args)
 _MID_FLOW = [
     ("mailing", "mail_skip", "yes", "PmMailing.path", ()),
@@ -1007,7 +1109,7 @@ def test_a_busy_slot_keeps_a_typed_last_step():
     asyncio.run(invite.got_destination(msg, state, None, {}, BUSY))
     (text, markup), = msg.shown
     assert text.startswith("⛔ Занято: идёт «Рассылка»") and text.endswith("пришлите ссылку ещё раз.")
-    assert button_texts(markup) == [f"⬅️ {ACTIVITY}"]
+    assert button_texts(markup) == [f"⬅️ {IN_CHATS}"]
     assert state.state == Invite.destination and state.data == {"source": "@from"}  # nothing typed is lost
 
 
@@ -1048,7 +1150,7 @@ def _nav(markup) -> NavCB:
 
 def test_a_function_is_run_from_its_screen():
     screen = {key: function.category for key, function in BOT_FUNCTIONS_BY_KEY.items()}
-    assert screen["reactions"] == ACTIVITY and screen["2fa"] == SECURITY and screen["name"] == PROFILE
+    assert screen["reactions"] == IN_CHATS and screen["2fa"] == SECURITY and screen["name"] == PROFILE
     assert screen["status"] == ACCOUNT_LIST
     assert screen["pmmailing"] == MAILING and screen["members"] == COLLECT  # the card's screens on its files
 
@@ -1083,8 +1185,8 @@ def test_a_job_s_report_leads_back_to_its_screen_in_its_project(monkeypatch):
 
     asyncio.run(scenario())
     [markup] = finals
-    assert markup.inline_keyboard[0][0].text == f"⬅️ {ACTIVITY}"
-    assert _nav(markup) == NavCB(screen=ACTIVITY, project=7, fresh=True)
+    assert markup.inline_keyboard[0][0].text == f"⬅️ {IN_CHATS}"
+    assert _nav(markup) == NavCB(screen=IN_CHATS, project=7, fresh=True)
 
 
 def test_back_to_the_card_says_so():
@@ -1107,13 +1209,43 @@ def test_a_report_s_back_opens_its_project_s_screen_as_a_new_message(monkeypatch
     assert {NavCB.unpack(markup.inline_keyboard[-1][0].callback_data).project} == {green.id}
 
 
+def test_a_notice_s_buttons_stay_once_one_is_tapped():
+    """📋 Итоги дня's › to each project's card: one opened as a new message, the notice keeps them all."""
+    from bot.keyboards.menu import open_kb
+    from bot.routers import menu
+
+    green = projects.add("Green", ["@g"])
+    workspaces = conftest.Workspaces()
+    workspaces.open(1, green)
+    callback = Callback()
+    callback.message.reply_markup = open_kb((CARD, green.id, "Green"), (CARD, 9, "Blue"))
+    asyncio.run(menu.open_by_button(callback, NavCB(screen=ACTIVITY, project=green.id, fresh=True), State(),
+                                    workspaces=workspaces, workspace=workspaces.workspace))
+    assert callback.message.markups == [] and callback.message.answers  # the notice untouched, the screen new
+
+    lone = Callback()  # ⏸'s or 🛑's notice: its one › stays too
+    lone.message.reply_markup = open_kb((ACTIVITY, green.id, ""))
+    lone.data = lone.message.reply_markup.inline_keyboard[0][0].callback_data
+    asyncio.run(menu.open_by_button(lone, NavCB.unpack(lone.data), State(), workspaces=workspaces,
+                                    workspace=workspaces.workspace))
+    assert lone.message.markups == [] and lone.message.answers
+
+    report = Callback()  # a report's ⬅️: it goes, the report stays
+    report.message.reply_markup = back_kb(ACTIVITY, green.id)
+    report.data = report.message.reply_markup.inline_keyboard[0][0].callback_data
+    asyncio.run(menu.open_by_button(report, NavCB.unpack(report.data), State(), workspaces=workspaces,
+                                    workspace=workspaces.workspace))
+    assert report.message.markups == [None] and report.message.answers
+
+
 @pytest.mark.parametrize("step, data, screen", [
-    ("Reactions:link", {}, ACTIVITY), ("ChatPost:mode", {}, ACTIVITY), ("SetProxy:input", {}, PROXIES),
+    ("Reactions:link", {}, IN_CHATS), ("ChatPost:mode", {}, WRITE), ("ReportUser:username", {}, REPORTS),
+    ("SetProxy:input", {}, PROXIES),
     ("MoveWorkers:out", {}, ACCOUNT_LIST),
     ("PickWorkers:marks", {"pick_key": "2fa"}, SECURITY), ("PickWorkers:marks", {"pick_key": "bio"}, PROFILE),
-    ("SetSetting:value", {"setting": "delay"}, SETTINGS),
-    ("SetSetting:value", {"setting": "cap_pm"}, SETTINGS), ("Scrape:date_min", {}, COLLECT),
-    ("Projects:edit", {}, COLLECT),
+    ("SetSetting:value", {"setting": "delay"}, PAUSES), ("SetSetting:value", {"setting": "cap_pm"}, CAPS_SCREEN),
+    ("SetSetting:value", {"setting": "cross_days"}, FILTERS), ("SetSetting:value", {"setting": "gone"}, SETTINGS),
+    ("Scrape:date_min", {}, COLLECT), ("Projects:edit", {}, COLLECT),
     ("PmMailing:path", {}, MAILING), ("Projects:rename", {}, MANAGE), ("Projects:upload", {}, BASE),
     ("Projects:name", {}, PROJECTS), ("Unknown:step", {}, None),
 ])
@@ -1141,10 +1273,10 @@ def test_cancel_in_a_project_s_form_goes_back_to_its_screen_in_place():
 
     callback, state = Callback(), State(state=Reactions.link)
     asyncio.run(menu.cancel_button(callback, ChoiceCB(scope="cancel", value="Reactions.link"), state,
-                                   ns(active=False), conftest.Workspaces().workspace))
+                                   manager=ns(active=False), workspace=conftest.Workspaces().workspace))
     [(text, markup)] = callback.message.edits
-    assert text == "Отменено." and state.state is None
-    assert _nav(markup) == NavCB(screen=ACTIVITY, project=1, fresh=True)
+    assert f"<b>{IN_CHATS}</b>" in text and state.state is None and callback.alerts == ["Отменено."]
+    assert NavCB.unpack(markup.inline_keyboard[-1][0].callback_data) == NavCB(screen=ACTIVITY, project=1)
 
 
 def test_a_message_telegram_won_t_delete_is_left_quietly():
@@ -1165,7 +1297,7 @@ def test_a_message_telegram_won_t_delete_is_left_quietly():
 def test_one_emoji_starts_one_meaning_across_the_menu():
     """A button's emoji says what it is: two labels share one only as one meaning — a run, an edit, a download, a
     function and its daily cap… (FAMILIES); any other pair fails here. 🔄 is Обновить only, 🔁 the follow-up, 🗓 a daily
-    run, 🩺 the SpamBot check, a switch-off ⏸ (⏹ stops a job)."""
+    run, 🩺 the restrictions' check (@SpamBot), a switch-off ⏸ (⏹ stops a job)."""
     from bot.keyboards.menu import REFRESH
     from bot.routers import autopilot, autoreply, hypotheses, results, settings, warmup
     from bot.routers.accounts import base, card
@@ -1183,23 +1315,27 @@ def test_one_emoji_starts_one_meaning_across_the_menu():
               base.WHOLE_BASE, base.ZIP, card.PERSONAL_TITLE, card.CODES, card.AGE, card.DELETE, card.RESUME,
               views.NEW_PROJECT, views.FROM_SCRAPE, settings.UNLIMITED]
     families = {
-        "▶️": {"▶️ Вернуть", "▶️ Включить", "▶️ Прогреть", "▶️ Скрап"},  # a start
+        "▶️": {"▶️ Вернуть", "▶️ Включить", "▶️ Прогреть сейчас", "▶️ Начать парсинг"},  # a start
         "✏️": {"✏️ Изменить текст", "✏️ Имя", "✏️ Переименовать"},  # an edit
-        "➕": {"➕ Добавить", "➕ Новый проект"}, "🆕": {"🆕 Под новые посты", "🆕 Новые"},
-        "👤": {"👤 Личные", "👤 Личный по номеру"}, "💰": {"💰 Оплатил", "💰 Отметить оплату"},
-        "📁": {"📁 Проект", "📁 Проекты"}, "📄": {"📄 Отчёт .md", "📄 Свой список"}, "📅": {"📅 Дней", "📅 Срок"},
-        "📥": {"📥 Из готового скрапа", "📥 Сбор"}, "📦": {"📦 Все аккаунты", "📦 Скачать ZIP", "📦 Скачать базу"},
-        "🚪": {"🚪 Вступить", "🚪 Вступления"}, "🤖": {"🤖 Аккаунты", "🤖 Воркер по номеру"},
-        "🧹": {"🧹 Очистить базу", "🧹 Очистить диалоги"},
+        "➕": {"➕ Добавить", "➕ Добавить людей", "➕ Новый проект"},  # an add
+        "🆕": {"🆕 Комменты к новым постам", "🆕 Новые", "🆕 New"},
+        "👤": {"👤 Личные", "👤 Личный по номеру"}, "💰": {"💰 Won", "💰 Отметить оплату"},
+        "📁": {"📁 Проект", "📁 Проекты"},
+        "📅": {"📅 Дней", "📅 Срок оплаты"},
+        "📥": {"📥 Из готового парсинга", "📥 Сбор"},
+        "📦": {"📦 Скачать все (ZIP)", "📦 Скачать ZIP", "📦 Скачать базу"},
+        "🚪": {"🚪 Вступить в чат", "🚪 Вступления"}, "🤖": {"🤖 Аккаунты", "🤖 Воркер по номеру"},
         # a function and its daily cap (⚙️ Настройки)
-        "📇": {"📇 В контакты", "📇 Контакты"}, "📨": {"📨 ЛС", "📨 Рассылка"}, "🗨": {"🗨 Комменты", "🗨 Под пост"},
-        "🤝": {"🤝 Инвайтинг", "🤝 Инвайты"},
+        "📇": {"📇 Добавить в контакты", "📇 Контакты"}, "📨": {"📨 ЛС", "📨 Рассылка в ЛС"},
+        "🗨": {"🗨 Комменты", "🗨 Коммент к посту"},
+        "🤝": {"🤝 Пригласить в чат", "🤝 Инвайты"},
+        "📺": {"📺 Канал в профиль", "📺 Убрать канал"},  # the profile's channel: set and taken off
     }
     by = {}
     for label in labels:
         by.setdefault(label.split(" ")[0], set()).add(label)
     assert {emoji: found for emoji, found in by.items() if len(found) > 1} == families
-    assert by["🔄"] == {REFRESH} and by["🔁"] == {"🔁 Дожим"} and by["🩺"] == {"🩺 SpamBot"}
+    assert by["🔄"] == {REFRESH} and by["🔁"] == {"🔁 Дожим"} and by["🩺"] == {"🩺 Ограничения"}
     assert autopilot.OFF[0] == autoreply.TOGGLE[True][0] == "⏸ Выключить"
 
 
@@ -1213,8 +1349,83 @@ def test_the_card_lists_its_screens_with_what_each_holds(tmp_path, monkeypatch):
     asyncio.run(views.show_card(message, _StateData(), workspaces, projects.Project("Green", [], id=7)))
     text, markup = message.answers[0]
     assert text.startswith("📁 <b>Green</b>\n\nсводка\n\n")
-    lines = text.split("\n\n", 2)[2].split("\n")
     children = [title for title, screen in SCREENS.items() if screen.parent == CARD]
-    assert lines == [f"<b>{title}</b> — {html.escape(SCREENS[title].hint)}" for title in children]
+    lines = [f"<b>{title}</b> — {html.escape(SCREENS[title].hint)}" for title in children]
+    assert text.split("\n\n", 2)[2] == f"<blockquote expandable>{chr(10).join(lines)}</blockquote>"  # folded
     # the summary keeps its room: a top-up's channels alone may take 1500 (project_card.MAX_CHANNELS_TEXT)
     assert len("\n".join(lines)) < 1000
+
+
+def test_a_busy_slot_s_answer_keeps_its_form_s_cancel_under_it():
+    """The form's step stays (what was sent can be sent again): its ✖️ under the answer, not a ⬅️ that would read as
+    the form left."""
+    from bot.middlewares.step import STEP
+    from bot.routers._common import busy_step
+
+    msg = Message("текст")
+
+    async def typed():
+        STEP.set("PmBroadcast:message")
+        await busy_step(msg, ns(label="Рассылка", project_id=3), ACTIVITY)
+
+    asyncio.run(typed())
+    text, markup = msg.answers[0]
+    assert "Когда она закончится, пришлите сообщение ещё раз." in text
+    assert ChoiceCB.unpack(markup.inline_keyboard[0][0].callback_data) == ChoiceCB(scope="cancel",
+                                                                                   value="PmBroadcast.message")
+
+
+def _well_formed(text: str) -> bool:
+    """Every tag closed in order, no quote in a quote: Telegram refuses a message otherwise."""
+    from html.parser import HTMLParser
+
+    class Tags(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.open, self.ok = [], True
+
+        def handle_starttag(self, tag, attrs):
+            self.ok &= not (tag == "blockquote" and "blockquote" in self.open)
+            self.open.append(tag)
+
+        def handle_endtag(self, tag):
+            self.ok &= bool(self.open) and self.open.pop() == tag
+
+    parser = Tags()
+    parser.feed(text)
+    return parser.ok and not parser.open
+
+
+def test_fold_quotes_the_reference_collapsed_and_nothing_without_it():
+    from bot.services.screens import fold
+
+    assert fold() == fold("", "") == ""
+    assert fold("a", "", "b") == "<blockquote expandable>a\n\nb</blockquote>"
+
+
+def test_every_screen_folds_what_its_buttons_do_once_and_keeps_its_warning_seen():
+    from modules.registry import RISK_NOTE, children, entries
+
+    for title in SCREENS:
+        text = screen_text(title)
+        assert _well_formed(text), title
+        # one fold, with what the buttons do (a view adds its own: ✈️'s, 🧩's — none here without them)
+        assert text.count("<blockquote expandable>") == (1 if entries(title) or children(title) else 0), title
+        assert text.startswith(f"<b>{title}</b>"), title  # its title above the fold
+        if RISK_NOTE in text:  # ⚠️ never hidden: under the fold
+            assert text.index(RISK_NOTE) > text.index("</blockquote>"), title
+    welcome = menu.welcome("<Ann>", 1, 2)
+    assert _well_formed(welcome) and welcome.count("<blockquote expandable>") == 1
+    assert welcome.index("📁 Проектов") < welcome.index("<blockquote")  # the counts seen, the sections folded
+
+
+def test_every_prompt_with_a_fold_is_well_formed():
+    """The bot's texts made once (its modules' constants) with a folded part: Telegram refuses one broken."""
+    import sys
+
+    import bot.app  # noqa: F401 — every router imported, as at the bot's start
+
+    folded = {f"{name}.{attr}": value for name, module in list(sys.modules.items()) if name.startswith("bot.")
+              for attr, value in vars(module).items() if isinstance(value, str) and "<blockquote" in value}
+    assert len(folded) >= 15  # the prompts' and the notes' folds
+    assert [name for name, text in folded.items() if not _well_formed(text)] == []

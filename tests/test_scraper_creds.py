@@ -69,11 +69,12 @@ class TestScraperCredentials:
         from modules.scraper_creds import build_credentials
 
         init = ns(device_model="Redmi Note 10", system_version="SDK 31", app_version="10.3",
-                  lang_code="en", system_lang_code="en-US")
+                  lang_code="en", system_lang_code="en-US", lang_pack="android")
         client = ns(api_id=7, api_hash="app", session=ns(save=lambda: "KEY"),
                     _proxy=("socks5", "1.1.1.1", 1080), _init_request=init)
         creds = build_credentials(client)
         assert (creds.api_id, creds.api_hash, creds.session_string, creds.proxy) == \
             (7, "app", "KEY", ("socks5", "1.1.1.1", 1080))
         assert creds.device == {"device_model": "Redmi Note 10", "system_version": "SDK 31",
-                                "app_version": "10.3", "lang_code": "en", "system_lang_code": "en-US"}
+                                "app_version": "10.3", "lang_code": "en", "system_lang_code": "en-US",
+                                "lang_pack": "android"}

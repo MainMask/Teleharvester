@@ -1,5 +1,5 @@
 """📚 Вся база: a project's bases glued, each person once (modules/project_base.py), and where the bot takes it — the
-mailing, 📇 В контакты, 🎯's count, 📦 Скачать базу."""
+mailing, 📇 Добавить в контакты, 🎯's count, 📦 Скачать базу."""
 import asyncio
 import csv
 import os
@@ -9,9 +9,9 @@ import pandas as pd
 
 from bot.callbacks import ChoiceCB
 from bot.routers import audience, mailing
-from modules import project_base, scraped_files
+from modules import project_base, project_card, scraped_files
 
-from fakes import Callback, Message, State
+from fakes import Callback, Message, State, go
 
 
 def _base(folder, name, rows, mtime):
@@ -65,6 +65,30 @@ def test_the_most_recently_active_come_first_with_their_latest_date(tmp_path, mo
     # 1: its latest over both rows; 3; then the ones of no date in their files' order; the list's lines last
     assert [p["user_id"] if isinstance(p, dict) else p for p in found] == [1, 3, 4, 2, "@eve"]
     assert found[0]["last_active"] == "2026-05-01 00:00:00"
+
+
+def test_a_person_premium_in_any_of_their_rows_is_premium(tmp_path, monkeypatch):
+    monkeypatch.setattr(scraped_files, "BASES_DIR", str(tmp_path))
+    old = tmp_path / "Pink_participants_a.parquet"
+    pd.DataFrame({"ID": pd.array([1, 2], dtype="Int64"), "Access Hash": pd.array([11, 21], dtype="Int64"),
+                  "Premium": [True, False]}).to_parquet(old)
+    os.utime(old, (1_000, 1_000))
+    new = tmp_path / "Pink_participants_members.parquet"  # a base from before Premium was kept
+    pd.DataFrame({"ID": pd.array([1, 3], dtype="Int64"), "Access Hash": pd.array([12, 31], dtype="Int64")}
+                 ).to_parquet(new)
+    os.utime(new, (2_000, 2_000))
+    rows = {row["user_id"]: row for row in project_base.merged("Pink")}
+    assert rows[1]["access_hash"] == 12 and rows[1]["premium"] is True  # the newer row, Premium from the older
+    assert rows[2]["premium"] is False and "premium" not in rows[3]  # 3: no row knows
+    assert project_base.premium_people("Pink") == 1
+    assert project_card._people_line(ns(name="Pink"), [("x", "x")]) == ("🎯 База: людей 3 (без повторов), "
+                                                                     "из них ⭐ Premium: 1")
+
+    path = tmp_path / "out.csv"
+    project_base.export("Pink", str(path))
+    with open(path, encoding="utf-8-sig") as fileobj:
+        assert {row["user_id"]: row["premium"] for row in csv.DictReader(fileobj)} == {"1": "True", "2": "False",
+                                                                                       "3": ""}
 
 
 def test_a_known_owner_comes_before_another_account_s(tmp_path, monkeypatch):
@@ -138,9 +162,9 @@ def test_the_contacts_whole_base_is_its_people_with_an_id(tmp_path, monkeypatch)
     _green(tmp_path, monkeypatch)
     launched = []
 
-    async def launch(message, source, *rest):
+    async def confirm(message, state, source, *rest, **kwargs):  # the summary before ▶️: what it would run on
         launched.append(source)
-    monkeypatch.setattr(audience, "_launch", launch)
+    monkeypatch.setattr(audience, "_confirm", confirm)
     state = State()
     asyncio.run(audience.ask_base(Message(), state, "Green", 4, [("f", "x")]))
     asyncio.run(audience.run_base(Callback(), ChoiceCB(scope="contacts_base", value=project_base.WHOLE), state,
@@ -167,7 +191,7 @@ def test_a_mailing_of_the_whole_base_runs_on_the_glued_people(tmp_path, monkeypa
     captured = {}
 
     class _Inst(PmMailingFunc):
-        settings = ns(cross_project_days=0)
+        settings = ns(cross_project_days=0, inactive_days=0)
 
         def __init__(self):
             pass
@@ -186,11 +210,12 @@ def test_a_mailing_of_the_whole_base_runs_on_the_glued_people(tmp_path, monkeypa
             return True
 
     async def content(message, album):
-        return ns(cleanup=lambda: None)
+        return ns(text="hi", media=None, cleanup=lambda: None)
     monkeypatch.setattr(mailing, "resolve", lambda functions, key: (_Inst(), ns(risk="risky")))
     monkeypatch.setattr(mailing, "build_content", content)
     state = State({"path": project_base.WHOLE, "project": "Green", "skip": True, "limit": None})
     asyncio.run(mailing.mail_run(Message(), state, None, _pool(), {}, _Manager(), ns(delay=[0])))
+    go()  # ▶️ Запустить under its summary
     people = captured["recipients"]
     assert sorted(person["user_id"] for person in people if isinstance(person, dict)) == [1, 2, 4]  # carl: mailed
     assert [person for person in people if isinstance(person, str)] == ["@eve", "+79990000000"]
@@ -219,3 +244,13 @@ def test_the_count_is_read_again_only_once_the_base_s_files_change(tmp_path, mon
     assert project_base.people("Green") == 6 and len(reads) == 1  # the card opened again: no file read
     (tmp_path / "Green_participants_list.txt").write_text("@anna\n@eve\n+79990000000\n@CARL\n@zoe\n")
     assert project_base.people("Green") == 7 and len(reads) == 2
+
+
+def test_drop_inactive_leaves_out_the_long_offline_and_the_hidden_keeps_lists_and_bases_with_no_column():
+    from datetime import datetime, timezone
+    now = datetime(2026, 11, 20, 12, 0, tzinfo=timezone.utc)
+    rows = [{"user_id": 1, "last_active": "2026-10-01 10:00:00"}, {"user_id": 2, "last_active": None},
+            {"user_id": 3, "last_active": "2026-11-19 08:00:00"}, {"user_id": 4}, "@list"]
+    kept, dropped = project_base.drop_inactive(rows, 30, now)
+    assert [r if isinstance(r, str) else r["user_id"] for r in kept] == [3, 4, "@list"] and dropped == 2
+    assert project_base.drop_inactive(rows, 0, now) == (rows, 0)  # off

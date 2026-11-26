@@ -80,7 +80,7 @@ def _closed(home: str) -> dict[tuple[str, int], str]:
 
 
 def _pending(mark: dict, closed: str | None) -> bool:
-    """A ⏰ not told yet, nor set before its lead was closed (one set after: «⏳ не сейчас», remind me later —
+    """A ⏰ not told yet, nor set before its lead was closed (one set after: «⏳ Timing», remind me later —
     stays)."""
     return bool(mark.get("remind")) and mark.get("reminded") != mark["remind"] and not (
         closed and closed > mark.get("remind_set", ""))
@@ -134,13 +134,3 @@ def leads(home: str) -> list[dict]:
         found.append({"worker": worker, "user": user, "username": usernames.get((worker, user)),
                       "stage": stage["stage"], "at": stage["at"], "remind": pending})
     return sorted(found, key=lambda lead: (lead["remind"] is None, lead["remind"] or lead["at"]))
-
-
-def counts(home: str) -> dict[str, int]:
-    """{stage: how many leads are at it now} (outreach.STAGES), and outreach.PAID_STAGE: the payers among them."""
-    paid = outreach.paid_pairs(home)
-    found = {stage: 0 for stage in outreach.STAGES}
-    found[outreach.PAID_STAGE] = 0
-    for pair, stage in outreach.lead_stages(home).items():
-        found[outreach.PAID_STAGE if pair in paid else stage["stage"]] += 1
-    return found

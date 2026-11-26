@@ -2141,6 +2141,17 @@ def test_reactors_of_empty_sources_write_nothing(tmp_path):
     assert not (tmp_path / "out.parquet").exists()
 
 
+def test_reactors_from_before_premium_was_kept_join_the_new_ones_as_not_premium(tmp_path):
+    """A top-up's new reactors (with Reactor Premium) and the old file's (without): one file."""
+    new = tmp_path / "new.parquet"
+    pd.DataFrame([{**_reactor_row(10, 1, "🔥"), "Reactor Premium": True}]).to_parquet(new)
+    old = tmp_path / "old.parquet"
+    pd.DataFrame([_reactor_row(11, 2, "❤")]).to_parquet(old)
+    dest, n = scrape._consolidate_reactors([new, old], tmp_path / "out.parquet")
+    out = pd.read_parquet(dest)
+    assert n == 2 and dict(zip(out["Reactor ID"], out["Reactor Premium"])) == {1: True, 2: False}
+
+
 # --- the participants base reads a reactors file batch by batch --------------------------------
 
 def _posts_with_a_comment(tmp_path, author=9, access_hash=5):

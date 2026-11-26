@@ -14,7 +14,7 @@ import os
 import re
 import zipfile
 
-from opentele.api import UseCurrentSession
+from opentele.api import API, UseCurrentSession
 from opentele.td import TDesktop
 from telethon.sessions import StringSession
 from telethon.tl.functions.account import SetPrivacyRequest, UpdatePersonalChannelRequest
@@ -24,13 +24,15 @@ from telethon.tl.types import (InputChannelEmpty, InputPrivacyKeyAddedByPhone, I
 
 from modules import atomic_file, projects, scraper_creds
 from modules.console import console
+from modules.generators.windows import WindowsAPI
+from modules.registry import PROXIES, menu_path
 from modules.types.account_settings import AccountSettings
 from modules.types.proxy import Proxy, choose_pool_proxy, parse_proxies
 
 # the number seen by no one, found by the contacts alone (Telegram allows no stricter) — 📵 Скрыть номер's too
 HIDE_PHONE = [SetPrivacyRequest(InputPrivacyKeyPhoneNumber(), [InputPrivacyValueDisallowAll()]),
               SetPrivacyRequest(InputPrivacyKeyAddedByPhone(), [InputPrivacyValueAllowContacts()])]
-# «был(а) недавно» instead of the exact time — 🙈 Скрыть визит's and the warmup's too
+# «был(а) недавно» instead of the exact time — 🙈 Скрыть онлайн's and the warmup's too
 HIDE_LAST_SEEN = SetPrivacyRequest(InputPrivacyKeyStatusTimestamp(), [InputPrivacyValueDisallowAll()])
 # what every new worker (imported from a file, signed in by phone) gets
 NEW_WORKER_SETUP = [("убрать канал из профиля", UpdatePersonalChannelRequest(InputChannelEmpty())),
@@ -72,6 +74,13 @@ def load_proxies(path: str) -> list[Proxy]:
 
     with open(path, encoding="utf-8-sig") as fileobj:
         return parse_proxies(fileobj.read())
+
+
+# a worker's first login, from a new device, is the most watched moment of its life: never from the server's IP
+NO_PROXIES = f"в проекте нет прокси — сначала загрузите их: {menu_path(PROXIES)}"
+# a worker added with none all the same (the admin's choice, bot/routers/_common.NO_PROXY_ASK): what it stays without
+PROXYLESS = (f"без прокси ⚠️ — прогрев и рискованные задачи он не получит, пока не загрузите прокси: "
+             f"{menu_path(PROXIES)}")
 
 
 MAX_UNZIPPED = 100 * 1024 * 1024  # a tdata folder is small: a 10 MB archive mustn't fill the disk
@@ -220,9 +229,12 @@ async def convert(tdata_dir: str, proxy: Proxy | None, password: str | None,
     if (phone := existing_worker(tdesktop.mainAccount.UserId, sessions_dir)) is not None:
         return phone
 
+    device, system, version = WindowsAPI.profile()  # not opentele's: its newest version speaks an older layer
+    api = API.TelegramDesktop(device_model=device, system_version=system, app_version=version)
     client = await tdesktop.ToTelethon(
         session=StringSession(),
         flag=UseCurrentSession,
+        api=api,
         proxy=proxy.as_telethon() if proxy else None,
     )
     phone, _ = await save_worker(client, proxy, password, client._init_request.lang_pack, sessions_dir,
@@ -281,8 +293,8 @@ async def import_all(workers_dir: str, sessions_dir: str, proxies_path: str) -> 
     A worker is skipped once a `.imported` marker sits in its folder; one that turns out to be
     a worker already gets the marker without being counted or taking a proxy. Each proxy
     is shared by up to `ACCOUNTS_PER_PROXY` accounts, counting the accounts already
-    in `sessions_dir`; if a proxies file exists but has too little spare capacity
-    for the new accounts, nothing is converted (raises).
+    in `sessions_dir`; with no proxies, or too little spare capacity for the new
+    accounts, nothing is converted (raises).
     """
     if not os.path.isdir(workers_dir):
         return 0
@@ -322,6 +334,8 @@ async def import_all(workers_dir: str, sessions_dir: str, proxies_path: str) -> 
         return 0
 
     proxies = load_proxies(proxies_path)
+    if not proxies:
+        raise RuntimeError(NO_PROXIES)
 
     # proxies already taken by imported accounts, so a later run doesn't overload them
     used = []

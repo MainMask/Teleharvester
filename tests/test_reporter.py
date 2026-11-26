@@ -1,4 +1,5 @@
-"""End-of-job report: TelegramReporter.finish sends a separate summary message + menu."""
+"""End-of-job report: TelegramReporter.finish puts the totals and the menu into the job's own message — one, not a
+second under it."""
 
 import asyncio
 import time
@@ -11,7 +12,7 @@ from modules.registry import BOT_FUNCTIONS_BY_KEY
 from fakes import Bot, no_sleep
 
 
-def test_finish_sends_report_with_counts_and_menu():
+def test_finish_puts_the_counts_and_the_menu_into_the_job_s_message():
     bot = Bot()
     markup = object()
     progress = Progress()
@@ -28,9 +29,10 @@ def test_finish_sends_report_with_counts_and_menu():
 
     asyncio.run(scenario())
 
-    report_text, report_markup = bot.sent[-1]
+    assert len(bot.sent) == 1  # the status message only: no second one
+    report_text, report_markup = bot.edits[-1], bot.edit_markups[-1]
     assert report_markup is markup
-    assert "Готово ✅" in report_text
+    assert report_text.startswith("Готово ✅") and "[A] отправлено: user1" in report_text
     assert "Задача: Рассылка" in report_text
     assert "Воркеров: 5" in report_text
     assert "Успешно: 2" in report_text
@@ -58,7 +60,7 @@ def test_report_omits_zero_counters():
 
     asyncio.run(scenario())
 
-    report_text = bot.sent[-1][0]
+    report_text = bot.edits[-1]
     assert "Успешно" not in report_text
     assert "Ошибок" not in report_text
     assert "Воркеров: 2" in report_text
@@ -89,8 +91,8 @@ def test_job_manager_run_emits_report():
 
     bot = asyncio.run(scenario())
     # the job is named as its button, not by its progress header
-    assert any(f"Задача: {BOT_FUNCTIONS_BY_KEY['status'].title}" in text for text, _ in bot.sent)
-    assert any("Воркеров: 2" in text for text, _ in bot.sent)
+    assert f"Задача: {BOT_FUNCTIONS_BY_KEY['status'].title}" in bot.edits[-1]
+    assert "Воркеров: 2" in bot.edits[-1]
 
 
 def test_line_wording_does_not_count():
@@ -108,7 +110,7 @@ def test_line_wording_does_not_count():
 
     asyncio.run(scenario())
 
-    report_text = bot.sent[-1][0]
+    report_text = bot.edits[-1]
     assert "Успешно" not in report_text and "Ошибок" not in report_text
 
 
@@ -133,7 +135,7 @@ def test_job_manager_reports_the_functions_counts():
         await asyncio.sleep(0.05)
         return bot
 
-    report_text = asyncio.run(scenario()).sent[-1][0]
+    report_text = asyncio.run(scenario()).edits[-1]
     assert "Успешно: 3" in report_text and "Ошибок: 1" in report_text
 
 
@@ -160,7 +162,7 @@ def test_report_counts_the_workers_the_job_got():
         return bot
 
     bot = asyncio.run(scenario())
-    assert any("Воркеров: 1" in text for text, _ in bot.sent)
+    assert "Воркеров: 1" in bot.edits[-1]
 
 
 def test_a_huge_error_still_fits_the_report_in_one_message():
@@ -172,7 +174,7 @@ def test_a_huge_error_still_fits_the_report_in_one_message():
         await reporter.finish("⚠️ Ошибка: " + "x" * 5000)
 
     asyncio.run(scenario())
-    report_text = bot.sent[-1][0]
+    report_text = bot.edits[-1]
     # Telegram refuses a longer message: the report and its menu would be lost
     assert len(report_text) <= 4096 and "Время:" in report_text
 
@@ -192,7 +194,7 @@ def test_the_report_is_html_with_the_ids_copyable():
     text = bot.edits[-1]
     assert "[A&amp;B] приглашён 🆔 <code>123456789</code>, всего: 1" in text
     assert "[!] 🆔 <code>-1001234567890</code>: &lt;ошибка&gt;" in text
-    assert "Задача: Инвайтинг &lt;1&gt;" in bot.sent[-1][0]
+    assert "Задача: Инвайтинг &lt;1&gt;" in text
 
 
 class TestReporterLength:
@@ -350,4 +352,4 @@ def test_a_job_s_time_is_shown_past_an_hour():
 
     reporter = TelegramReporter(None, 1, job_label="x")
     reporter._started = time.monotonic() - 3 * 3600
-    assert "⏱ Время: 00:03:00:00" in reporter._build_report("✅ Готово")
+    assert "⏱ Время: 00:03:00:00" in reporter._build_report()

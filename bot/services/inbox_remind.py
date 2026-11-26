@@ -12,7 +12,7 @@ from aiogram.types import InlineKeyboardMarkup
 
 from bot.callbacks import LeadCB
 from bot.keyboards.common import button
-from bot.keyboards.menu import nav_button
+from bot.keyboards.menu import open_kb
 from bot.services import periodic
 from bot.services.admins import tell
 from bot.services.autoreply import LEAD
@@ -69,7 +69,7 @@ async def run_due(bot, workspaces, admins, now: datetime.datetime):
         new = [e for e in late if _key(project, e) not in _reminded]
         if not new:
             continue
-        markup = InlineKeyboardMarkup(inline_keyboard=[[nav_button(f"{INBOX} ›", INBOX, project)]])
+        markup = open_kb((INBOX, project, ""))  # as a new message, as the digest's: the reminder stays
         told = False
         for admin in sorted(admins):
             def mine(entry) -> bool:

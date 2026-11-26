@@ -1,6 +1,7 @@
-"""An account's age, for its card and 📋 Список: information only. Its registration date: Telegram's own month, once
-asked (ask_month, kept as the .jsession's registration_month); else the seller's (its .json's register_time, kept as
-the .jsession's registered_at, modules/session_import.py), exact; else estimated from its user id.
+"""An account's age, for its card and 📋 Все аккаунты; a young one writes to no one yet (young). Its registration
+date: Telegram's own month, once asked (ask_month, kept as the .jsession's registration_month); else the seller's (its
+.json's register_time, kept as the .jsession's registered_at, modules/session_import.py), exact; else estimated from
+its user id.
 
 Telegram shows a stranger's registration month to whom it writes first: the age check (🎂 in an account's card)
 has the account write to another worker, which reads it and deletes the chat.
@@ -32,6 +33,8 @@ FIRST_DAY = datetime.date(2013, 8, 1)  # no account is older
 MIN_POINTS = 100
 MONTH_RE = re.compile(r"(\d{1,2})\.(\d{4})")  # Telegram's registration month: "10.2026"
 GREETING = "👋"  # the age check's message, deleted for both at once
+YOUNG_DAYS = 30  # younger than this by its registration: writes to no one yet (functions/base/telethon.daily_limited)
+ESTIMATE_HINT = "оценка по id — точнее: «🎂 Возраст» в карточке"  # a young one's age only estimated
 
 
 def validate(entries, current: tuple[list[int], list[int]] | None = None) -> tuple[list[int], list[int]]:
@@ -141,6 +144,23 @@ def registered(registered_at: float | None, user_id: int | None,
     if user_id:
         return estimate(int(user_id)), False
     return None
+
+
+def young(registered_at: float | None, user_id: int | None, month: str | None = None,
+          today: datetime.date | None = None) -> str | None:
+    """The account's days since its registration — "12 дн. с регистрации", "~12 дн. …, ESTIMATE_HINT" for an estimate —
+    if fewer than YOUNG_DAYS (registered's date; Telegram's month from its last day: the account may be that day's);
+    None if older, or unknown."""
+    found = registered(registered_at, user_id, month)
+    if found is None:
+        return None
+    date, exact = found
+    if month_date(month):
+        date = (date + datetime.timedelta(days=31)).replace(day=1) - datetime.timedelta(days=1)
+    days = max(((today or datetime.date.today()) - date).days, 0)
+    if days >= YOUNG_DAYS:
+        return None
+    return f"{days} дн. с регистрации" if exact else f"~{days} дн. с регистрации, {ESTIMATE_HINT}"
 
 
 def label(registered_at: float | None, user_id: int | None, today: datetime.date | None = None,

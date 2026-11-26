@@ -11,7 +11,7 @@ from bot.keyboards.menu import back_kb, main_menu, screen_kb
 from bot.routers._common import leave_form, stale_tap
 from bot.services import screens
 from bot.services.jobs import JobManager
-from bot.services.workspaces import NO_PROJECT, Workspace, Workspaces
+from bot.services.workspaces import NO_PROJECT, Workspaces
 from bot.states import origin
 from modules import projects
 from modules.registry import MAIN_MENU, PROJECTS, SCREENS, TASKS, in_project
@@ -20,13 +20,15 @@ router = Router()
 
 
 def welcome(name: str, projects_count: int, workers: int) -> str:
-    """The /start message: each main-menu button with what it holds (registry SCREENS hints), the commands."""
+    """The /start message: the greeting and the counts; folded, each main-menu button with what it holds (registry
+    SCREENS hints) and the commands."""
     sections = "\n".join(f"{screens.head(label)} — {html.escape(SCREENS[label].hint)}" for label in MAIN_MENU)
     return (f"👋 Здравствуйте, <b>{html.escape(name)}</b>!\n\n"
             "Добро пожаловать в <b>teleharvester</b> — вашу панель управления Telegram-аккаунтами.\n\n"
-            f"📁 Проектов: <b>{projects_count}</b> · 🤖 воркеров: <b>{workers}</b>\n\n{sections}\n\n"
-            "/status — что сейчас выполняется · /cancel — выйти из ввода или остановить задачу\n\n"
-            "<i>Выберите раздел в меню ниже 👇</i>")
+            f"📁 Проектов: <b>{projects_count}</b> · 🤖 воркеров: <b>{workers}</b>\n\n"
+            + screens.fold(sections,
+                           "/status — что сейчас выполняется · /cancel — выйти из ввода или остановить задачу")
+            + "\n\n<i>Выберите раздел в меню ниже 👇</i>")
 
 
 @router.message(CommandStart())
@@ -39,27 +41,29 @@ async def start(message: Message, state: FSMContext, workspaces: Workspaces):
     )
 
 
-async def _leave_form(message: Message, state: FSMContext, manager: JobManager | None, workspace: Workspace | None,
-                      edit: bool = False):
-    """Out of the form, back to the screen it was started from (states.origin): ✖️'s in its prompt's place."""
+async def _leave_form(message: Message, state: FSMContext, deps: dict, edit: bool = False) -> str:
+    """Out of the form, straight back to the screen it was started from (states.origin): ✖️'s in its prompt's
+    place, /cancel's as a new message; the main menu's keyboard if there is none. The note it returns: the
+    project's job goes on — backing out of a form must not stop a job that may belong to another admin."""
     screen = origin(await state.get_state(), await state.get_data())
-    # backing out of a form must not stop a job that may belong to another admin
     await leave_form(message, state)
-    note = f"\nЗадача «{manager.label}» продолжает работу — /cancel ещё раз, чтобы остановить." \
+    manager = deps.get("manager")
+    note = f"Задача «{manager.label}» продолжает работу — /cancel ещё раз, чтобы остановить." \
         if manager is not None and manager.active else ""
-    if screen is None:  # the main menu's keyboard: a new message only
-        await message.answer("Отменено." + note, reply_markup=main_menu())
-        return
-    project = workspace.project_id if workspace is not None and in_project(screen) else 0
-    await screens.send(message, edit)("Отменено." + note, reply_markup=back_kb(screen, project))
+    if screen is None or (in_project(screen) and "workspace" not in deps):
+        await message.answer(" ".join(["Отменено.", note]).strip(), reply_markup=main_menu())
+        return ""
+    await screens.open_screen(screen, message, state, edit, deps)
+    return note
 
 
 @router.message(Command("cancel"))
-async def cancel(message: Message, state: FSMContext, manager: JobManager | None = None,
-                 workspace: Workspace | None = None):
+async def cancel(message: Message, state: FSMContext, **deps):
     """A form: left. Else the current project's job (manager: none without a current project) stops."""
+    manager: JobManager | None = deps.get("manager")
     if await state.get_state() is not None:
-        await _leave_form(message, state, manager, workspace)
+        if note := await _leave_form(message, state, deps):
+            await message.answer(note)
         return
 
     # abort the active job if one is open (a task or an interactive flow)
@@ -112,14 +116,14 @@ async def _tasks(message: Message, workspaces: Workspaces, edit: bool):
 
 
 @router.callback_query(ChoiceCB.filter(F.scope == "cancel"))
-async def cancel_button(callback: CallbackQuery, callback_data: ChoiceCB, state: FSMContext,
-                        manager: JobManager | None = None, workspace: Workspace | None = None):
-    """✖️ Отмена under a prompt (keyboards.common.cancel_kb): /cancel's form branch, only at its own step."""
+async def cancel_button(callback: CallbackQuery, callback_data: ChoiceCB, state: FSMContext, **deps):
+    """✖️ Отмена under a prompt (keyboards.common.cancel_kb): /cancel's form branch, only at its own step — its
+    screen in the prompt's place, «Отменено» in a pop-up."""
     if await state.get_state() != callback_data.value.replace(".", ":"):
         await stale_tap(callback)
         return
-    await callback.answer()
-    await _leave_form(callback.message, state, manager, workspace, edit=True)
+    note = await _leave_form(callback.message, state, deps, edit=True)
+    await callback.answer(note or "Отменено.", show_alert=bool(note))
 
 
 @router.callback_query(ChoiceCB.filter(F.scope.in_({"job_stop", "scrape_stop"})))
@@ -166,7 +170,12 @@ async def open_from_menu(message: Message, state: FSMContext, **deps):
 @router.callback_query(NavCB.filter(F.screen.in_(SCREENS)))
 async def open_by_button(callback: CallbackQuery, callback_data: NavCB, state: FSMContext, **deps):
     """A screen's button (its project's, if it is one: ProjectMiddleware made it the current one)."""
-    if callback_data.fresh:  # a report's ⬅️: the report stays, without it (an old one's: SafeEdit)
+    # a report's ⬅️ (back_kb): the report stays, without it (an old one's: SafeEdit); a notice's «… ›» (open_kb)
+    # stay, however many: it may be opened again
+    markup = getattr(callback.message, "reply_markup", None)
+    tapped = "⬅️" if markup is None else next(
+        (b.text for row in markup.inline_keyboard for b in row if b.callback_data == callback.data), "")
+    if callback_data.fresh and tapped.startswith("⬅️"):
         await callback.message.edit_reply_markup(reply_markup=None)
     await _open(callback_data.screen, callback.message, state, not callback_data.fresh, deps)
     await callback.answer()

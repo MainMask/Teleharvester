@@ -9,7 +9,7 @@ twenty (heat): it reads the unread private chats, and for each
 person the worker wrote to first it records the first answer (the ledger, and the
 project's outreach log with its text: modules/outreach.py), forwards what they wrote to
 the admins in the bot — with ✍️ Ответить, an answer from that worker (bot/routers/replies.py) —
-— and 💰 Оплатил, the person's payment marked —
+— and 💰 Оплата, the person's payment marked —
 and marks the chat read; with the auto-reply on, it answers them with its project's text (once
 per worker and person). What a person writes later is forwarded too, without another reply.
 Every message both ways goes to the outreach log, the dialog the report shows; so does a chat whose last
@@ -59,10 +59,11 @@ TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 NOTIFY_ATTEMPTS = 3      # a burst of replies can hit the Bot API's flood limit
 ANSWER = "✍️ Ответить"   # under a forwarded reply: an answer from its worker (bot/routers/replies.py)
 LEAD = "🔖 Лид"           # and its lead's card: its stage, ⏰ (bot/routers/leads.py; its heading too)
-PAID = "💰 Оплатил"      # under it too: the person's payment marked (bot/routers/replies.py)
+PAID = "💰 Оплата"       # under it too: the person's payment marked (bot/routers/replies.py)
 STOP = "🚫 Не писать"    # and the person put on the stop list (modules/stop_list.py) — or, once on it:
-UNSTOP = "↩️ Убрать из стоп-листа"
+UNSTOP = "↩️ Снова писать"  # off the stop list: short, it shares a row with 🙅 and 🔖
 STOPPED = "🚫 Просит не писать — в стоп-листе, автоответ не отправлен"
+LISTED = "🚫 В стоп-листе — автоответ не отправлен"
 REFUSE, UNREFUSE = "🙅 Отказ", "↩️ Не отказ"  # under it too: the answer a refusal (modules/outreach.py), or not
 REFUSED = "🙅 Отказ — автоответ не отправлен, в 🧪 не лид"
 CLAIM = "🙋 Беру"  # under it too, with more than one admin: who answers them (modules/inbox.claim)
@@ -212,11 +213,15 @@ async def _handle_dialog(client, dialog, path: str, label: str, text: str | None
     answered = 0
     header = "💬 Ответ на рассылку" if first else "💬 Новое сообщение"
     refused = False
+    # on it already — by the id, or by the @username or number of a list sent to the bot (theirs by the id from now)
+    listed = stop_list.adopt(dialog.entity.id, dialog.entity.username, getattr(dialog.entity, "phone", None))
     if stop_list.wants_out(said):  # asked to stop: on the stop list, and no auto-reply's pitch for them
         stop_list.add(dialog.entity.id, dialog.entity.username, stop_list.AUTO)
         header, refused = f"{header}\n{STOPPED}", True
     elif outreach.refuses(said):  # a soft no: no pitch either, and no lead in 🧪
         header, refused = f"{header}\n{REFUSED}", True
+    elif listed:  # no one on the stop list is written to: no pitch
+        header, text = f"{header}\n{LISTED}", None
     if refused:
         text = None
         try:
@@ -314,7 +319,7 @@ async def poll_once(pool, text: str | None, replied: dict, notify, project: int,
             # connect() inside the timeout too, as SessionsStorage.fetch_me: a dead proxy must not stall the round
             await asyncio.wait_for(connect_and_poll(), WORKER_TIMEOUT)
         except Exception as err:  # this worker only: banned, logged out, a job dropped it
-            log.warning("autoreply: %s: %s", label, err or type(err).__name__)  # a timeout has no text
+            log.warning("autoreply: %s: %s", label, str(err) or type(err).__name__)  # a timeout has no text
         except asyncio.CancelledError:
             if asyncio.current_task().cancelling():  # the bot is stopping: stop() / shutdown
                 raise
@@ -372,7 +377,7 @@ def refuse_button(project: int, worker: str, user: int, on: bool) -> InlineKeybo
 
 def make_notify(bot, admins):
     async def notify(message: str, url: str, reply: ReplyCB | None = None, refused: bool = False) -> bool:
-        """`message`: HTML (whatever came from Telegram escaped); `reply`: its ✍️ Ответить, 💰 Оплатил, 🙋 Беру (with
+        """`message`: HTML (whatever came from Telegram escaped); `reply`: its ✍️ Ответить, 💰 Оплата, 🙋 Беру (with
         more than one admin), 🚫 (or ↩️, the person on the stop list), 🙅 (or ↩️, `refused`) and 🔖 Лид. True if at
         least one admin got it."""
         delivered = False

@@ -5,6 +5,7 @@ from aiogram.types import CallbackQuery, Message
 from bot.callbacks import FunctionCB
 from bot.keyboards.common import cancel_kb
 from bot.routers._common import SEND_MESSAGE_PROMPT, build_content, busy_step, require_text, resolve, start_form
+from bot.services.autoreply import UNSTOP
 from bot.services.delegation import WorkerPool
 from bot.services.jobs import JobManager
 from bot.services.screens import head
@@ -13,12 +14,12 @@ from functions.pmbroadcast import is_phone
 from modules import login as sign_in
 from modules import stop_list
 from modules.projects import as_username
-from modules.registry import ACTIVITY, title
+from modules.registry import STOP_LIST, WRITE, menu_path, title
 
 router = Router()
 
-STOPPED = ("🚫 Этот человек в стоп-листе: просил не писать. Чтобы всё же написать, уберите его кнопкой «↩️ Убрать из "
-           "стоп-листа» под его ответом. Пришлите другого получателя:")
+STOPPED = (f"🚫 Этот человек в стоп-листе: просил не писать. Чтобы всё же написать, уберите его оттуда — кнопкой "
+           f"«{UNSTOP}» под его ответом или в «{menu_path(STOP_LIST)}». Пришлите другого получателя:")
 
 
 @router.callback_query(FunctionCB.filter(F.key == "pm"))
@@ -57,7 +58,7 @@ async def got_message(
         return
     if manager.active:  # no await from here to manager.run: the slot it saw free is the one taken
         content.cleanup()
-        await busy_step(message, manager, ACTIVITY)
+        await busy_step(message, manager, WRITE)
         return
     data = await state.get_data()
     await state.clear()
@@ -67,5 +68,5 @@ async def got_message(
     await manager.run(
         message.bot, message.chat.id, pool, instance, bot_function,
         lambda f, r: f.run(data["peer"], content, data.get("by_phone", False), r),
-        "ЛС человеку…", cleanup=content.cleanup,
+        "Сообщения человеку…", cleanup=content.cleanup,
     )

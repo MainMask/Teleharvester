@@ -16,20 +16,20 @@ from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 from bot.callbacks import AutoreplyCB
 from bot.keyboards.common import button
 from bot.keyboards.menu import back_kb, screen_kb
-from bot.routers._common import require_text, send_chunked, start_form
+from bot.routers._common import ask_again, require_text, send_chunked, start_form
 from bot.services import autoreply, screens
 from bot.services.screens import head
 from bot.services.delegation import WorkerPool
 from bot.services.workspaces import Workspace, Workspaces
-from modules import stop_list
-from modules.registry import AUTOREPLY, STOP_LIST
+from modules import projects
+from modules.registry import AUTOREPLY, STOP_LIST, menu_path
 from bot.states import SetAutoreplyText
 from modules.settings import Settings
 
 router = Router()
 
 TOP_WORKERS = 10  # per-worker lines on the screen: a message holds 4096 characters
-REPLIED = "📊 Ответили на рассылку"  # the stats' heading, on the screen and over the full list
+REPLIED = "💬 Ответы на рассылку (с отказами)"  # the stats' heading, on the screen and over the full list
 MAX_SHOWN_TEXT = 500  # the auto-reply text's part on the screen (escaped it may grow fivefold)
 
 
@@ -84,17 +84,19 @@ def _screen(own: dict, settings: Settings, stats: dict, workspaces: Workspaces, 
         "<b>Текст:</b>",
         text or "— не задан",
     ])
-    lines = [screens.screen_text(AUTOREPLY, header, own=buttons), "",
-             f"{head(REPLIED)}: всего {stats['total']} · за сутки {stats['day']} · за 7 дней {stats['week']}"]
+    # the numbers seen; what the buttons do, who the stop list holds and the forwarding folded (screens.screen_text)
+    lines = [header, "", f"{head(REPLIED)}: всего {stats['total']} · за сутки {stats['day']} · за 7 дней "
+                         f"{stats['week']}"]
     lines += _worker_lines(stats, workspaces)[:TOP_WORKERS]
     rest = stats["per_worker"].most_common()[TOP_WORKERS:]  # the 📋 button lists them
     if rest:
         lines.append(f"…и ещё воркеров: {len(rest)}, ответов у них: {sum(count for _, count in rest)}")
-    lines += ["", f"🚫 В стоп-листе: {len(stop_list.load())} (все проекты) — кто попросил не писать или нажата "
-                  f"«{autoreply.STOP}» под ответом; рассылки и дожим их пропускают. Список — «{STOP_LIST}».",
-              "", f"<i>Сообщения ответивших пересылаются сюда с кнопкой «{autoreply.ANSWER}» и при выключенном "
-                  "автоответе — после первой рассылки проекта воркеры проверяются всегда.</i>"]
-    return "\n".join(lines)
+    lines += ["", f"🚫 В стоп-листе: {len(projects.never_write())} (все проекты)"]
+    notes = [f"🚫 Стоп-лист — кто попросил не писать, отказался, удалил чат с воркером или нажата «{autoreply.STOP}» "
+             f"под ответом; рассылки и дожим их пропускают. Список — «{menu_path(STOP_LIST)}».",
+             f"<i>Сообщения ответивших пересылаются сюда с кнопкой «{autoreply.ANSWER}» и при выключенном "
+             "автоответе — после первой рассылки проекта воркеры проверяются всегда.</i>"]
+    return screens.screen_text(AUTOREPLY, "\n".join(lines), own=buttons, notes=notes)
 
 
 ACTIONS = {TOGGLE[True][0]: "toggle", TOGGLE[False][0]: "toggle", EDIT_TEXT[0]: "text", ALL_WORKERS[0]: "workers"}
@@ -162,7 +164,7 @@ async def autoreply_text_apply(message: Message, state: FSMContext, settings: Se
     try:
         autoreply.save_project_settings(home, autoreply.project_settings(home, settings)["enabled"], text)
     except OSError as err:
-        await message.answer(f"⚠️ Не удалось сохранить: {err}")
+        await ask_again(message, f"⚠️ Не удалось сохранить: {err}")
         return
     await state.clear()
     # the screen again, with the new text and its ▶️ Включить if it is off

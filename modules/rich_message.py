@@ -4,7 +4,11 @@ Captured once from the operator's message (see bot/services/capture.py) and repl
 by every worker via Telethon's `formatting_entities`. Telethon and the Bot API both use
 UTF-16 entity offsets, so aiogram entities map 1:1 with no recalculation.
 """
+import copy
+import dataclasses
 import os
+import random
+import re
 import shutil
 from dataclasses import dataclass, field
 from typing import List, Optional
@@ -105,6 +109,58 @@ def paid_reason(stars) -> str:
     return f"платные сообщения: {stars} ⭐"
 
 
+SPIN = re.compile(r"\{([^{}]*\|[^{}]*)\}")  # a group of variants: {a|b|…}, no braces inside
+
+
+def _utf16(text: str) -> int:
+    """The text's length as Telegram counts entity offsets: in UTF-16 code units."""
+    return len(text.encode("utf-16-le")) // 2
+
+
+def spin(content: RichContent) -> RichContent:
+    """The content with each {a|b|…} of its text replaced by one of its variants at random — the recipients get
+    different texts, not one Telegram counts as sent to everyone —, its formatting moved along (UTF-16 offsets): one
+    around a group fits the variant taken, one left empty is dropped. A text of no group: the content itself.
+    A copy shares its media and their uploads (sent_media)."""
+    if not SPIN.search(content.text or ""):
+        return content
+    pieces, segments = [], []  # segments: (old start, old end, new start, new end, a group's)
+    old = new = last = 0
+
+    def add(old_text, new_text, group):
+        nonlocal old, new
+        pieces.append(new_text)
+        segments.append((old, old + _utf16(old_text), new, new + _utf16(new_text), group))
+        old, new = old + _utf16(old_text), new + _utf16(new_text)
+
+    for match in SPIN.finditer(content.text):
+        literal = content.text[last:match.start()]
+        add(literal, literal, False)
+        add(match.group(), random.choice(match.group(1).split("|")), True)
+        last = match.end()
+    add(content.text[last:], content.text[last:], False)
+
+    def moved(offset: int, end: bool) -> int:
+        """An entity's start (or `end`) in the new text: within a group, the variant's start (its end)."""
+        for old_start, old_end, new_start, new_end, group in segments:
+            if old_start <= offset <= old_end:
+                if not group:
+                    return new_start + offset - old_start
+                if offset in (old_start, old_end):
+                    return new_start if offset == old_start else new_end
+                return new_end if end else new_start
+        return new
+
+    entities = []
+    for entity in content.entities:
+        start, stop = moved(entity.offset, False), moved(entity.offset + entity.length, True)
+        if stop > start:
+            entity = copy.copy(entity)
+            entity.offset, entity.length = start, stop - start
+            entities.append(entity)
+    return dataclasses.replace(content, text="".join(pieces), entities=entities)
+
+
 def refusal_reason(err) -> str | None:
     """Why the recipient's own settings refuse this worker, or None for any other error.
 
@@ -135,7 +191,7 @@ async def _send_media(session, peer, content, entities, safe_call, cached, **kwa
             video_note=item.video_note,
             attributes=[types.DocumentAttributeAnimated()] if item.animated else None,
             **kwargs,
-        ))
+        ), session=session)
 
     paths = [item.path for item in content.media]
     all_docs = all(item.force_document for item in content.media)
@@ -146,14 +202,14 @@ async def _send_media(session, peer, content, entities, safe_call, cached, **kwa
         parse_mode=None,  # with no entities send_file would parse the caption as markdown
         force_document=all_docs,
         **kwargs,
-    ))
+    ), session=session)
 
 
 async def _send_once(session, peer, content, entities, safe_call, **kwargs):
     if not content.media:
         return await safe_call(lambda: session.send_message(
             peer, content.text, formatting_entities=entities, **kwargs
-        ))
+        ), session=session)
 
     cached = content.sent_media.get(id(session))
     try:

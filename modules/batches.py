@@ -15,8 +15,8 @@ PATH = os.path.join("stats", "batches.json")
 TIME_FORMAT = outreach.TIME_FORMAT  # its dates as the logs'
 NONE = "без партии"
 SPANS = (7, 30)  # the days on which a batch's accounts are seen still working
-NEGATIVE = "Цена партии не может быть отрицательной — пришлите ещё раз:"
-_PRICED = re.compile(r"\s*[-+]?\d+(?:[.,]\d+)?(?:\s|$)")  # a price, then a space or nothing
+BAD_PRICE = "Цена партии — в рублях и не меньше нуля, например 50. Пришлите ещё раз:"
+_PRICED = re.compile(rf"\s*{costs.AMOUNT}(?=\s|$)", re.IGNORECASE)  # a price, then a space or nothing
 
 
 def _load() -> dict:
@@ -29,8 +29,10 @@ def _now() -> str:
 
 
 def parse(text: str) -> tuple[str, float | None] | None:
-    """(name, price) of «3000 ПродавецX», «ПродавецX» (no price) or «3000» (named by today); None for a negative
-    price. A price is a number with a space after it: «5sim» is a name."""
+    """(name, price) of «3000 ПродавецX», «3000₽ ПродавецX», «ПродавецX» (no price) or «3000» (named by today); None
+    for a negative price or one not in rubles. A price is a number with a space after it: «5sim» is a name."""
+    if costs.foreign(text):
+        return None
     priced = _PRICED.match(text) and costs.parse(text)
     price, name = priced or (None, " ".join(text.split()))
     if price is not None and price < 0:
@@ -176,15 +178,15 @@ def lines(rows: list[dict]) -> list[str]:
                            if of)
         price = row["price"]
         costs = [f"{outreach.money(price / row['count'])} за аккаунт",
-                 *([f"{outreach.money(price / row['sent'] * 1000)} за 1000 отправок"] if row["sent"] else []),
-                 *([f"{outreach.money(price / row['leads'])} за лида"] if row["leads"] else [])] if price else []
+                 *([f"CPM {outreach.money(round(price / row['sent'] * 1000, 2))}"] if row["sent"] else []),
+                 *([f"CPL {outreach.money(round(price / row['leads'], 2))}"] if row["leads"] else [])] if price else []
         blocks.append("\n".join([
             f"🏷 {row['name']} — {row['count']} шт" + (f" · 💸 {outreach.money(price)}" if price else ""),
             f"    ✅ работают {row['alive'] - row['restricted']} · ⛔ {row['restricted']} · 💀 {row['dead']}"
             + (f" · {spans}" if spans else ""),
-            f"    📨 отправок {row['sent']} · 💬 лидов {row['leads']}" + (f" · {' · '.join(costs)}" if costs else ""),
-            *([f"    🙅 отказов {row['refused'] / row['sent'] * 100:.1f}%"
-               + (f" · 🙈 не прочитали за {outreach.UNSEEN_DAYS} дн. {row['unseen'] / row['aged'] * 100:.0f}%"
+            f"    📨 Sent {row['sent']} · 💬 Leads {row['leads']}" + (f" · {' · '.join(costs)}" if costs else ""),
+            *([f"    {outreach.NOT_INTERESTED} {outreach.pct(row['refused'], row['sent'])}"
+               + (f" · 🙈 Unread {outreach.UNSEEN_DAYS}d {outreach.pct(row['unseen'], row['aged'])}"
                   if row["aged"] else "")
                + (f" · ⏸ на паузе {row['paused']}" if row["paused"] else "")] if row["sent"] else []),
         ]))

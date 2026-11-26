@@ -1,3 +1,4 @@
+import html
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -8,18 +9,19 @@ from aiogram.types import CallbackQuery, Message
 from bot.callbacks import ChoiceCB, MenuAction, MenuCB
 from bot.keyboards.common import choice_kb
 from bot.keyboards.menu import screen_kb
-from bot.routers._common import STALE_STEP, back_answer, left_flow, stale_tap, start_form
+from bot.routers._common import STALE_STEP, ask_again, back_answer, left_flow, stale_tap, start_form
 from bot.services import screens
 from bot.services.screens import head
 from bot.states import SetSetting
-from modules.registry import SCREENS, SETTINGS, title
-from modules.settings import Settings, count_text, parse_seconds, seconds_text
+from modules.registry import CAPS, FILTERS, PAUSES, SCREENS, SETTINGS, screen_of, title
+from modules.settings import Settings, daily_text, parse_daily, parse_seconds, seconds_text
 
 router = Router()
 
-# ⚙️ Настройки: the values the bot writes back to config.toml; the auto-reply is each
-# project's own (📮 Входящие → 📬 Автоответ, bot/routers/autoreply.py). The chat campaign's trigger and
-# messages per worker are asked (and saved) by 🔔 В чат по слову itself (bot/routers/chat_broadcasts.py).
+# ⚙️ Настройки' screens (🕰 Паузы, 📏 Лимиты в день, 🔕 Кому не писать): the values the bot writes back to
+# config.toml; the auto-reply is each project's own (📮 Входящие → 📬 Автоответ, bot/routers/autoreply.py). The chat
+# campaign's trigger and messages per worker are asked (and saved) by 🔔 В чат по сигналу itself
+# (bot/routers/chat_broadcasts.py).
 
 
 @dataclass(frozen=True)
@@ -30,11 +32,12 @@ class _Setting:
     parse: Callable[[str], object]  # None: asked again
     retry: str
     save: Callable[[Settings, object], None]
-    unlimited: bool = False  # 0 means no limit: a button says so
+    unlimited: bool = False  # [0] means no limit: a button says so
     applies: str = "Действует сразу."  # when the new value applies, said once it is saved
+    how: str = ""  # how the value works (HTML): folded under `ask`, with what the button sets
 
 
-# the per-account daily caps, [limits] in config.toml
+# the per-account daily caps, [limits] in config.toml: a number or a range (modules/settings.DAILY_CAPS)
 DAILY_CAPS = {MenuAction.CAP_PM: "per_account_daily", MenuAction.CAP_INVITE: "invite_per_account_daily",
               MenuAction.CAP_CONTACTS: "contacts_per_account_daily",
               MenuAction.CAP_COMMENTS: "comments_per_account_daily",
@@ -45,10 +48,28 @@ UNLIMITED = "♾ Без лимита"
 # a run reads its cap as it starts; 🆕 Комменты к новым постам, which runs until ⏹, at each round
 CAP_APPLIES = "Действует для задач, запущенных после этого."
 WATCH_APPLIES = f" «{title('watch')}» — уже со следующей проверки."
+# the PM cap's prompt: cold PMs are what Telegram bans an account for
+PM_CAP_TIP = "💡 Больше <b>30</b> лучше не ставить: чем больше ЛС с воркера в сутки, тем выше риск бана."
+CAP_ASK = ("Пришлите число на воркера в сутки: <code>20-30</code> или <code>25</code>. Или нажмите "
+           f"«{UNLIMITED}»:")
+# every cap's: the same number every day, on every account, looks automated
+CAP_HOW = "Диапазон — у каждого воркера каждый день своё число в нём: меньше похоже на бота."
 
 
 def _count(raw: str) -> int | None:
     return int(raw) if raw.strip().isdecimal() else None
+
+
+RUNNING_APPLIES = "Действует сразу, и в идущих задачах."
+
+
+def _pause(key: str, example: str, one: int, applies: str = _Setting.applies) -> _Setting:
+    """A [limits] pause in seconds (Settings.set_limit): `example` a range, `one` a number of it."""
+    return _Setting(
+        seconds_text, lambda settings: getattr(settings, key),
+        f"Пришлите новую паузу в секундах: <code>{example}</code> (случайная в диапазоне) или <code>{one}</code>:",
+        parse_seconds, f"Нужно число или диапазон, например {example} или {one}. Пришлите ещё раз:",
+        lambda settings, value: settings.set_limit(key, value), applies=applies)
 
 
 def _days_text(days: int) -> str:
@@ -58,49 +79,63 @@ def _days_text(days: int) -> str:
 VALUES = {
     MenuAction.DELAY: _Setting(
         seconds_text, lambda settings: settings.delay,
-        "Пришлите новую задержку в секундах: <code>5-10</code> (случайная в диапазоне) или <code>7</code>:",
+        "Пришлите новую паузу в секундах: <code>5-10</code> (случайная в диапазоне) или <code>7</code>:",
         parse_seconds, "Нужно число или диапазон, например 5-10 или 7. Пришлите ещё раз:",
         lambda settings, value: settings.set_delay(value)),
-    MenuAction.PROFILE_PAUSE: _Setting(
-        seconds_text, lambda settings: settings.profile_pause,
-        "Пришлите новую паузу в секундах: <code>60-180</code> (случайная в диапазоне) или <code>120</code>:",
-        parse_seconds, "Нужно число или диапазон, например 60-180 или 120. Пришлите ещё раз:",
-        lambda settings, value: settings.set_profile_pause(value)),
+    MenuAction.WORKER_GAP: _pause("worker_gap", "60-180", 120, RUNNING_APPLIES),
+    MenuAction.PM_GAP: _pause("pm_gap", "600-1200", 900, RUNNING_APPLIES),
+    MenuAction.PROFILE_PAUSE: _pause("profile_pause", "60-180", 120),
     **{action: _Setting(
-        count_text, lambda settings, key=key: getattr(settings, key),
-        f"Пришлите число на аккаунт в сутки или нажмите «{UNLIMITED}»:",
-        _count, f"Нужно целое число или «{UNLIMITED}». Пришлите ещё раз:",
+        daily_text, lambda settings, key=key: getattr(settings, key),
+        CAP_ASK,
+        parse_daily, f"Нужно число или диапазон от 1, например 20-30 или 25, или «{UNLIMITED}». Пришлите ещё раз:",
         lambda settings, value, key=key: settings.set_daily_cap(key, value), unlimited=True,
-        applies=CAP_APPLIES + (WATCH_APPLIES if key == "comments_per_account_daily" else ""))
+        applies=CAP_APPLIES + (WATCH_APPLIES if key == "comments_per_account_daily" else ""),
+        how=CAP_HOW + (f"\n\n{PM_CAP_TIP}" if key == "per_account_daily" else ""))
        for action, key in DAILY_CAPS.items()},
     MenuAction.CROSS_DAYS: _Setting(
         _days_text, lambda settings: settings.cross_project_days,
-        "Пришлите число дней: столько рассылка и дожим проекта не пишут человеку, которому писал другой проект. "
-        "<code>0</code> — выключить:",
+        "Пришлите число дней. <code>0</code> — выключить:",
         _count, "Нужно целое число дней, 0 — выключить. Пришлите ещё раз:",
-        lambda settings, value: settings.set_daily_cap("cross_project_days", value), applies=CAP_APPLIES),
+        lambda settings, value: settings.set_limit("cross_project_days", value), applies=CAP_APPLIES,
+        how="Столько дней рассылка и дожим проекта не пишут человеку, которому писал другой проект."),
+    MenuAction.INACTIVE_DAYS: _Setting(
+        _days_text, lambda settings: settings.inactive_days,
+        "Пришлите число дней. <code>0</code> — выключить:",
+        _count, "Нужно целое число дней, 0 — выключить. Пришлите ещё раз:",
+        lambda settings, value: settings.set_limit("inactive_days", value), applies=CAP_APPLIES,
+        how="Рассылка не пишет тем, кто не был в сети дольше, — по базе, на момент её сбора (старая база отсеет "
+            "больше)."),
 }
-_BUTTONS = {button.action: button for button in SCREENS[SETTINGS].buttons}
+VALUE_SCREENS = (PAUSES, CAPS, FILTERS)  # each value's button on one of them
+_BUTTONS = {button.action: button for screen in VALUE_SCREENS for button in SCREENS[screen].buttons}
 
 
 def _on_button(setting: _Setting, value) -> str:
     """The value as its button shows it: no limit as ♾, short enough to share a row."""
-    return "♾" if setting.unlimited and value == 0 else setting.shown(value)
+    return "♾" if setting.unlimited and value == [0] else setting.shown(value)
 
 
 def _titles(settings: Settings) -> dict:
-    """Each button with its value on it — ⏱ Задержка: 5–10 с, 📨 ЛС: ♾ —, as 🔥 Прогрев's are (screens.show's
+    """Each button with its value on it — ⏱ Общая пауза: 5–10 с, 📨 ЛС: ♾ —, as 🔥 Прогрев's are (screens.show's
     `titles`)."""
     return {action.value: f"{_BUTTONS[action.value].title}: {_on_button(setting, setting.current(settings))}"
             for action, setting in VALUES.items()}
 
 
-HEADER = f"{screens.title_line(SETTINGS)} — общие для всех проектов"
+def _header(screen: str) -> str:
+    return f"{screens.title_line(screen)} — общие для всех проектов"
 
 
-@screens.view(SETTINGS)
-async def settings_screen(message: Message, state: FSMContext, edit: bool, settings: Settings, **_):
-    await screens.show(message, SETTINGS, edit, HEADER, titles=_titles(settings))
+def _view(screen: str):
+    """A value screen's view: its buttons with their values on them."""
+    async def settings_screen(message: Message, state: FSMContext, edit: bool, settings: Settings, **_):
+        await screens.show(message, screen, edit, _header(screen), titles=_titles(settings))
+    return settings_screen
+
+
+for _screen in VALUE_SCREENS:
+    screens.view(_screen)(_view(_screen))
 
 
 @router.callback_query(MenuCB.filter(F.action.in_(VALUES)))
@@ -109,8 +144,9 @@ async def setting_start(callback: CallbackQuery, callback_data: MenuCB, state: F
     # the button names its setting: under another setting's prompt (the same step) it is stale
     markup = choice_kb("set_unlim", [(UNLIMITED, callback_data.action.value)]) if setting.unlimited else None
     await start_form(callback, state, SetSetting.value,
-                     f"{head(button.title)} — сейчас <b>{setting.shown(setting.current(settings))}</b> "
-                     f"({button.hint}).\n\n{setting.ask}", markup=markup, data=dict(setting=callback_data.action.value))
+                     f"{head(button.title)} — сейчас <b>{setting.shown(setting.current(settings))}</b>.\n\n"
+                     f"{setting.ask}\n\n{screens.fold(html.escape(button.hint), setting.how)}", markup=markup,
+                     data=dict(setting=callback_data.action.value))
 
 
 @router.message(SetSetting.value)
@@ -127,11 +163,12 @@ async def setting_unlimited(callback: CallbackQuery, callback_data: ChoiceCB, st
         await stale_tap(callback)
         return
     await callback.answer()
-    await callback.message.edit_reply_markup(reply_markup=None)  # chosen once
-    await _apply(callback.message, state, settings, "0")
+    await _apply(callback.message, state, settings, "0", edit=True)
 
 
-async def _apply(message: Message, state: FSMContext, settings: Settings, raw: str):
+async def _apply(message: Message, state: FSMContext, settings: Settings, raw: str, edit: bool = False):
+    """The value saved, the settings screen with it: in the prompt's place (`edit`: ♾'s), else under the typed
+    value — the prompt took the old screen's place, so none above shows the old value."""
     action = (await state.get_data()).get("setting")
     if action not in _BUTTONS or MenuAction(action) not in VALUES:
         await state.clear()
@@ -140,18 +177,17 @@ async def _apply(message: Message, state: FSMContext, settings: Settings, raw: s
     setting = VALUES[MenuAction(action)]
     value = setting.parse(raw)
     if value is None:
-        await message.answer(setting.retry)
+        await ask_again(message, setting.retry)
         return
 
     try:
         setting.save(settings, value)
     except (OSError, ValueError) as err:  # ValueError: a config.toml broken by hand meanwhile
-        await message.answer(f"⚠️ Не удалось сохранить config.toml: {err}")
+        await ask_again(message, f"⚠️ Настройка не сохранена (файл config.toml): {err}")
         return
     await state.clear()
-    # the settings screen again, with the new value: the one above still shows the old
     name = _BUTTONS[action].title.split(" ", 1)[1]
-    titles = _titles(settings)
-    await message.answer(f"✅ {name}: {setting.shown(value)}. {setting.applies}\n\n"
-                         f"{screens.screen_text(SETTINGS, HEADER, titles=titles)}",
-                         parse_mode="HTML", reply_markup=screen_kb(SETTINGS, titles=titles))
+    titles, screen = _titles(settings), screen_of(action)  # back on the screen of the value set
+    await screens.send(message, edit)(f"✅ {name}: {setting.shown(value)}. {setting.applies}\n\n"
+                                      f"{screens.screen_text(screen, _header(screen), titles=titles)}",
+                                      parse_mode="HTML", reply_markup=screen_kb(screen, titles=titles))

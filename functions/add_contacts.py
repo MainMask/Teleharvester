@@ -11,6 +11,7 @@ from modules.account_limits import DailyCounter
 
 STOPPED = "🚫 Пропущено из стоп-листа (просили не писать)"
 LEDGER_SAVE_EVERY = 25  # buffered like the mailing stats; run() always flushes the tail
+LIMITS_PATH = "stats/contacts_limits.json"  # each worker's adds today (contacts_per_account_daily, RAMP)
 
 
 class AddContactsFunc(TelethonFunction):
@@ -31,9 +32,9 @@ class AddContactsFunc(TelethonFunction):
     async def add_one(self, session, row):
         aid = (await self.cached_me(session)).id
 
-        if self._limits.reached(aid):
-            # out for today: rotation moves this person to the next account (item not lost)
-            raise AccountLimited(f"дневной лимит {self._limits.cap} исчерпан")
+        if limited := self.daily_limited(session, aid, self._limits, "контактов"):
+            # out for today: the person stays first in the queue, for its next worker (not lost)
+            raise AccountLimited(limited)
 
         owner = row.get("owner_id")
         foreign = owner is not None and owner != aid
@@ -84,8 +85,8 @@ class AddContactsFunc(TelethonFunction):
         self.skipped = 0
         self._me_cache = {}
         self._unsaved = 0
-        self._limits = DailyCounter(
-            "stats/contacts_limits.json", self.settings.contacts_per_account_daily
+        self._limits = DailyCounter(  # 0: no cap — counted all the same, for a new account's (RAMP)
+            LIMITS_PATH, self.settings.contacts_per_account_daily, track=True
         )
         self.progress_prepare()
 
@@ -116,20 +117,23 @@ class AddContactsFunc(TelethonFunction):
         already = total - len(rows)
         self.progress_total(len(rows))
 
+        async def on_out(worker, err, queues):
+            me = self._me_cache.get(id(worker))
+            await report(f"[{me.first_name if me else '?'}] {err} — в этом запуске больше не добавляет")
+
         processed = waiting = 0
-        spent = set()  # workers that ran out on a queue: not tried again this run
         try:
+            queues = []
             for sessions, queue in self.split_queues(rows):
                 # on hold (scraping): its people wait for it
                 if sessions and sessions[0] in self.on_hold:
                     waiting += len(queue)
                     self.progress_drop(len(queue))
                     continue
-                sessions = [s for s in sessions if id(s) not in spent]
-                done = await self.run_with_rotation(queue, self.add_one, sessions)
-                if done < len(queue):
-                    spent.update(id(s) for s in sessions)
-                processed += done
+                queues.append([sessions, queue, 0])
+            # the workers in turn, each worker_gap apart: not a worker's whole share within minutes
+            processed = await self.run_in_turn(queues, self.add_one, on_out)
+            for _, queue, done in queues:
                 self.progress_drop(len(queue) - done)  # its accounts ran out: the rest is skipped
         finally:
             self.flush_ledger()  # persist the tail on any exit (success, error, cancel)
@@ -143,6 +147,6 @@ class AddContactsFunc(TelethonFunction):
             await report(f"Ждут своего воркера (он не участвует в этом запуске): {waiting}")
         if processed + waiting < len(rows):
             await report(
-                f"Внимание: обработано {processed}/{len(rows)} — аккаунты исчерпаны, "
+                f"Внимание: обработано {processed}/{len(rows)} — воркеры исчерпали лимиты, "
                 "остаток пропущен."
             )

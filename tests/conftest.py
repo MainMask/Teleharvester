@@ -24,6 +24,48 @@ def _isolated_id_dates(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _no_night_pause(monkeypatch):
+    """No test run at night stops for it (functions/pmmailing.check_daytime): every hour is daytime."""
+    from modules import outreach
+
+    monkeypatch.setattr(outreach, "FIRST_HOUR", 0)
+    monkeypatch.setattr(outreach, "LAST_HOUR", 24)
+
+
+@pytest.fixture(autouse=True)
+def _no_period_kept(monkeypatch):
+    """No test sees another's 📈 Итоги period (bot/routers/results._PERIOD, kept in memory)."""
+    from bot.routers import results
+
+    monkeypatch.setattr(results, "_PERIOD", {})
+
+
+@pytest.fixture(autouse=True)
+def _no_list_kept(monkeypatch):
+    """No test sees another's list on screen (bot/services/lists.py, kept in memory)."""
+    from bot.services import lists
+
+    monkeypatch.setattr(lists, "_kept", {})
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "unwarmed: the workers are not taken as warmed for PMs (_workers_warmed)")
+
+
+@pytest.fixture(autouse=True)
+def _workers_warmed(request, monkeypatch):
+    """The tests' workers, fakes never warmed, may write PMs all the same (functions/base/telethon.daily_limited's
+    warmed_only off): the gate itself is tested where marked `unwarmed`."""
+    if request.node.get_closest_marker("unwarmed"):
+        return
+    from functions.base.telethon import TelethonFunction
+
+    limited = TelethonFunction.daily_limited
+    monkeypatch.setattr(TelethonFunction, "daily_limited",
+                        lambda self, *args, warmed_only=False, **kwargs: limited(self, *args, **kwargs))
+
+
+@pytest.fixture(autouse=True)
 def _no_scraper_pauses(monkeypatch):
     """No test waits out the scraper's politeness pauses, nor a whole second for a stop to be noticed."""
     from scraper import scrape
@@ -57,6 +99,22 @@ def _isolated_restricted_workers(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _isolated_flood_quarantine(monkeypatch, tmp_path):
+    """No test may read or write the real stats/flood_quarantine.json."""
+    from modules import flood_quarantine
+
+    monkeypatch.setattr(flood_quarantine, "PATH", str(tmp_path / "flood_quarantine.json"))
+
+
+@pytest.fixture(autouse=True)
+def _isolated_ramp_restarts(monkeypatch, tmp_path):
+    """No test may read or write the real stats/ramp_restart.json."""
+    from modules import account_limits
+
+    monkeypatch.setattr(account_limits, "RESTARTS_PATH", str(tmp_path / "ramp_restart.json"))
+
+
+@pytest.fixture(autouse=True)
 def _isolated_batches(monkeypatch, tmp_path):
     """No test may read or write the real stats/batches.json (🏷 Партии)."""
     from modules import batches
@@ -70,6 +128,24 @@ def _isolated_digest(monkeypatch, tmp_path):
     from bot.services import digest
 
     monkeypatch.setattr(digest, "PATH", str(tmp_path / "digest.json"))
+
+
+@pytest.fixture(autouse=True)
+def _isolated_daily_limits(monkeypatch, tmp_path):
+    """No test may read or write the real stats/*_limits.json: the PM, follow-up, contact and invite counters count
+    with no cap too (a new account's ramp), so every run of one would write there."""
+    from functions import add_contacts, followup, inviting, pmmailing
+
+    for module in (pmmailing, followup, add_contacts, inviting):
+        monkeypatch.setattr(module, "LIMITS_PATH", str(tmp_path / f"{module.__name__.rsplit('.', 1)[-1]}_limits.json"))
+
+
+@pytest.fixture(autouse=True)
+def _isolated_security_check(monkeypatch, tmp_path):
+    """No test may read or write the real stats/security_check.json (the day the workers' 2FA was last checked)."""
+    from bot.services import security_daily
+
+    monkeypatch.setattr(security_daily, "DONE_PATH", str(tmp_path / "security_check.json"))
 
 
 @pytest.fixture(autouse=True)

@@ -17,6 +17,6 @@ class BroadcastChatFunc(TelethonFunction):
     def listener_coros(self, broadcast, report):
         """Trigger-listener coroutine per worker; started as background tasks by the bot."""
         return [
-            broadcast.handle(session, report)
-            for session in broadcast.sessions
+            broadcast.handle(session, report, start)
+            for session, start in zip(broadcast.sessions, self.starts(len(broadcast.sessions)))
         ]

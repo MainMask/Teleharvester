@@ -20,7 +20,7 @@ class MenuAction(str, Enum):
     PROXY_CHECK = "proxycheck"  # 🌐 Прокси' check of every proxy (and proxy6.net's terms)
     PROXY_TERM = "proxyterm"   # 🌐 Прокси' days the proxies are paid till, typed in
     MOVE = "move"              # move the project's workers to another project or the free ones
-    POLL = "profiles"          # every worker asked for its profile (📋 Список's)
+    POLL = "profiles"          # every worker asked for its profile (📋 Все аккаунты's)
     BATCHES = "batches"        # 🏷 Партии: the workers by the batch they were bought in, what each gave
     # ➕ Добавить's: an account added
     BY_PHONE = "byphone"       # a worker, by phone number + code
@@ -30,12 +30,16 @@ class MenuAction(str, Enum):
     # the settings'
     DELAY = "delay"            # set the delay between actions (config.toml)
     PROFILE_PAUSE = "ppause"   # set the pause between accounts for profile changes (config.toml)
+    WORKER_GAP = "worker_gap"  # set the pause between one worker's contact adds, invites (config.toml [limits])
+    PM_GAP = "pm_gap"          # set the pause between one worker's PMs: the mailing's, the follow-up's
+    #                            (config.toml [limits])
     CAP_PM = "cap_pm"              # the per-account daily caps (config.toml [limits]): PM mailing,
     CAP_INVITE = "cap_invite"      # inviting,
     CAP_CONTACTS = "cap_contacts"  # adding to contacts,
     CAP_COMMENTS = "cap_comments"  # post comments,
     CAP_FOLLOWUP = "cap_followup"  # follow-ups (within the PM mailing's)
     CROSS_DAYS = "cross_days"      # days another project's people are left out of a mailing (config.toml [limits])
+    INACTIVE_DAYS = "inactive_days"  # days offline past which a base's people are left out of a mailing (same)
 
 
 # A project's screen's button carries its project (`project`, its id): it acts on that project, whichever the
@@ -64,8 +68,16 @@ class ChoiceCB(CallbackData, prefix="ch"):
 
 class WarmupCB(CallbackData, prefix="wu"):
     """🔥 Прогрев's own buttons (bot/routers/warmup.py): a setting's next value, the reset of the warmup."""
-    action: str  # "set" (value: a setting or a step), "number" (value: "days" or "threads"), "reset", "resetok"
+    action: str  # "set" (value: a setting or a step), "number" (value: "days" or "threads"), "post" (📺's post),
+                 # "reset", "resetok"
     value: str = ""  # the setting or the step (modules/warmup.py)
+    project: int = 0
+
+
+class ReserveCB(CallbackData, prefix="rs"):
+    """🛡's 🛟 button (bot/services/security_daily.py, bot/routers/profile.py): the project's workers with no reserve
+    asked about, then given one."""
+    action: str  # "ask", "go"
     project: int = 0
 
 
@@ -76,7 +88,7 @@ class AutoreplyCB(CallbackData, prefix="ar"):
 
 
 class AccountBaseCB(CallbackData, prefix="ab"):
-    """📋 Список's own buttons (bot/routers/accounts/base.py): a category's accounts, its ZIP, its deletion."""
+    """📋 Все аккаунты's own buttons (bot/routers/accounts/base.py): a category's accounts, its ZIP, its deletion."""
     action: str  # "cat", "zip", "del", "delok"
     value: str = ""  # the category (modules/warmup.CATEGORIES, or PERSONAL), or "all" for the whole base's ZIP
     project: int = 0
@@ -84,15 +96,18 @@ class AccountBaseCB(CallbackData, prefix="ab"):
 
 
 class StopListCB(CallbackData, prefix="sl"):
-    """🚫 Стоп-лист' own buttons (bot/routers/stopped.py): the person taken off the stop list (`user`), or ◀️ · 📄 · ▶️
-    (`user` 0); the screen then shows `page`."""
-    user: int = 0
+    """🚫 Стоп-лист' own buttons (bot/routers/stopped.py): the person taken off the stop list (`key`, theirs in
+    modules/stop_list.py), or ◀️ · 📄 · ▶️ (`key` ""); the screen then shows `page`. `add`: ➕, a list put on it."""
+    key: str = ""
     page: int = 0
-    project: int = 0
+    add: bool = False
+    ok: bool = False  # ↩️'s question answered: the person taken off
 
 
 class ReleaseCB(CallbackData, prefix="release"):
     user_id: int  # the permanently restricted worker whose contacts go to the other workers
+    people: int = 0  # how many: on the button
+    step: str = ""  # "": asked first (it can't be undone), "ok": given, "no": the offer back
 
 
 class ReplyCB(CallbackData, prefix="rp"):
@@ -100,10 +115,11 @@ class ReplyCB(CallbackData, prefix="rp"):
     project: int
     worker: str  # its session file's name in the project's sessions/
     user: int    # whom to answer
+    edit: bool = False  # its prompt in the message's place (📮's screen: ✖️ brings it back); else a new one (a notice)
 
 
 class PayCB(CallbackData, prefix="pay"):
-    """💰 Оплатил under a forwarded mailing reply (bot/services/autoreply.py): the person's payment marked
+    """💰 Оплата under a forwarded mailing reply (bot/services/autoreply.py): the person's payment marked
     (bot/routers/replies.py), for the outreach report (modules/outreach.py)."""
     project: int
     worker: str  # its session file's name in the project's sessions/
@@ -111,7 +127,7 @@ class PayCB(CallbackData, prefix="pay"):
 
 
 class StopCB(CallbackData, prefix="stop"):
-    """🚫 Не писать / ↩️ Убрать из стоп-листа under a forwarded mailing reply (bot/services/autoreply.py): the person
+    """🚫 Не писать / ↩️ Снова писать under a forwarded mailing reply (bot/services/autoreply.py): the person
     put on the stop list or taken off it (modules/stop_list.py, bot/routers/replies.py)."""
     project: int
     user: int
@@ -147,23 +163,26 @@ class InboxCB(CallbackData, prefix="ib"):
 
 
 class AutopilotCB(CallbackData, prefix="ap"):
-    """✈️ Автопилот's own button (bot/routers/autopilot.py): its mailing's or follow-up's daily run switched off."""
+    """✈️ Автопилот's own button (bot/routers/autopilot.py): its mailing's or follow-up's daily run switched off —
+    asked first (`ok`: confirmed), turned on again only by a whole run."""
     project: int
     kind: str  # modules/autopilot.KINDS
+    ok: bool = False
 
 
 class HypothesisCB(CallbackData, prefix="hy"):
     """🧪 Гипотезы' own buttons (bot/routers/hypotheses.py): a hypothesis's card and what it does."""
-    action: str  # "card", "close" (value: "" to ask the verdict, else modules/outreach.VERDICTS' key), "edit",
+    action: str  # "card", "new" (id: the hypothesis it goes on from, 🔁, or 0), "target", "metric" (value:
+    # modules/outreach.METRICS' key), "close" (value: "" to ask the result, else outreach.VERDICTS' key), "edit",
     # "delete" (value: "yes" once asked)
     id: int = 0
     value: str = ""
     project: int = 0
 
 
-class ResultsCB(CallbackData, prefix="rs"):
+class ResultsCB(CallbackData, prefix="re"):  # "rs": ReserveCB's
     """📈 Итоги' own buttons (bot/routers/results.py)."""
     action: str  # "pay", "joins", "toolsy", "tp" (value: a Toolsy project's id to choose or no longer), "cost",
-    # "report"
+    # "report", "period" (value: the days, 0 — all the time)
     value: str = ""
     project: int = 0

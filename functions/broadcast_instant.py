@@ -6,7 +6,8 @@ from functions.broadcast import Broadcast
 class InstantBroadcastFunc(TelethonFunction):
     """Instant broadcast (no trigger)"""
 
-    async def _one(self, broadcast, session, link, report):
+    async def _one(self, broadcast, session, link, report, start):
+        await asyncio.sleep(start)
         async with self.storage.ainitialize_session(session):
             await broadcast.broadcast(session, link, report)
 
@@ -19,6 +20,6 @@ class InstantBroadcastFunc(TelethonFunction):
         self.progress_total(len(self.sessions) * per_worker if per_worker else None)
 
         await asyncio.gather(*[
-            self._one(broadcast, session, link, report)
-            for session in self.sessions
+            self._one(broadcast, session, link, report, start)
+            for session, start in zip(self.sessions, self.starts(len(self.sessions)))
         ])

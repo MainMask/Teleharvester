@@ -98,8 +98,8 @@ class _FakeTDesktop:
     def __init__(self, path):
         self.path = path
 
-    async def ToTelethon(self, session, flag, proxy=None):
-        _FakeTDesktop.last_proxy = proxy
+    async def ToTelethon(self, session, flag, api=None, proxy=None):
+        _FakeTDesktop.last_proxy, _FakeTDesktop.last_api = proxy, api
         _FakeTDesktop.last_client = _FakeClient()
         return _FakeTDesktop.last_client
 
@@ -141,15 +141,15 @@ def test_import_all_writes_jsession(tmp_path, monkeypatch):
 
 
 def test_import_all_errors_when_too_few_proxies(tmp_path, monkeypatch):
-    # 4 accounts need 2 proxies at 3-per-proxy, but only 1 is provided
-    workers, sessions, proxies = _setup_workers(tmp_path, monkeypatch, count=4, with_proxies=1)
+    # 6 accounts need 2 proxies at 5-per-proxy, but only 1 is provided
+    workers, sessions, proxies = _setup_workers(tmp_path, monkeypatch, count=6, with_proxies=1)
 
     with pytest.raises(RuntimeError):
         asyncio.run(tdata_import.import_all(workers, sessions, proxies))
 
 
-def test_proxy_shared_by_three_accounts(tmp_path, monkeypatch):
-    workers, sessions, proxies = _setup_workers(tmp_path, monkeypatch, count=4, with_proxies=2)
+def test_proxy_shared_by_five_accounts(tmp_path, monkeypatch):
+    workers, sessions, proxies = _setup_workers(tmp_path, monkeypatch, count=6, with_proxies=2)
 
     seen = []
 
@@ -161,18 +161,18 @@ def test_proxy_shared_by_three_accounts(tmp_path, monkeypatch):
 
     count = asyncio.run(tdata_import.import_all(workers, sessions, proxies))
 
-    assert count == 4
-    # first three accounts share proxy #0, the fourth rolls onto proxy #1
-    assert seen == ["10.0.0.0", "10.0.0.0", "10.0.0.0", "10.0.0.1"]
+    assert count == 6
+    # first five accounts share proxy #0, the sixth rolls onto proxy #1
+    assert seen == ["10.0.0.0"] * 5 + ["10.0.0.1"]
 
 
-def test_import_all_no_proxies_file_imports_without_proxy(tmp_path, monkeypatch):
+def test_import_all_without_proxies_imports_nothing(tmp_path, monkeypatch):
+    """A worker's first login never from the server's IP."""
     workers, sessions, proxies = _setup_workers(tmp_path, monkeypatch, count=1, with_proxies=0)
 
-    count = asyncio.run(tdata_import.import_all(workers, sessions, proxies))
-    assert count == 1
-    data = json.loads((tmp_path / "sessions" / "79990001122.jsession").read_text())
-    assert data["proxy"] is None
+    with pytest.raises(RuntimeError, match="нет прокси"):
+        asyncio.run(tdata_import.import_all(workers, sessions, proxies))
+    assert not (tmp_path / "sessions" / "79990001122.jsession").exists()
 
 
 def test_convert_connects_through_proxy(tmp_path, monkeypatch):
@@ -185,11 +185,24 @@ def test_convert_connects_through_proxy(tmp_path, monkeypatch):
     assert _FakeTDesktop.last_proxy == proxy.as_telethon()
 
 
+def test_convert_presents_a_current_windows_desktop(tmp_path, monkeypatch):
+    """Not opentele's own profile: its newest Telegram Desktop speaks an older MTProto layer than Telethon's."""
+    from modules.generators.windows import WindowsAPI
+    monkeypatch.setattr(tdata_import, "TDesktop", _FakeTDesktop)
+
+    asyncio.run(tdata_import.convert(str(tmp_path), None, None, str(tmp_path / "s")))
+
+    api = _FakeTDesktop.last_api
+    assert (api.api_id, api.lang_pack) == (WindowsAPI.api_id, "tdesktop")
+    assert api.system_version in dict(WindowsAPI.devices)[api.device_model]
+    assert api.app_version in WindowsAPI.app_versions
+
+
 def test_import_all_counts_already_imported_accounts(tmp_path, monkeypatch):
     workers, sessions, proxies = _setup_workers(tmp_path, monkeypatch, count=1, with_proxies=2)
     # proxy #0 is already full with accounts from an earlier run
     (tmp_path / "sessions").mkdir()
-    for i in range(3):
+    for i in range(5):
         (tmp_path / "sessions" / f"old{i}.jsession").write_text(json.dumps({
             "proxy": {"proxy_type": "socks5", "ip": "10.0.0.0", "port": 1080,
                       "user": "u", "password": "p"},
@@ -212,7 +225,7 @@ def test_import_all_skips_a_broken_jsession(tmp_path, monkeypatch):
 def test_import_all_errors_when_existing_accounts_fill_proxies(tmp_path, monkeypatch):
     workers, sessions, proxies = _setup_workers(tmp_path, monkeypatch, count=1, with_proxies=1)
     (tmp_path / "sessions").mkdir()
-    for i in range(3):
+    for i in range(5):
         (tmp_path / "sessions" / f"old{i}.jsession").write_text(json.dumps({
             "proxy": {"proxy_type": "socks5", "ip": "10.0.0.0", "port": 1080,
                       "user": "u", "password": "p"},
@@ -227,7 +240,7 @@ def test_import_all_an_existing_worker_is_no_import_and_takes_no_proxy(tmp_path,
     workers, sessions, proxies = _setup_workers(tmp_path, monkeypatch, count=1, with_proxies=1)
     (tmp_path / "sessions").mkdir()
     # the pool's one proxy is full, the folder's account (user 123) among its accounts
-    for i, user_id in enumerate((_FakeMe.id, 1, 2)):
+    for i, user_id in enumerate((_FakeMe.id, 1, 2, 3, 4)):
         (tmp_path / "sessions" / f"old{i}.jsession").write_text(json.dumps({
             "account": {"user_id": user_id, "phone_number": f"7000{i}"},
             "proxy": {"proxy_type": "socks5", "ip": "10.0.0.0", "port": 1080, "user": "u", "password": "p"},
@@ -262,8 +275,8 @@ def test_choose_pool_proxy_first_free():
     from modules.types.proxy import Proxy
     p0 = Proxy("socks5", "10.0.0.0", 1080)
     p1 = Proxy("socks5", "10.0.0.1", 1080)
-    # p0 already used by 3 accounts -> next free is p1
-    used = [p0, p0, p0]
+    # p0 already used by 5 accounts -> next free is p1
+    used = [p0] * 5
     chosen = choose_pool_proxy(used, [p0, p1])
     assert (chosen.ip) == "10.0.0.1"
 
@@ -273,7 +286,7 @@ def test_choose_pool_proxy_all_full_raises():
     p0 = Proxy("socks5", "10.0.0.0", 1080)
     import pytest
     with pytest.raises(ValueError):
-        choose_pool_proxy([p0, p0, p0], [p0])
+        choose_pool_proxy([p0] * 5, [p0])
 
 
 def test_choose_pool_proxy_same_gateway_different_logins():
@@ -281,7 +294,7 @@ def test_choose_pool_proxy_same_gateway_different_logins():
     # rotating/residential providers: one host:port, a distinct proxy per login
     p0 = Proxy("socks5", "gw.example.com", 7000, "user1", "pw")
     p1 = Proxy("socks5", "gw.example.com", 7000, "user2", "pw")
-    chosen = choose_pool_proxy([p0, p0, p0], [p0, p1])
+    chosen = choose_pool_proxy([p0] * 5, [p0, p1])
     assert chosen.user == "user2"
 
 
@@ -291,7 +304,7 @@ def test_choose_pool_proxy_blank_credentials_match_none():
     # parses it with None: the same proxy (as_telethon is identical), so it is full
     manual = Proxy("socks5", "1.2.3.4", 1080, "", "")
     with pytest.raises(ValueError):
-        choose_pool_proxy([manual] * 3, [Proxy("socks5", "1.2.3.4", 1080)])
+        choose_pool_proxy([manual] * 5, [Proxy("socks5", "1.2.3.4", 1080)])
 
 
 def test_convert_keeps_existing_jsession(tmp_path, monkeypatch):

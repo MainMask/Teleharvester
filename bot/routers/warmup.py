@@ -11,29 +11,32 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from bot.callbacks import FunctionCB, WarmupCB
 from bot.keyboards.common import button
 from bot.keyboards.menu import back_kb, nav_button, screen_kb
-from bot.routers._common import (busy_tap, confirm_expired, ensure_workers, require_text, resolve, stale_tap,
-                                 start_form)
+from bot.routers._common import (ask_again, busy_tap, confirm_late, ensure_workers,
+                                 require_channel_post, require_text, resolve, stale_tap, start_form)
 from bot.services import screens, warmup_daily
 from bot.services.screens import head
 from bot.services.delegation import WorkerPool
 from bot.services.jobs import JobManager
 from bot.services.workspaces import Workspace
-from bot.states import SetWarmupNumber
+from bot.states import SetWarmupNumber, SetWarmupPost
 from modules import content, projects, warmup
 from modules.registry import MANAGE, WARMUP, WARMUP_STEPS, title
 
 router = Router()
 
-NOTHING_DUE = "Некого прогревать сегодня: все аккаунты прогреты, уже прогревались сегодня или ограничены."
+NOTHING_DUE = ("Некого прогревать сегодня: все аккаунты прогреты, уже прогревались сегодня, ограничены или без "
+               "прокси.")
 MODES = {warmup.OFF: "⬜", warmup.ON: "✅", warmup.KEEP: "🛡"}
+POST_BUTTON = "🔗 Пост"  # 📺 Канал's post, next to the step's button
 # 📅 and 🧵: typed, any whole number from 1 — the button's title, what the prompt asks for
 NUMBERS = {"days": ("📅 Дней", "сколько дней греть аккаунт"),
            "threads": ("🧵 Потоков", "сколько аккаунтов греть одновременно")}
 RESET = "♻️ Сбросить прогрев"
+DAILY = "🗓 Автозапуск"  # its on/off button, as its status line names it
 # 🔥 Прогрев's own buttons, each with what it does (screens.screen_text's `own`)
 OWN_BUTTONS = ((NUMBERS["days"][0], "сколько дней греть аккаунт, раз в день; прогрет — когда пройдены все"),
                (NUMBERS["threads"][0], "сколько аккаунтов греются одновременно — с одного прокси всегда по одному"),
-               ("🗓 Ежедневно", "автозапуск раз в день в случайное время"),
+               (DAILY, "прогрев сам раз в день в случайное время"),
                (RESET, "все аккаунты проекта начнут прогрев с первого дня"))
 
 
@@ -79,7 +82,7 @@ def _warmup_view(pool: WorkerPool, manager: JobManager, project: int) -> tuple[s
     # its settings under ▶️ Прогреть, before 🧩 Шаги › (screen_kb's `own`)
     own = [
         [_button(f"{name}: {settings[field]}", "number", field, project) for field, (name, _) in NUMBERS.items()],
-        [_button(f"🗓 Ежедневно: {'✅ вкл' if settings['daily'] else '⭕ выкл'}", "set", "daily", project)],
+        [_button(f"{DAILY}: {'✅ вкл' if settings['daily'] else '⭕ выкл'}", "set", "daily", project)],
         [_button(RESET, "reset", "", project)],
     ]
     return screens.screen_text(WARMUP, header, own=OWN_BUTTONS), screen_kb(WARMUP, project, own=own)
@@ -110,15 +113,15 @@ async def warmup_run(callback: CallbackQuery, pool: WorkerPool, functions: dict,
 
 @router.callback_query(WarmupCB.filter(F.action == "number"))
 async def number_ask(callback: CallbackQuery, callback_data: WarmupCB, state: FSMContext, pool: WorkerPool):
-    """📅 and 🧵: the number typed, a prompt as a new message (🔥's screen stays)."""
+    """📅 and 🧵: the number typed, its prompt in 🔥's place."""
     field = callback_data.value
     name, ask = NUMBERS[field]
     prompt = (f"{head(name)} — сейчас <b>{warmup.load_settings(pool.storage.home)[field]}</b>. "
               f"Пришлите, {ask} (целое число от 1).")
     if field == "threads":
-        prompt += ("\n\nС одного прокси аккаунты всегда греются по одному, так что одновременно греется не больше, "
-                   f"чем прокси у аккаунтов проекта (сейчас <b>{warmup.proxy_count(pool.storage)}</b>): больше "
-                   "потоков не ускорит прогрев.")
+        prompt += "\n\n" + screens.fold(
+            "С одного прокси аккаунты всегда греются по одному, так что одновременно греется не больше, чем прокси у "
+            f"аккаунтов проекта (сейчас <b>{warmup.proxy_count(pool.storage)}</b>): больше потоков не ускорит прогрев.")
     await start_form(callback, state, SetWarmupNumber.value, prompt, data=dict(field=field))
 
 
@@ -129,7 +132,7 @@ async def number_typed(message: Message, state: FSMContext, pool: WorkerPool, ma
     if raw is None:
         return
     if not raw.isdecimal() or int(raw) < 1:
-        await message.answer("Нужно целое число от 1. Пришлите ещё раз:")
+        await ask_again(message, "Нужно целое число от 1. Пришлите ещё раз:")
         return
     field = (await state.get_data())["field"]
     settings = warmup.load_settings(pool.storage.home)
@@ -159,8 +162,7 @@ async def reset_ask(callback: CallbackQuery, pool: WorkerPool, workspace: Worksp
 
 @router.callback_query(WarmupCB.filter(F.action == "resetok"))
 async def reset_run(callback: CallbackQuery, pool: WorkerPool, manager: JobManager, workspace: Workspace):
-    if confirm_expired(callback.message):
-        await callback.answer(f"Подтверждение устарело — нажмите «{RESET}» заново.", show_alert=True)
+    if await confirm_late(callback, RESET):
         return
     if await busy_tap(callback, manager):  # a running warmup would write its day over the reset
         return
@@ -183,26 +185,53 @@ def _random_label(field: str, value) -> str:
 
 def _steps_view(pool: WorkerPool, project: int) -> tuple[str, InlineKeyboardMarkup]:
     settings = warmup.load_settings(pool.storage.home)
-    lines = [
-        screens.title_line(WARMUP_STEPS, screens.project_name(project)),
-        "",
+    # the post seen (a step off without it); how the steps work, each one, where their lists are folded
+    header = (f"{screens.title_line(WARMUP_STEPS, screens.project_name(project))}\n\n"
+              f"Пост для 📺 Канала: {html.escape(settings['channel_post']) or 'не задан — шаг не включится'}.")
+    reference = [
         "Нажатие переключает шаг: ⬜ выключен · ✅ включён · 🛡 только если поле пустое (заполненное не "
         "перезаписывается). 🎲 рядом — сколько или с каким шансом. Безопасность — в первый день, оформление — "
         "по частям на остальные дни прогрева (не вышедший шаг — снова на следующий); при прогреве в 1 день — всё "
         "сразу.",
+        *("\n".join([f"<i>{group}</i>", *(f"<b>{name}</b> — {html.escape(hint)}" for _, name, hint in steps)])
+          for group, steps in warmup.GROUPS),
+        f"Списки и файлы — в {html.escape(content.path(settings['region'], ''))} (файлы музыки: "
+        "«Исполнитель - Название.mp3»).",
     ]
-    for group, steps in warmup.GROUPS:
-        lines += ["", f"<i>{group}</i>",
-                  *(f"<b>{step_title}</b> — {html.escape(hint)}" for _, step_title, hint in steps)]
-    lines += ["", f"Списки и файлы — в {html.escape(content.path(settings['region'], ''))} (файлы музыки: "
-              "«Исполнитель - Название.mp3»)."]
     rows = []
     for step, step_title in warmup.STEPS.items():
         row = [_button(f"{MODES[settings['steps'][step]]} {step_title}", "set", step, project)]
         if field := warmup.RANDOM.get(step):
             row.append(_button(_random_label(field, settings[field]), "set", field, project))
+        if step == "channel":
+            row.append(_button(POST_BUTTON, "post", "", project))
         rows.append(row)
-    return "\n".join(lines), screen_kb(WARMUP_STEPS, project, own=rows)
+    return f"{header}\n\n{screens.fold(*reference)}", screen_kb(WARMUP_STEPS, project, own=rows)
+
+
+@router.callback_query(WarmupCB.filter(F.action == "post"))
+async def post_ask(callback: CallbackQuery, state: FSMContext, pool: WorkerPool):
+    """📺's post: typed, its prompt in 🧩's place."""
+    current = warmup.load_settings(pool.storage.home)["channel_post"]
+    await start_form(callback, state, SetWarmupPost.link,
+                     f"{head(warmup.STEPS['channel'])} — пост сейчас: {html.escape(current) or 'не задан'}. Пришлите "
+                     "ссылку на пост канала (t.me/канал/123).\n\n"
+                     + screens.fold("Канал каждого прогреваемого воркера оформится как канал этого поста, пост "
+                                    "перешлётся туда, канал встанет в профиль."))
+
+
+@router.message(SetWarmupPost.link)
+async def post_typed(message: Message, state: FSMContext, pool: WorkerPool, workspace: Workspace):
+    link = await require_channel_post(message)
+    if link is None:
+        return
+    settings = warmup.load_settings(pool.storage.home)
+    settings["channel_post"] = link
+    warmup.save_settings(pool.storage.home, settings)
+    await state.clear()
+    text, markup = _steps_view(pool, workspace.project_id)  # 🧩 again, with the post: the one above has the old
+    await message.answer(f"✅ Пост для канала: {html.escape(link)}. Включите шаг {warmup.STEPS['channel']}, если он "
+                         f"выключен.\n\n{text}", parse_mode="HTML", reply_markup=markup)
 
 
 @screens.view(WARMUP_STEPS)
@@ -218,7 +247,11 @@ async def setting_next(callback: CallbackQuery, callback_data: WarmupCB, pool: W
     if field not in warmup.STEPS and field not in warmup.CYCLES:  # an older message's (📅 Дней cycled once)
         await stale_tap(callback)
         return
-    settings = warmup.cycle(warmup.load_settings(pool.storage.home), field)
+    settings = warmup.load_settings(pool.storage.home)
+    if field == "channel" and not settings["channel_post"] and settings["steps"]["channel"] == warmup.OFF:
+        await callback.answer(f"Сначала задайте пост для канала — кнопка {POST_BUTTON}.", show_alert=True)
+        return
+    settings = warmup.cycle(settings, field)
     if field == "daily" and settings["daily"]:
         settings["chat"] = callback.message.chat.id  # the daily run reports here
     warmup.save_settings(pool.storage.home, settings)

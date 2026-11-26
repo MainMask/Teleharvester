@@ -143,6 +143,20 @@ def test_a_reply_asking_to_stop_puts_them_on_the_stop_list_without_the_auto_repl
     assert autoreply.STOPPED in notes[0][0] and "автоответ отправлен" not in notes[0][0]
 
 
+def test_a_reply_from_someone_on_a_list_sent_to_the_bot_gets_no_auto_reply_and_is_known_by_the_id_from_now():
+    from modules import stop_list
+
+    stop_list.add_list(["@Ann"])
+    client = FakeClient([dialog(user(5), text="а что за предложение?", msg_id=42)])
+    replied, notes = run_poll(FakePool([client]))
+
+    assert client.sent == []  # on the stop list: not written to
+    assert list(replied) == ["sessions/w0.jsession:5"]  # their answer counted all the same
+    assert autoreply.LISTED in notes[0][0] and "автоответ отправлен" not in notes[0][0]
+    stopped = stop_list.load()
+    assert list(stopped) == ["5"] and stopped["5"]["reason"] == stop_list.LIST and stopped["5"]["username"] == "ann"
+
+
 def test_a_soft_no_is_a_refusal_without_the_auto_reply(tmp_path):
     from modules import outreach
 
@@ -456,7 +470,7 @@ def test_take_slot_refuses_the_worker_autoreply_polls():
         told.append(text)
 
     account = pytypes.SimpleNamespace(personal=False, path="sessions/a.jsession")
-    progress = asyncio.run(scraping.common.take_slot(JobManager(), pool, account, "Скрап", menu))
+    progress = asyncio.run(scraping.common.take_slot(JobManager(), pool, account, "Парсинг", menu))
 
     assert progress is None and told == [scraping.common.WORKER_BUSY] and pool.scraping is None
 
@@ -487,7 +501,7 @@ def test_notify_reports_whether_any_admin_got_it():
     assert asyncio.run(autoreply.make_notify(Bot(True), {1, 2})("hi", "https://t.me/ann")) is False
 
 
-def test_hanging_connect_does_not_stall_the_round(monkeypatch):
+def test_hanging_connect_does_not_stall_the_round(monkeypatch, caplog):
     monkeypatch.setattr(autoreply, "WORKER_TIMEOUT", 0.05)
 
     class DeadProxy(FakeClient):
@@ -495,9 +509,11 @@ def test_hanging_connect_does_not_stall_the_round(monkeypatch):
             await asyncio.sleep(3600)
 
     dead, ok = DeadProxy([dialog(user(4))]), FakeClient([dialog(user(5))])
-    run_poll(FakePool([dead, ok]))
+    with caplog.at_level("WARNING", logger=autoreply.__name__):
+        run_poll(FakePool([dead, ok]))
 
     assert dead.sent == [] and ok.sent == [(5, TEXT)]
+    assert any(record.getMessage().endswith(": TimeoutError") for record in caplog.records)  # a timeout has no text
 
 
 def test_scraping_worker_untouched():
@@ -682,10 +698,10 @@ def test_settings_default_on_but_textless(tmp_path, monkeypatch):
 
 def test_a_setting_adds_its_missing_section_and_keeps_the_rest(tmp_path, monkeypatch):
     settings = settings_with(tmp_path, monkeypatch)
-    settings.set_daily_cap("per_account_daily", 30)
+    settings.set_daily_cap("per_account_daily", [30])
 
     text = (tmp_path / "config.toml").read_text(encoding="utf-8")
-    assert toml.loads(text)["limits"]["per_account_daily"] == 30 and settings.per_account_daily == 30
+    assert toml.loads(text)["limits"]["per_account_daily"] == 30 and settings.per_account_daily == [30]
     assert "admins = [1]  # keep me\n" in text  # only appended: comments survive
     assert text.startswith(CONFIG)
 
@@ -702,7 +718,7 @@ def test_a_tricky_text_rewrites_only_its_line(tmp_path, monkeypatch):
 
 def test_a_setting_adds_its_key_under_an_existing_section(tmp_path, monkeypatch):
     settings = settings_with(tmp_path, monkeypatch, CONFIG + "\n[limits]\nprofile_pause = [60, 180]\n")
-    settings.set_daily_cap("invite_per_account_daily", 5)
+    settings.set_daily_cap("invite_per_account_daily", [5])
     assert toml.load(tmp_path / "config.toml")["limits"] == {"profile_pause": [60, 180],
                                                               "invite_per_account_daily": 5}
 
@@ -967,7 +983,7 @@ def test_a_profile_link_privacy_forbids_keeps_the_answer_button():
     bot = Bot()
     asyncio.run(autoreply.make_notify(bot, {1})("hi", "tg://user?id=5", ReplyCB(project=2, worker="w", user=5)))
     (_, _, markup), = bot.sent
-    assert [b.text for row in markup.inline_keyboard for b in row] == ["✍️ Ответить", "💰 Оплатил", "🚫 Не писать",
+    assert [b.text for row in markup.inline_keyboard for b in row] == ["✍️ Ответить", "💰 Оплата", "🚫 Не писать",
                                                                        "🙅 Отказ", "🔖 Лид"]
 
 

@@ -47,6 +47,21 @@ def test_the_seller_s_date_wins_over_the_estimate(points):
     assert account_age.registered(None, None) is None
 
 
+def test_an_account_younger_than_a_month_is_young_by_its_best_known_date(points):
+    today = D(2020, 2, 1)
+    sold = datetime.datetime(2020, 1, 25).timestamp()
+    # the seller's date wins over the id's 2020-01-01
+    assert account_age.young(sold, 1000, today=today) == "7 дн. с регистрации"
+    # the estimate (2020-01-11) says so: 🎂 tells the month
+    assert account_age.young(None, 1500, today=today) == f"~21 дн. с регистрации, {account_age.ESTIMATE_HINT}"
+    assert account_age.young(None, 1000, today=today) is None  # 31 days: no longer
+    assert account_age.young(None, None, today=today) is None  # unknown: not held back
+    # Telegram's month from its last day: an account of "01.2020" may be of the 31st
+    assert account_age.young(None, 1000, "01.2020", today) == "1 дн. с регистрации"
+    assert account_age.young(None, 1000, "01.2020", D(2020, 3, 1)) is None
+    assert account_age.young(None, 1000, "02.2020", today) == "0 дн. с регистрации"  # this month's: no days yet
+
+
 def test_the_label_says_years_and_months_an_estimate_with_a_tilde(points):
     today = D(2022, 4, 20)
     assert account_age.label(datetime.datetime(2019, 3, 5).timestamp(), None, today) == "3 г. 1 мес."
@@ -101,24 +116,28 @@ def test_the_seller_s_date_goes_into_the_export_and_reads_back(tmp_path):
 
 
 def test_the_setup_is_the_security_first_then_the_profile_spread_over_the_days():
-    settings = {**warmup.DEFAULTS, "days": 5, "steps": dict.fromkeys(warmup.STEPS, warmup.ON)}
+    # 📺 off, as by default: it needs its post
+    steps = {**dict.fromkeys(warmup.STEPS, warmup.ON), "channel": warmup.OFF}
+    settings = {**warmup.DEFAULTS, "days": 5, "steps": steps}
     # 5 days: the security on the first, the 6 profile steps over the 4 left — 2, 2, 1, 1
     done, days = [], []
     for day in range(5):
         today = warmup.setup_today(settings, done, day)
         days.append(today)
         done += today
-    assert days == [["lastseen", "2fa", "terminate"], ["name", "username"], ["photo", "bio"], ["music"],
-                    ["stickers"]]
+    # (the reserve after a bought key's reissue waits a day: WarmupFunc.warm, not this)
+    assert days == [["lastseen", "2fa", "terminate", "reissue", "reserve"], ["name", "username"], ["photo", "bio"],
+                    ["music"], ["stickers"]]
     # a security step that failed (other sessions, refused a fresh one for 24 h): the next day, with the profile's share
-    assert warmup.setup_today(settings, ["lastseen", "2fa"], 1) == ["terminate", "name", "username"]
+    assert warmup.setup_today(settings, ["lastseen", "2fa", "reissue", "reserve"], 1) == ["terminate", "name",
+                                                                                          "username"]
     # one failing every day holds the profile up no day: it goes on, the failing one tried along
-    done, days = ["lastseen", "terminate"], []
+    done, days = ["lastseen", "terminate", "reissue", "reserve"], []
     for day in range(1, 5):
         today = warmup.setup_today(settings, done, day)
         days.append(today)
         done += [step for step in today if step != "2fa"]
-    assert all(today[0] == "2fa" for today in days) and set(done) == set(warmup.SETUP) - {"2fa"}
+    assert all(today[0] == "2fa" for today in days) and set(done) == set(warmup.SETUP) - {"2fa", "channel"}
     # so does a profile step failing every day: tried again along with the share, the others go on at their pace
     done, failed, days = list(warmup.SECURITY_KEYS), [], []
     for day in range(1, 4):
@@ -131,10 +150,10 @@ def test_the_setup_is_the_security_first_then_the_profile_spread_over_the_days()
     assert warmup.setup_today(settings, list(warmup.SECURITY_KEYS), 6) == \
         ["name", "username", "photo", "bio", "music", "stickers"]
     settings["steps"]["2fa"] = warmup.OFF  # an off one is no step
-    assert warmup.setup_today(settings, [], 0) == ["lastseen", "terminate"]
+    assert warmup.setup_today(settings, [], 0) == ["lastseen", "terminate", "reissue", "reserve"]
     # a single day: all at once
-    assert warmup.setup_today({**settings, "days": 1}, [], 0) == \
-        ["lastseen", "terminate", "name", "username", "photo", "bio", "music", "stickers"]  # the security first
+    assert warmup.setup_today({**settings, "days": 1}, [], 0) == [  # the security first
+        "lastseen", "terminate", "reissue", "reserve", "name", "username", "photo", "bio", "music", "stickers"]
 
 
 # --- the weekly update of the table (account_age.validate / update, bot/services/id_dates_update.py) ---
