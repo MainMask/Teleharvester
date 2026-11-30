@@ -197,7 +197,7 @@ class AddAccount(_Script):
                 return None
             if not raw:
                 try:  # as the first request: a dead proxy must not hang it
-                    await asyncio.wait_for(login.client.send_code_request(login.phone), sign_in.FETCH_TIMEOUT * 2)
+                    await sign_in.request_code(login.client, login.phone)
                 except Exception as err:
                     say(f"⚠️ Код не отправлен: {sign_in.send_error(err)}.")
                 else:
@@ -264,9 +264,9 @@ class AddAccount(_Script):
 
     async def take_free(self):
         """Free accounts (no project's) become the project's workers, as the bot's 🆓 Из свободных."""
-        free = [path for path in projects.account_files(projects.FREE_DIR) if path.endswith(".jsession")]
+        free = projects.free_accounts()
         if not free:
-            say(f"Свободных аккаунтов нет — все уже в проектах (свободные — файлы .jsession в {projects.FREE_DIR}/).")
+            say(projects.NO_FREE)
             return
         for index, path in enumerate(free, 1):
             say(f"[{index}] {projects.account_label(path)}")

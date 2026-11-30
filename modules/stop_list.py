@@ -53,10 +53,10 @@ def add_list(people: list[str]) -> tuple[int, int]:
     at, added = datetime.now().strftime("%Y-%m-%d %H:%M:%S"), 0
     with _lock:
         stopped = load()
-        names = {_username(entry.get("username")) for entry in stopped.values()} - {None}
+        names = {username_key(entry.get("username")) for entry in stopped.values()} - {None}
         phones = {entry.get("phone") for entry in stopped.values()} - {None}
         for person in people:
-            if name := _username(person):
+            if name := username_key(person):
                 if name in names:
                     continue
                 names.add(name)
@@ -87,7 +87,7 @@ def adopt(user: int, username: str | None, phone: str | None) -> bool:
         stopped = load()
         if str(user) in stopped:
             return True
-        name, number = _username(username), _phone(phone)
+        name, number = username_key(username), _phone(phone)
         key = next((key for key in (name and f"@{name}", number) if key and key in stopped), None)
         if key is None:
             return False
@@ -96,9 +96,9 @@ def adopt(user: int, username: str | None, phone: str | None) -> bool:
         return True
 
 
-def _username(text) -> str | None:
+def username_key(text) -> str | None:
     """A username as compared (@Alice = alice); None for none, an id or a phone."""
-    name = str(text or "").lstrip("@").casefold()
+    name = str(text or "").strip().lstrip("@").casefold()
     return name if name and not name.lstrip("+").isdigit() else None
 
 
@@ -111,14 +111,14 @@ def _phone(text) -> str | None:
 def drop(recipients: list, stopped: dict) -> tuple[list, int]:
     """(the recipients not on the stop list, how many were): a base row by its id, username or phone, a list's line by
     its @username or number."""
-    names = {_username(entry.get("username")) for entry in stopped.values()} - {None}
+    names = {username_key(entry.get("username")) for entry in stopped.values()} - {None}
     phones = {entry.get("phone") for entry in stopped.values()} - {None}
 
     def out(recipient) -> bool:
         if isinstance(recipient, dict):
-            return (str(recipient.get("user_id")) in stopped or _username(recipient.get("username")) in names
+            return (str(recipient.get("user_id")) in stopped or username_key(recipient.get("username")) in names
                     or _phone(recipient.get("phone")) in phones)
-        return _username(recipient) in names or _phone(recipient) in phones
+        return username_key(recipient) in names or _phone(recipient) in phones
 
     kept = [r for r in recipients if not out(r)]
     return kept, len(recipients) - len(kept)

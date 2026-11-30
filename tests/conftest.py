@@ -237,7 +237,7 @@ def _no_spambot_preflight(monkeypatch):
 
     async def apply_saved(self, report):
         if dropped := self.drop_restricted():
-            await report(f"Пропущено бессрочно ограниченных воркеров: {dropped}")
+            await report(f"Пропущено бессрочно ограниченных и замороженных воркеров: {dropped}")
 
     monkeypatch.setattr(BaseFunction, "check_workers", apply_saved)
 

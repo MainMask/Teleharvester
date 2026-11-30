@@ -2,6 +2,7 @@ import os
 import re
 
 from collections import Counter
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Dict, List
 
@@ -10,6 +11,7 @@ from telethon.errors import (AuthKeyDuplicatedError, UnauthorizedError, UserDeac
                              UserDeactivatedError, YouBlockedUserError)
 from telethon.sync import TelegramClient
 from telethon.tl.functions.contacts import UnblockRequest
+from telethon.tl.functions.help import GetAppConfigRequest
 from telethon.tl.functions.users import GetUsersRequest
 from telethon.tl.types import InputUserSelf
 
@@ -18,8 +20,8 @@ from modules import (account_limits, batches, contacts_ledger, login, profile_do
                      tdata_import)
 from modules.storages.sessions_storage import release_client
 
-# the report's groups, in order: working first, then the ones restricted, dead, unchecked
-GROUPS = ("✅", "🚫", "⛔", "💀", "⚠️")
+# the report's groups, in order: working first, then the ones restricted, frozen, dead, unchecked
+GROUPS = ("✅", "🚫", "⛔", "🥶", "💀", "⚠️")
 
 
 # @SpamBot answers in the session's language (random for an account added by phone): a temporary
@@ -32,6 +34,7 @@ DATES = [re.compile(pattern) for pattern in (
     r"20\d\d-\d\d-\d\d",                              # 2026-11-12
 )]
 REPLY_LIMIT = 700  # characters of a @SpamBot reply quoted in the report
+FOR_GOOD = ("permanent", "frozen")  # out of work until released, not until a date
 
 
 def _group(line: str) -> int:
@@ -82,10 +85,10 @@ def rehome_report(moves: dict) -> str:
     lines = [f"🌐 На прокси для ограниченных: {len(moves['out'])}, в основной пул: {len(moves['back'])}."]
     if moves["stuck"]:
         lines.append(f"⚠️ В основном пуле нет мест: {len(moves['stuck'])} остаются на прежних прокси. "
-                     "Добавьте прокси (🌐 Прокси) — вернуть их можно после следующей проверки статуса.")
+                     "Добавьте прокси (🌐 Прокси) — следующая проверка статуса вернёт их сама.")
     if moves["busy"]:
-        lines.append(f"⏳ Заняты сейчас (сбор или вход): {len(moves['busy'])} — пересадить их можно после "
-                     "следующей проверки статуса.")
+        lines.append(f"⏳ Заняты сейчас (сбор или вход): {len(moves['busy'])} — их пересадит следующая проверка "
+                     "статуса.")
     return "\n".join(lines)
 
 
@@ -103,6 +106,22 @@ async def death_cause(session) -> str | None:
     return None
 
 
+def _day(unixtime) -> str:
+    return datetime.fromtimestamp(unixtime).strftime("%d.%m.%Y")
+
+
+async def freeze(session):
+    """(frozen since, deleted on unless an appeal is accepted — "" if not given, the appeal's URL) of a frozen
+    account by Telegram's app config (help.getAppConfig's freeze_*: core.telegram.org/api/config); None if it is
+    not frozen. The config not read: its error raised (SpamBlockFunc.check decides)."""
+    config = (await session(GetAppConfigRequest(hash=0))).config
+    values = {item.key: getattr(item.value, "value", None) for item in config.value}
+    if not values.get("freeze_since_date"):
+        return None
+    until = values.get("freeze_until_date")
+    return _day(values["freeze_since_date"]), _day(until) if until else "", values.get("freeze_appeal_url") or ""
+
+
 def _context(home: str):
     """What one status check reads once for all its workers (see SpamBlockFunc.scan); `home`: their project's folder."""
     return SimpleNamespace(
@@ -110,12 +129,14 @@ def _context(home: str):
         released=set(restricted_workers.load_released()),
         replies={},  # id(session) -> (who, @SpamBot reply) of the permanently restricted
         causes={},  # id(session) -> death_cause() of the dead
+        frozen={},  # id(session) -> the frozen one's deletion date ("" if none)
     )
 
 
 class SpamBlockFunc(TelethonFunction):
     """Check accounts status"""
 
+    frozen_too = True  # a frozen worker is in no other job: only this check finds it unfrozen
     _context = None  # set while scan() runs; check() alone builds its own
     _causes = {}  # the last scan()'s context.causes, for drop_dead (never written to: scan sets a new dict)
 
@@ -169,6 +190,27 @@ class SpamBlockFunc(TelethonFunction):
             # workers often share one display name: the username tells them apart
             who = f"@{me.username}" if me.username else me.first_name
 
+            # asked of every worker: a frozen one's @SpamBot reply is not known to tell it (it may even read clean)
+            try:
+                frozen = None if unblocked else await freeze(session)
+            except Exception as err:
+                if restricted_workers.frozen(path, restricted_workers.load_status()):  # stays frozen: not unchecked
+                    self.progress_failed()                                            # back to work by its reply
+                    await report(f"⚠️ {who} — заморожен, проверить не удалось: {err}")
+                    return
+                frozen = None  # never found frozen: the @SpamBot reply decides, as before
+            if frozen:
+                # out of every job but this check, as a permanently restricted one: its people wait, its proxy goes
+                # to the list for the restricted
+                self.progress_failed()
+                since, until, url = frozen
+                context.frozen[id(session)] = until
+                deleted = f"; удаление {until}, если апелляцию не примут" if until else ""
+                appeal = f": {url}" if url else ""
+                await report(f"🥶 {who} — заморожен Telegram с {since}{deleted}{appeal}"
+                             f"{self._people_tail(path, me.id, context)}")
+                return "frozen", session
+
             try:
                 async with session.conversation("SpamBot") as conv:
                     await conv.send_message("/start")
@@ -192,38 +234,35 @@ class SpamBlockFunc(TelethonFunction):
                 return
 
             text = response.message
-            lines = text.split("\n")
-
-            if len(lines) == 1:
+            if len(text.split("\n")) == 1:
                 self.progress_ok()
                 await report(f"✅ {who} — без ограничений")
                 return "active", session
 
-            else:
-                date = release_date(text)
+            # a restricted worker is a problem the admin must see, as a dead one: «⚠️ Ошибок»
+            self.progress_failed()
+            date = release_date(text)
+            if date is None:
+                # excluded from mailing/contacts; its people wait for the admin's decision
+                # (the button after a status check), then go to other workers
+                context.replies[id(session)] = (who, text)
+                await report(f"⛔ {who} — ограничен бессрочно{self._people_tail(path, me.id, context)}")
+                return "permanent", session
+            await report(f"🚫 {who} — ЛС ограничены до {date}")
+            return date, session
 
-                # a restricted worker is a problem the admin must see, as a dead one: «⚠️ Ошибок»
-                self.progress_failed()
-                if date is None:
-                    # excluded from mailing/contacts; its people wait for the admin's decision
-                    # (the button after a status check), then go to other workers
-                    context.replies[id(session)] = (who, text)
-                    people = context.counts[me.id]
-                    if not people:
-                        tail = ""
-                    elif self.holds_people(path, context.counts, context.released):
-                        tail = f", его контакты ({people}) ждут решения"
-                    else:
-                        tail = f", его контакты ({people}) переданы другим воркерам"
-                    await report(f"⛔ {who} — ограничен бессрочно{tail}")
-                    return "permanent", session
-                else:
-                    await report(f"🚫 {who} — ЛС ограничены до {date}")
-                    return date, session
+    def _people_tail(self, path, user_id, context) -> str:
+        """A permanently restricted (or frozen) worker's line's end: what became of its people."""
+        people = context.counts[user_id]
+        if not people:
+            return ""
+        if self.holds_people(path, context.counts, context.released):
+            return f", его контакты ({people}) ждут решения"
+        return f", его контакты ({people}) переданы другим воркерам"
 
     async def scan(self, report, replies: bool = False) -> Dict[str, List[TelegramClient]]:
         """Check every worker against @SpamBot; return {restriction_date: [sessions]}
-        ("permanent" and "dead" are dates too). Rewrites the lists of permanently
+        ("permanent", "frozen" and "dead" are dates too). Rewrites the lists of permanently
         restricted workers and of the others' statuses: a worker that could not be
         checked keeps its entry; entries of sessions no longer on disk are dropped. The report
         comes at the end, grouped (see GROUPS), also when stopped midway; `replies` adds the
@@ -267,10 +306,15 @@ class SpamBlockFunc(TelethonFunction):
             path = self.storage.get_session_path(session)
             if path is None:  # already moved/forgotten
                 pass
-            elif date == "permanent":
+            elif date in FOR_GOOD:
                 excluded.add(path)
-                status.pop(path, None)
-                batches.mark_restricted(profile_done.worker_key(self.storage, path))  # its batch's numbers
+                worker = profile_done.worker_key(self.storage, path)
+                if date == "frozen":  # told apart from a permanent restriction by its status
+                    status[path] = restricted_workers.FROZEN + context.frozen[id(session)]
+                    batches.mark_frozen(worker)  # its batch's numbers
+                else:
+                    status.pop(path, None)
+                    batches.mark_restricted(worker)
             else:
                 # a restriction over (until a date, or a permanent one lifted): it writes again, slowly at first
                 if date == "active" and (path in excluded or status.get(path, "active") != "active"):

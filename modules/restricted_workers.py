@@ -7,7 +7,8 @@ clean again is back in the next run.
 
 The last check of every other worker: {session file path: "active" or the date as
 @SpamBot wrote it} in stats/spambot_status.json, for the bot's accounts list; rewritten
-the same way.
+the same way. A frozen worker (Telegram's read-only mode, help.getAppConfig's freeze_*) is permanently restricted
+too, told apart by its status: FROZEN + the date Telegram deletes it unless an appeal is accepted.
 
 Permanently restricted workers whose contacts the admin gave to the other workers (the
 button after a status check): session file paths in stats/released.json. Until then a
@@ -30,6 +31,7 @@ DEAD_PATH = os.path.join("stats", "dead.json")
 # a dead worker's cause: the account deleted or banned by Telegram; or alive but this session logged out
 # (ended from another device, expired, its key dropped): only a new login brings it back
 BANNED, LOGGED_OUT = "banned", "logged_out"
+FROZEN = "frozen:"  # a frozen worker's status: + its deletion date ("" if Telegram gave none)
 CAUSES = {BANNED: "бан", LOGGED_OUT: "вылет"}  # in an account list
 # a ban often drops the key too, which looks the same as a logout (AUTH_KEY_UNREGISTERED): a new login tells them apart
 CAUSE_TEXTS = {BANNED: "аккаунт забанен",  # in a report
@@ -68,10 +70,24 @@ def save_dead(causes: dict):
     json_file.save(DEAD_PATH, causes)
 
 
+def frozen(path, status: dict) -> bool:
+    """The last status check found the worker frozen (it is among the permanently restricted too)."""
+    return status.get(path, "").startswith(FROZEN)
+
+
+def frozen_paths() -> set:
+    """The workers the last status check found frozen."""
+    status = load_status()
+    return {path for path in load() if frozen(path, status)}
+
+
 def classify(path, forever: set, status: dict) -> tuple[int, str]:
     """The last @SpamBot check's result for the accounts list: (group, label); the list goes
     working first (0), then restricted until a date (1), permanently restricted last (2)."""
     if path in forever:
+        if frozen(path, status):
+            deleted = status[path].removeprefix(FROZEN)
+            return 2, f"🥶 заморожен, удаление {deleted}" if deleted else "🥶 заморожен"
         return 2, "⛔ ограничен бессрочно"
     if path not in status:
         return 0, "❔ не проверялся"
@@ -105,6 +121,16 @@ def rename(old: str, new: str):
 def forget(path: str):
     """A worker's file deleted: its state goes too."""
     _replace(path, None)
+
+
+def mark_frozen(path: str, deleted: str = ""):
+    """A job found the worker frozen (FROZEN_METHOD_INVALID): out of every job from now on, as the status check would
+    leave it (`deleted`: Telegram's deletion date, if known) — its next check finds it unfrozen."""
+    if path not in (restricted := load()):
+        save(sorted(restricted + [path]))
+    status = load_status()
+    status[path] = FROZEN + deleted
+    save_status(status)
 
 
 def release(path: str):

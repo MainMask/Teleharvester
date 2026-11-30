@@ -122,7 +122,7 @@ async def take_off(callback: CallbackQuery, callback_data: StopListCB):
     the list and their refusals off (projects.unrefuse), the page anew in place; ◀️ · 📄 · ▶️ (and ✖️ of the question):
     a page (📄, the page shown: SafeEdit)."""
     if callback_data.key and not callback_data.ok:
-        entry = dict(everyone()).get(callback_data.key)
+        entry = dict(await asyncio.to_thread(everyone)).get(callback_data.key)
         if entry is None:  # taken off meanwhile
             callback_data = StopListCB(page=callback_data.page)
         else:

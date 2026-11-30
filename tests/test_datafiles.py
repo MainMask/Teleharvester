@@ -22,6 +22,20 @@ def test_excel_keeps_text_that_looks_like_a_formula_as_text(tmp_path, frame, cel
     assert (written.value, written.data_type) == (text, "s")
 
 
+def test_csv_keeps_text_that_looks_like_a_formula_as_text(tmp_path):
+    df = pd.DataFrame({"Group": ["@news", "@news"], "=promo": [1, 2],
+                       "Content": ['=HYPERLINK("http://x","y")', "@SUM(1+1)*cmd|' /C calc'!A0"],
+                       "Name": ["-5 лучше", "Аня"]})
+    back = read_table(save_table(df, tmp_path / "out", "csv"))
+    assert list(back.columns) == ["Group", "'=promo", "Content", "Name"]
+    assert list(back["Group"]) == ["@news", "@news"]  # a @username: as is
+    assert list(back["'=promo"]) == [1, 2]  # numbers: as is
+    assert list(back["Content"]) == ['\'=HYPERLINK("http://x","y")', "'@SUM(1+1)*cmd|' /C calc'!A0"]
+    assert list(back["Name"]) == ["'-5 лучше", "Аня"]
+    # parquet keeps the text untouched: only a CSV is opened in Excel
+    assert read_table(save_table(df, tmp_path / "raw", "parquet"))["Content"][0] == '=HYPERLINK("http://x","y")'
+
+
 class TestReadTableKeepsNaText:
     def test_xlsx_and_csv(self, tmp_path):
         from scraper.datafiles import read_table, save_table

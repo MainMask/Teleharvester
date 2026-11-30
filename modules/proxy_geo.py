@@ -141,7 +141,7 @@ async def check_all(home: str, proxies: list[Proxy]) -> dict:
     proxy_status.save_checks(home, {_name(proxy): {**{key: result[key] for key in ("state", "ping", "ip", "org")},
                                                    "at": at} for proxy, result in zip(unique, results)})
     if found := {_name(proxy): result["country"] for proxy, result in zip(unique, results) if result["country"]}:
-        json_file.save(_path(home), {**_known(home), **found})
+        json_file.save(_path(home), {**known_countries(home), **found})
     return {proxy.key(): result for proxy, result in zip(unique, results)}
 
 
@@ -149,21 +149,23 @@ def _path(home: str) -> str:
     return os.path.join(home, GEO_NAME)
 
 
-def _known(home: str) -> dict:
+def known_countries(home: str) -> dict:
     """The countries found so far; {} for a broken file (edited by hand): checked again rather than break a screen."""
     return json_file.load_or(_path(home), {})
 
 
-def cached(home: str, proxy: Proxy | None) -> str | None:
+def cached(home: str, proxy: Proxy | None, found: dict | None = None) -> str | None:
     """The proxy's country as last found, without asking (a card); None for none, or no project's (`home` None:
-    the personal accounts)."""
-    return _known(home).get(_name(proxy)) if proxy is not None and home else None
+    the personal accounts). `found`: known_countries(home), if the caller asks of many proxies."""
+    if proxy is None or not home:
+        return None
+    return (known_countries(home) if found is None else found).get(_name(proxy))
 
 
 def first_of(home: str, proxies: list[Proxy], country: str | None) -> list[Proxy]:
     """`proxies` for a new account (modules/login.role_proxy): the ones that answered at their last check first, of
     them the ones of `country` (as last found) first; a dead one last, still taken when no other has a place."""
-    known, dead = _known(home), proxy_status.dead(home, proxies)
+    known, dead = known_countries(home), proxy_status.dead(home, proxies)
     return sorted(proxies, key=lambda proxy: (proxy.key() in dead,
                                               bool(country) and known.get(_name(proxy)) != country))
 
@@ -177,7 +179,7 @@ async def countries(home: str, proxies: list[Proxy], before=None) -> dict:
     """{proxy.key(): its country or None} of `proxies`: the ones not known yet checked now (AT_ONCE at a time), but
     one that failed less than RETRY_AFTER ago (a dead proxy must not hold every login and import up).
     `before(count)`, awaited only when some are checked — how many —: to say why the wait."""
-    known, now = _known(home), time.monotonic()
+    known, now = known_countries(home), time.monotonic()
     missing = list({_name(proxy): proxy for proxy in proxies
                     if _name(proxy) not in known and now - _failed.get(_name(proxy), -RETRY_AFTER) >= RETRY_AFTER}
                    .values())
@@ -194,7 +196,7 @@ async def countries(home: str, proxies: list[Proxy], before=None) -> dict:
         _failed.update((_name(proxy), now) for proxy, code in zip(missing, results) if not code)
         found = {_name(proxy): code for proxy, code in zip(missing, results) if code}
         if found:
-            known = {**_known(home), **found}
+            known = {**known_countries(home), **found}
             json_file.save(_path(home), known)
     return {proxy.key(): known.get(_name(proxy)) for proxy in proxies}
 
@@ -299,7 +301,7 @@ def report(result: dict, unknown: int) -> str:
     return "\n".join(lines)
 
 
-def _lists(home: str) -> tuple[list[Proxy], list[Proxy]]:
+def lists(home: str) -> tuple[list[Proxy], list[Proxy]]:
     """(the project's pool, its proxies for the restricted); ValueError for one edited badly."""
     return (tdata_import.load_proxies(projects.proxies_path(home)),
             tdata_import.load_proxies(projects.restricted_proxies_path(home)))
@@ -311,7 +313,7 @@ def moves_by_country(home: str | None, path: str, proxy: Proxy) -> bool:
     if not home:
         return False
     try:
-        pool, spare = _lists(home)
+        pool, spare = lists(home)
     except ValueError:
         return False
     return proxy.key() in {other.key() for other in pool} and not (spare and path in restricted_workers.load())
@@ -322,11 +324,11 @@ async def rebalance(storage, in_use=set, before=None) -> str:
     asked after the countries are checked, right before the moves, as an account may be taken meanwhile. The
     report, or "" without a proxy list. `before`: as countries'."""
     try:
-        pool, _ = _lists(storage.home)
+        pool, _ = lists(storage.home)
         found = await countries(storage.home, pool, before) if pool else {}
         # read again: a list sent while the countries were checked replaced this one (its new proxies' countries
         # unknown till the next check: no one moves onto them now)
-        pool, spare = _lists(storage.home)
+        pool, spare = lists(storage.home)
     except ValueError as err:  # a list edited by hand
         return f"⚠️ Страны прокси не сверены: {err}. Исправьте: «{PROXIES}»."
     if not pool:
@@ -351,7 +353,7 @@ async def rebalance(storage, in_use=set, before=None) -> str:
 
 def summary(home: str, proxies: list[Proxy]) -> str:
     """The proxies by country as last found — "🇷🇺 5 · 🇰🇿 2 · ❔ 1" —, for 🌐 Прокси; "" with none known yet."""
-    known = _known(home)
+    known = known_countries(home)
     counts = Counter(known.get(_name(proxy)) for proxy in proxies)
     if not any(code for code in counts):
         return ""

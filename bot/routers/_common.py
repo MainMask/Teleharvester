@@ -202,15 +202,19 @@ async def back_answer(message, text: str, screen: str, project: int = 0, **kwarg
     await message.answer(text, reply_markup=back_kb(screen, project), **kwargs)
 
 
-async def busy_step(message, manager, screen: str, again: str = "пришлите сообщение ещё раз"):
-    """A form's last step while the project's job slot is busy: said; the step stays, so what was sent is not lost —
-    it can be sent again (`again`) once that job is over. Under it the step's ✖️ Отмена (back to its screen), as a
-    question asked again: a ⬅️ would read as the form left; without a step known (a button's), ⬅️ to `screen`."""
+async def busy_step(message, manager, screen: str, again: str = "пришлите сообщение ещё раз") -> bool:
+    """A form's last step while the project's job slot is busy: True after saying so; the step stays, so what was sent
+    is not lost — it can be sent again (`again`) once that job is over. Under it the step's ✖️ Отмена (back to its
+    screen), as a question asked again: a ⬅️ would read as the form left; without a step known (a button's), ⬅️ to
+    `screen`."""
+    if not manager.active:
+        return False
     text = f"{busy(manager.label)}\nКогда она закончится, {again}."
     if STEP.get() is not None:
         await ask_again(message, text)
-        return
-    await back_answer(message, text, screen, manager.project_id)
+    else:
+        await back_answer(message, text, screen, manager.project_id)
+    return True
 
 
 async def busy_tap(callback, manager) -> bool:

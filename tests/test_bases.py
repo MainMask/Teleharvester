@@ -414,7 +414,7 @@ def test_a_permanently_restricted_worker_s_contacts_wait_for_the_admin(monkeypat
     msgs, _ = _mailing([a, b], rows, monkeypatch, tmp_path)
 
     assert a.sent == [] and b.sent == []  # a misread @SpamBot reply must not hand them to a stranger
-    assert "Пропущено бессрочно ограниченных воркеров: 1" in msgs
+    assert "Пропущено бессрочно ограниченных и замороженных воркеров: 1" in msgs
     assert "1 получателей ждут своего воркера: он не участвует в этом запуске." in msgs
 
 
@@ -430,7 +430,7 @@ def test_a_permanently_restricted_worker_s_contacts_go_to_others_once_released(m
     msgs, _ = _mailing([a, b], rows, monkeypatch, tmp_path)
 
     assert a.sent and b.sent == []
-    assert "Пропущено бессрочно ограниченных воркеров: 1" in msgs
+    assert "Пропущено бессрочно ограниченных и замороженных воркеров: 1" in msgs
 
 
 def test_a_permanently_restricted_worker_s_contacts_are_not_added_again_until_released(monkeypatch, tmp_path):
@@ -487,11 +487,29 @@ def test_preflight_excludes_a_permanently_restricted_worker(monkeypatch, tmp_pat
     msgs, _ = _mailing([a, b], rows, monkeypatch, tmp_path, storage)
 
     assert a.sent == [] and b.sent == []  # b's contact waits for the admin's decision
-    assert "Пропущено бессрочно ограниченных воркеров: 1" in msgs
+    assert "Пропущено бессрочно ограниченных и замороженных воркеров: 1" in msgs
     assert any("его контакты (1) ждут решения" in m for m in msgs)
     assert ("Контакты бессрочно ограниченных воркеров ждут решения (1 чел.): "
             "📁 Проекты → проект → 🤖 Аккаунты → 📋 Все аккаунты → 🩺 Ограничения") in msgs
     assert not any(m.startswith("✅") for m in msgs)
+
+
+def test_preflight_excludes_a_frozen_worker_as_a_permanently_restricted_one(monkeypatch, tmp_path):
+    from datetime import datetime
+
+    from modules import contacts_ledger
+
+    frozen = {"freeze_since_date": datetime(2026, 11, 20, 12).timestamp()}
+    a, b = _CheckedSession(1, tmp_path), _CheckedSession(2, tmp_path, reply=FOREVER, frozen=frozen)
+    contacts_ledger.save(conftest.home(), {"10": 2})
+    rows = [{"user_id": 10, "access_hash": 1, "username": "zed"}]
+    storage = _checked_storage(monkeypatch, tmp_path, [a, b])
+    msgs, _ = _mailing([a, b], rows, monkeypatch, tmp_path, storage)
+
+    assert a.sent == [] and b.sent == []  # b's contact waits for the admin's decision
+    assert "Пропущено бессрочно ограниченных и замороженных воркеров: 1" in msgs
+    assert not any(m.startswith("Пропущено воркеров, ограниченных до даты") for m in msgs)
+    assert any(m.startswith("🥶 @w2 — заморожен Telegram с 20.11.2026, его контакты (1) ждут решения") for m in msgs)
 
 
 def test_preflight_holds_a_worker_restricted_until_a_date(monkeypatch, tmp_path):
@@ -1109,7 +1127,7 @@ def test_a_released_restricted_worker_on_hold_is_out_for_good(monkeypatch, tmp_p
 
     # W's people go to the others; the no-username one only W could reach
     assert [p.username for p in v.sent] == ["alice"]
-    assert "Пропущено бессрочно ограниченных воркеров: 1" in msgs
+    assert "Пропущено бессрочно ограниченных и замороженных воркеров: 1" in msgs
 
 
 def test_an_unreleased_restricted_worker_on_hold_keeps_its_people(monkeypatch, tmp_path):

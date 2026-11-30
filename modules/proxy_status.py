@@ -34,9 +34,11 @@ def statuses(home: str) -> dict:
     return _load(home, STATUS_NAME)
 
 
-def status(home: str, proxy: Proxy | None) -> dict:
-    """The proxy's last check ({} for none yet)."""
-    return statuses(home).get(name(proxy), {}) if proxy is not None else {}
+def status(home: str, proxy: Proxy | None, known: dict | None = None) -> dict:
+    """The proxy's last check ({} for none yet). `known`: statuses(home), if the caller asks of many proxies."""
+    if proxy is None:
+        return {}
+    return (statuses(home) if known is None else known).get(name(proxy), {})
 
 
 def save_checks(home: str, found: dict):
@@ -54,9 +56,10 @@ def expiry(home: str) -> dict:
     return _load(home, EXPIRY_NAME)
 
 
-def until(home: str, proxy: Proxy | None) -> tuple[datetime.date | None, str]:
-    """(the day the proxy is paid till, where it is from); (None, "") if not known."""
-    entry = expiry(home).get(name(proxy), {}) if proxy is not None else {}
+def until(home: str, proxy: Proxy | None, known: dict | None = None) -> tuple[datetime.date | None, str]:
+    """(the day the proxy is paid till, where it is from); (None, "") if not known. `known`: expiry(home), if the
+    caller asks of many proxies."""
+    entry = (expiry(home) if known is None else known).get(name(proxy), {}) if proxy is not None else {}
     try:
         return datetime.date.fromisoformat(entry["until"]), entry.get("source", MANUAL)
     except (KeyError, TypeError, ValueError):

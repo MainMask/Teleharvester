@@ -60,11 +60,6 @@ _CHAT_ERRORS = (
 )
 
 
-def _utf16_len(text: str) -> int:
-    """Length in UTF-16 code units (matches Telegram/Telethon entity offsets)."""
-    return len(text.encode("utf-16-le")) // 2
-
-
 class Broadcast(TelethonFunction):
     def __init__(self, storage, settings):
         super().__init__(storage, settings)
@@ -92,7 +87,7 @@ class Broadcast(TelethonFunction):
                 text += _MENTION_CHARS  # unlinked separator
             first = False
 
-            offset = _utf16_len(text)
+            offset = rich_message.utf16_len(text)
             text += _MENTION_CHARS
             entities.append(types.MessageEntityMentionName(offset, 2, user_id=user_id))
 
@@ -103,7 +98,7 @@ class Broadcast(TelethonFunction):
         if self.choice == 3 and reply_to:  # reply mode
             kwargs["reply_to"] = reply_to
 
-        if self.choice == 4 and getattr(self, "sticker_set", None):  # stickers first
+        if self.choice == 4 and self.sticker_set:  # stickers first
             if id(session) not in self._stickers:
                 stickers = await self.call(session,
                     GetStickerSetRequest(

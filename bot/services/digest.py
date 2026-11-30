@@ -15,10 +15,10 @@ import os
 from bot.routers._common import MAX_MESSAGE
 from bot.services import periodic
 from bot.services.admins import tell
-from bot.services.proxy_daily import alert, proxies_of
+from bot.services.proxy_daily import alert
 from bot.keyboards.menu import open_kb
 from bot.services.screens import fold, head, project_label
-from modules import autopilot, batches, inbox, outreach, paused_workers
+from modules import autopilot, batches, inbox, outreach, paused_workers, proxy_geo
 from modules.registry import AUTOPILOT, CARD, HYPOTHESES, PROJECTS
 
 log = logging.getLogger(__name__)
@@ -44,14 +44,15 @@ def project_lines(home: str, directory: str, now: datetime.datetime) -> list[str
         lines.append(f"{AUTOPILOT}: " + " · ".join(runs))
     for kind, why in autopilot.stopped_on(home, day).items():  # by its guard: it shows no more above
         lines.append(f"🛑 Автопилот ({KINDS[kind]}) выключен — {html.escape(why)}")
-    died, restricted = batches.fallen(directory, day)
-    if died or restricted:
-        lines.append(f"🤖 Воркеры за день: 💀 умерли {died} · ⛔ ограничены бессрочно {restricted}")
+    died, restricted, frozen = batches.fallen(directory, day)
+    if died or restricted or frozen:
+        lines.append(f"🤖 Воркеры за день: 💀 умерли {died} · ⛔ ограничены бессрочно {restricted}"
+                     + (f" · 🥶 заморожены {frozen}" if frozen else ""))
     for name, entry in paused_workers.paused(home).items():
         if entry["at"].startswith(day):
             lines.append(f"⏸ На паузе рассылки: {html.escape(name)} — {html.escape(entry['why'])}")
     try:
-        pool, spare = proxies_of(home)
+        pool, spare = proxy_geo.lists(home)
     except ValueError:  # told in 🌐 Прокси
         pool, spare = [], []
     if problems := alert(home, pool + spare, now.date()):

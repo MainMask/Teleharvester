@@ -33,6 +33,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from telethon import types
 
 from bot.callbacks import InboxCB, LeadCB, PayCB, RefuseCB, ReplyCB, StopCB
+from bot.keyboards.common import button
 from functions.base.base import pick_seconds
 from modules import json_file, outreach, rich_message, stop_list
 from modules.projects import MAILING_STATS
@@ -55,7 +56,6 @@ HOT_WINDOW = 3600        # for this long (s) after the person's answer, or an ad
 NOTIFY_TEXT_LIMIT = 3000
 MAX_FORWARDED = 10       # unread messages forwarded per chat and round
 NOT_MAILING_LIMIT = 10_000  # past this many, _not_mailing is dropped: each such chat is searched once more
-TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 NOTIFY_ATTEMPTS = 3      # a burst of replies can hit the Bot API's flood limit
 ANSWER = "✍️ Ответить"   # under a forwarded reply: an answer from its worker (bot/routers/replies.py)
 LEAD = "🔖 Лид"           # and its lead's card: its stage, ⏰ (bot/routers/leads.py; its heading too)
@@ -105,6 +105,12 @@ def load_replied() -> dict:
 
 def save_replied(replied: dict):
     json_file.save(REPLIED_PATH, replied)
+
+
+def _mark_replied(replied: dict, key: str):
+    """The person counted answered (now), saved at once: never answered twice."""
+    replied[key] = datetime.now().strftime(outreach.TIME_FORMAT)
+    save_replied(replied)
 
 
 def rename_worker(old: str, new: str):
@@ -199,13 +205,13 @@ async def _handle_dialog(client, dialog, path: str, label: str, text: str | None
         if text and (mine[0].message or "").strip() == text.strip():
             # answered in a round whose connection dropped (a job released the worker) before
             # the reply was recorded: record it now instead of answering twice
-            replied[key] = datetime.now().strftime(TIME_FORMAT)
-            save_replied(replied)
+            _mark_replied(replied, key)
             first = False
 
     texts, written = await _unread(client, dialog)  # before our reply lands among them
     said = "\n".join(texts)
-    if not stop_list.wants_out(said):  # a live dialog: their next message is checked for soon
+    wants_out = stop_list.wants_out(said)
+    if not wants_out:  # a live dialog: their next message is checked for soon
         heat(path)
     # logged now, before the auto-reply: the dialog in its order (a round whose notice fails logs them again)
     log_dialog(home, path, dialog.entity.id, said, at=written)
@@ -215,7 +221,7 @@ async def _handle_dialog(client, dialog, path: str, label: str, text: str | None
     refused = False
     # on it already — by the id, or by the @username or number of a list sent to the bot (theirs by the id from now)
     listed = stop_list.adopt(dialog.entity.id, dialog.entity.username, getattr(dialog.entity, "phone", None))
-    if stop_list.wants_out(said):  # asked to stop: on the stop list, and no auto-reply's pitch for them
+    if wants_out:  # asked to stop: on the stop list, and no auto-reply's pitch for them
         stop_list.add(dialog.entity.id, dialog.entity.username, stop_list.AUTO)
         header, refused = f"{header}\n{STOPPED}", True
     elif outreach.refuses(said):  # a soft no: no pitch either, and no lead in 🧪
@@ -238,23 +244,19 @@ async def _handle_dialog(client, dialog, path: str, label: str, text: str | None
             header = ("⚠️ Ответ на рассылку — автоответ НЕ отправлен: "
                       f"{html.escape(str(rich_message.refusal_reason(err) or err))}")
         else:
-            replied[key] = datetime.now().strftime(TIME_FORMAT)
-            save_replied(replied)  # before anything else can fail: never answer twice
+            _mark_replied(replied, key)  # before anything else can fail
             answered = 1
             header += " — автоответ отправлен"
             log_dialog(home, path, dialog.entity.id, text, out=True, auto=True)
     elif first:  # no auto-reply: its first answer is recorded all the same, the ledger counts who answered
-        replied[key] = datetime.now().strftime(TIME_FORMAT)
-        save_replied(replied)
+        _mark_replied(replied, key)
 
     # notify before the read mark: a dropped connection there must not lose it
     reply = ReplyCB(project=project, worker=os.path.basename(path), user=dialog.entity.id)
     delivered = await notify(f"{header}\nОт: {_describe(dialog.entity)}\nВоркер: {html.escape(label)}\n\n"
                              f"{_incoming(texts, dialog.unread_count)}", profile_url(dialog.entity), reply, refused)
-    if not delivered:  # no admin got it (the Bot API is down): left unread, the next round forwards it
-        return answered
-
-    await client.send_read_acknowledge(dialog.entity, max_id=dialog.message.id)
+    if delivered:  # else no admin got it (the Bot API is down): left unread, the next round forwards it
+        await client.send_read_acknowledge(dialog.entity, max_id=dialog.message.id)
     return answered
 
 
@@ -344,7 +346,7 @@ def reply_stats(replied: dict, now: datetime, directory: str) -> dict:
         per_worker[path] += 1
         total += 1
         try:
-            age = now - datetime.strptime(when, TIME_FORMAT)
+            age = now - datetime.strptime(when, outreach.TIME_FORMAT)
         except (TypeError, ValueError):
             continue
         day += age <= timedelta(days=1)
@@ -365,14 +367,12 @@ async def _send(bot, chat_id, message: str, markup=None):
 
 def stop_button(project: int, user: int, on: bool) -> InlineKeyboardButton:
     """🚫 Не писать (`on`: puts the person on the stop list), else ↩️ — takes them off it."""
-    return InlineKeyboardButton(text=STOP if on else UNSTOP,
-                                callback_data=StopCB(project=project, user=user, on=on).pack())
+    return button(STOP if on else UNSTOP, StopCB(project=project, user=user, on=on))
 
 
 def refuse_button(project: int, worker: str, user: int, on: bool) -> InlineKeyboardButton:
     """🙅 Отказ (`on`: the person's answer to `worker` marked a refusal), else ↩️ — the mark taken off."""
-    return InlineKeyboardButton(text=REFUSE if on else UNREFUSE,
-                                callback_data=RefuseCB(project=project, worker=worker, user=user, on=on).pack())
+    return button(REFUSE if on else UNREFUSE, RefuseCB(project=project, worker=worker, user=user, on=on))
 
 
 def make_notify(bot, admins):
@@ -385,14 +385,13 @@ def make_notify(bot, admins):
         if reply:
             try:
                 paid = PayCB(project=reply.project, worker=reply.worker, user=reply.user)
-                answer = [[InlineKeyboardButton(text=ANSWER, callback_data=reply.pack()),
-                           InlineKeyboardButton(text=PAID, callback_data=paid.pack())]]
+                answer = [[button(ANSWER, reply), button(PAID, paid)]]
                 if len(admins) > 1:  # one admin answers them: the others see who
                     claim = InboxCB(project=reply.project, worker=reply.worker, user=reply.user, action="claim")
-                    answer[0].append(InlineKeyboardButton(text=CLAIM, callback_data=claim.pack()))
+                    answer[0].append(button(CLAIM, claim))
                 marks = [refuse_button(reply.project, reply.worker, reply.user, not refused),
-                         InlineKeyboardButton(text=LEAD, callback_data=LeadCB(
-                             project=reply.project, worker=reply.worker, user=reply.user, action="card").pack())]
+                         button(LEAD, LeadCB(project=reply.project, worker=reply.worker, user=reply.user,
+                                             action="card"))]
             except ValueError:  # a hand-placed .session's long name: past a button's 64 bytes, the notice goes without
                 log.warning("autoreply: no ✍️ for %s: its file name is too long", reply.worker)
             answer.append([stop_button(reply.project, reply.user, str(reply.user) not in stop_list.load()), *marks])

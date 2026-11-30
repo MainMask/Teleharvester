@@ -10,12 +10,9 @@ class ReportFunc(TelethonFunction):
     def post_id(link: str) -> int | None:
         """The post a link points at (t.me/<name>/<id>, t.me/c/<chat>/<id>, a forum topic's post,
         ?comment=…), so its number needn't be typed again; None for a chat's own link or @name."""
-        parts = link.split("?")[0].rstrip("/").split("/")
-        if len(parts) >= 2 and parts[-2] == "c":  # t.me/c/<chat>: the private chat itself, as report_peer
-            return None
         try:
             return TelethonFunction.parse_message_link(link)[1]
-        except (ValueError, IndexError):  # @name, t.me/name: no post in it
+        except (ValueError, IndexError):  # @name, t.me/name, t.me/c/<chat>: no post in it
             return None
 
     def report_peer(self, peer):
@@ -36,7 +33,7 @@ class ReportFunc(TelethonFunction):
         return peer
 
     async def report_step(self, session, peer, ids, comment, option):
-        return await session(functions.messages.ReportRequest(
+        return await self.call(session, functions.messages.ReportRequest(
             peer=await self.resolve_chat(session, self.report_peer(peer)),
             id=ids,
             option=option,

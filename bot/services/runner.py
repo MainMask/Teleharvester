@@ -6,6 +6,7 @@ import time
 from aiogram.exceptions import TelegramRetryAfter
 from aiogram.types import Message
 
+from modules.rich_message import utf16_len
 from scraper.datafiles import format_duration
 
 ID = re.compile(r"🆔 (-?\d+)")  # an id in a function's report line ("🆔 123")
@@ -14,10 +15,6 @@ ID = re.compile(r"🆔 (-?\d+)")  # an id in a function's report line ("🆔 123
 def render(text: str) -> str:
     """A report's text for the bot's HTML: escaped, an id after 🆔 in <code> — a tap copies it, as everywhere."""
     return ID.sub(r"🆔 <code>\1</code>", html.escape(text))
-
-
-def _units(text: str) -> int:
-    return len(text.encode("utf-16-le")) // 2  # Telegram's length: an emoji is 2
 
 
 class TelegramReporter:
@@ -80,7 +77,7 @@ class TelegramReporter:
         self._last = time.monotonic()
         header = render(self.header[:1000])  # a huge error text must leave room for the body
         footer = f"\n\n{self.footer}" if self.footer else ""  # the totals: the oldest lines give way to them
-        body = self._body(max(0, 4096 - _units(header) - _units(footer) - 2))
+        body = self._body(max(0, 4096 - utf16_len(header) - utf16_len(footer) - 2))
 
         try:
             edited = await self.bot.edit_message_text(
@@ -112,14 +109,14 @@ class TelegramReporter:
         shown = []
         for line in reversed(self.lines):
             text = render(line)
-            if _units(text) + 1 > budget:
+            if utf16_len(text) + 1 > budget:
                 if not shown:  # errors="ignore" drops a surrogate pair cut in half
                     end = line.encode("utf-16-le")[-budget * 2:].decode("utf-16-le", errors="ignore")
-                    while _units(text := render(end)) > budget:  # the escaping made it longer
-                        end = end[_units(text) - budget:]
+                    while utf16_len(text := render(end)) > budget:  # the escaping made it longer
+                        end = end[utf16_len(text) - budget:]
                     shown.append(text)
                 break
-            budget -= _units(text) + 1
+            budget -= utf16_len(text) + 1
             shown.append(text)
         return "\n".join(reversed(shown)) or "…"
 

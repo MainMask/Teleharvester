@@ -25,6 +25,7 @@ from modules.types.account import full_name
 PATH = os.path.join("stats", "projects.json")
 PROJECTS_DIR = "projects"  # projects/<id>/: a project's own folder (home)
 FREE_DIR = "sessions"  # accounts in no project (the workers from before projects had their own)
+NO_FREE = f"Свободных аккаунтов нет — все уже в проектах (свободные — файлы .jsession в {FREE_DIR}/)."
 MAILING_STATS = "pm_mailing.json"  # the mailing's ledger, in a project's folder (functions/pmmailing.py)
 MAX_NAME = 40  # a project's name is a button label and a file name prefix
 DEFAULT_ICON = "📁"  # before a project's name, unless it has its own (🛠 Управление → 🎨 Значок)
@@ -100,9 +101,7 @@ def add(name: str, channels: list[str]) -> Project:
 def set_channels(name: str, channels: list[str]) -> Project:
     """Replace the project's channels (none: no scrape until it has some); ValueError if it is gone."""
     projects = load()
-    project = next((project for project in projects if project.name == name), None)
-    if project is None:
-        raise ValueError(f"проекта «{name}» уже нет")
+    project = _existing(projects, name)
     project.channels = list(channels)  # the names checked stay: a channel dropped and added back is named
     _save(projects)
     return project
@@ -130,9 +129,7 @@ def icon_problem(text: str) -> str | None:
 def set_icon(name: str, icon: str) -> Project:
     """The project's icon (icon_problem's checked first); ValueError if the project is gone."""
     projects = load()
-    project = next((project for project in projects if project.name == name), None)
-    if project is None:
-        raise ValueError(f"проекта «{name}» уже нет")
+    project = _existing(projects, name)
     project.icon = icon.strip()
     _save(projects)
     return project
@@ -146,7 +143,7 @@ def remember(name: str, infos) -> None:
         projects = load()
     except ValueError:  # an unreadable file: never overwritten
         return
-    project = next((project for project in projects if project.name == name), None)
+    project = _named(projects, name)
     if project is None:
         return
     found = {info.raw: {"title": info.title, "id": info.chat_id, "username": info.username}
@@ -171,9 +168,7 @@ def rename(old: str, new: str) -> tuple[Project, int]:
     ValueError with the reason — a bad name, a bot scrape of it under way, a name taken on disk —
     and then nothing is changed; a move that fails midway is undone."""
     projects = load()
-    project = next((project for project in projects if project.name == old), None)
-    if project is None:
-        raise ValueError(f"проекта «{old}» уже нет")
+    project = _existing(projects, old)
     new = new.strip()
     if problem := rename_problem(old, new, projects):
         raise ValueError(problem)
@@ -221,7 +216,7 @@ def remove(name: str):
     """Drop the project; its scraped files and its folder stay where they are. ValueError while it has
     workers: an account in no project must be one moved out of it on purpose (move_account)."""
     projects = load()
-    project = next((project for project in projects if project.name == name), None)
+    project = _named(projects, name)
     if project is not None and (count := len(account_files(sessions_dir(project)))):
         raise ValueError(f"у проекта аккаунтов: {count} — сначала перенесите их в другой проект или в свободные")
     kept = [project for project in projects if project.name != name]
@@ -375,10 +370,21 @@ def unfinished(name: str) -> dict | None:
     return pending_resume(scraped_files.BASES_DIR, name)
 
 
+def _named(projects: list[Project], name: str | None) -> Project | None:
+    return next((project for project in projects if project.name == name), None)
+
+
+def _existing(projects: list[Project], name: str) -> Project:
+    """The project named so; ValueError if it is gone."""
+    if (project := _named(projects, name)) is None:
+        raise ValueError(f"проекта «{name}» уже нет")
+    return project
+
+
 def find(name: str | None) -> Project | None:
     """The project of that name; None without one, or with an unreadable file (load says why where it matters)."""
     try:
-        return next((project for project in load() if project.name == name), None)
+        return _named(load(), name)
     except ValueError:
         return None
 
@@ -415,6 +421,11 @@ def account_files(directory: str) -> list[str]:
         return []
     return [os.path.join(directory, name) for name in sorted(os.listdir(directory))
             if name.endswith((".session", ".jsession"))]
+
+
+def free_accounts() -> list[str]:
+    """The .jsession files of the accounts in no project (FREE_DIR), by name."""
+    return [path for path in account_files(FREE_DIR) if path.endswith(".jsession")]
 
 
 def _worker_dirs() -> list[str]:
@@ -473,7 +484,11 @@ def taken(path: str) -> str:
 
 def account_label(path: str) -> str:
     """A worker's file in a list, read offline: @username, else the name, and the phone."""
-    account = read_account(path) or {}
+    return label_of(path, read_account(path) or {})
+
+
+def label_of(path: str, account: dict) -> str:
+    """account_label's, of its file's "account" part already read (read_account's)."""
     name = (f"@{account['username']}" if account.get("username")
             else full_name(account.get("first_name"), account.get("last_name")))
     phone = account.get("phone_number")
@@ -533,8 +548,10 @@ def refused_anywhere() -> dict:
     them again."""
     found = {}
     for home in _homes():
+        if not (refusals := outreach.refusals(home)):  # its sends' log read only for a refusal to name
+            continue
         names = outreach.usernames(home)
-        for pair, at in outreach.refusals(home).items():
+        for pair, at in refusals.items():
             entry = found.setdefault(str(pair[1]), {"username": None, "at": at})
             entry["username"] = names.get(pair) or entry["username"]
             entry["at"] = max(entry["at"], at)

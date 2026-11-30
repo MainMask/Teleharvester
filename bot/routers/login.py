@@ -183,7 +183,7 @@ async def phone_resend(callback: CallbackQuery, state: FSMContext):
         await _end_login(callback.message, state, f"Вход устарел — начните заново: {menu_path(ADD)}.")
         return
     try:  # as the first request: a dead proxy must not hang the button
-        await asyncio.wait_for(login.client.send_code_request(login.phone), sign_in.FETCH_TIMEOUT * 2)
+        await sign_in.request_code(login.client, login.phone)
     except errors.FloodWaitError as err:
         await callback.message.answer(f"⚠️ Слишком много попыток, подождите {err.seconds} с.",
                                       reply_markup=_code_kb())

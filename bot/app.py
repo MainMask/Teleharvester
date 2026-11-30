@@ -249,30 +249,10 @@ async def run_bot():
     dp.shutdown.register(chat_broadcasts.stop_watches)  # before stop_jobs: a watch stopped now is continued
     dp.shutdown.register(stop_jobs)  # before the scrapes' wait: theirs is the longest
     dp.shutdown.register(scraping.stop_for_shutdown)
-    dp.startup.register(autoreply.start)
-    dp.shutdown.register(autoreply.stop)
-    dp.startup.register(status_daily.start)
-    dp.shutdown.register(status_daily.stop)
-    dp.startup.register(warmup_daily.start)
-    dp.shutdown.register(warmup_daily.stop)
-    dp.startup.register(autopilot_daily.start)
-    dp.shutdown.register(autopilot_daily.stop)
-    dp.startup.register(proxy_daily.start)
-    dp.shutdown.register(proxy_daily.stop)
-    dp.startup.register(security_daily.start)
-    dp.shutdown.register(security_daily.stop)
-    dp.startup.register(toolsy_sync.start)
-    dp.shutdown.register(toolsy_sync.stop)
-    dp.startup.register(digest.start)
-    dp.shutdown.register(digest.stop)
-    dp.startup.register(backup.start)
-    dp.shutdown.register(backup.stop)
-    dp.startup.register(inbox_remind.start)
-    dp.shutdown.register(inbox_remind.stop)
-    dp.startup.register(pause_alert.start)
-    dp.shutdown.register(pause_alert.stop)
-    dp.startup.register(id_dates_update.start)
-    dp.shutdown.register(id_dates_update.stop)
+    for background in (autoreply, status_daily, warmup_daily, autopilot_daily, proxy_daily, security_daily,
+                    toolsy_sync, digest, backup, inbox_remind, pause_alert, id_dates_update):
+        dp.startup.register(background.start)
+        dp.shutdown.register(background.stop)
     # last: a stop that hangs until systemd kills the bot leaves the marker, so the next start says so
     dp.shutdown.register(mark_stopped)
 

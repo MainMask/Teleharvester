@@ -51,7 +51,8 @@ class ChangeNameFunc(TelethonFunction):
             old_name = full_name(me.first_name, me.last_name)
 
             try:
-                await session(
+                await self.call(
+                    session,
                     UpdateProfileRequest(
                         first_name=first_name,
                         last_name=last_name or ""

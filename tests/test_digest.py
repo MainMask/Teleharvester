@@ -158,3 +158,14 @@ def test_a_hypothesis_whose_data_judge_it_is_due_every_day(monkeypatch):
     monkeypatch.setattr(outreach, "due", lambda h, numbers: [4, 7])
     text = "\n".join(digest.project_lines(home, os.path.join(home, "sessions"), NOW))
     assert "🧪 Пора подвести итог (D · Data): #4, #7 — 🧪 Гипотезы → 🏁 Итог" in text
+
+
+def test_the_day_s_frozen_workers_are_told_beside_the_dead_and_the_restricted():
+    home = conftest.home()
+    directory = os.path.join(home, "sessions")
+    os.makedirs(directory)
+    json.dump({"account": {"user_id": 9}}, open(os.path.join(directory, "9.jsession"), "w"))
+    batches.mark_frozen(9)
+
+    assert "🤖 Воркеры за день: 💀 умерли 0 · ⛔ ограничены бессрочно 0 · 🥶 заморожены 1" in \
+        "\n".join(digest.project_lines(home, directory, NOW))

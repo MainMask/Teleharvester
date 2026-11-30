@@ -196,7 +196,7 @@ def set_target(home: str, number: int, target: dict) -> bool:
     such open hypothesis, or it has a target and ran)."""
     state = load(home)
     found = _find(state, number)
-    if found is None or found.get("closed") or (found.get("target") and has_runs(home, number)):
+    if found is None or found.get("closed") or (found.get("target") and _ran(state, number)):
         return False
     found["target"] = target
     _save(home, state)
@@ -220,22 +220,26 @@ def edit_hypothesis(home: str, number: int, text: str) -> bool:
     had; False if not changed (no such hypothesis, or it ran)."""
     state = load(home)
     found = _find(state, number)
-    if found is None or has_runs(home, number):
+    if found is None or _ran(state, number):
         return False
     found["text"] = text
     _save(home, state)
     return True
 
 
+def _ran(state: dict, number: int) -> bool:
+    return any(run.get("hypothesis") == number for run in state["runs"])
+
+
 def has_runs(home: str, number: int) -> bool:
-    return any(run.get("hypothesis") == number for run in load(home)["runs"])
+    return _ran(load(home), number)
 
 
 def delete_hypothesis(home: str, number: int) -> bool:
     """Gone, if no mailing ran under it (one that did is data: it is closed instead); False if not deleted."""
-    if has_runs(home, number):
-        return False
     state = load(home)
+    if _ran(state, number):
+        return False
     kept = [h for h in state["hypotheses"] if h["id"] != number]
     if len(kept) == len(state["hypotheses"]):
         return False
@@ -454,7 +458,7 @@ def sync_payments(home: str, payments: list[dict]) -> tuple[int, list[dict]]:
     mark only where the sum differs from the pair's last synced one; a pair synced before whose payments are gone
     (refunded, or taken by another project) gets 0. (people matched, the marks written: each {"user", "username",
     "amount", "was": the sum before, "hypothesis", "variant": its send's}); Unreadable for STATE_NAME edited badly."""
-    runs = {run["id"]: run for run in load(home)["runs"]}
+    runs = _runs(home)
     sends, found = _attributed(home, payments)
     wanted = {(send["worker"], user): (total, first, send, code) for user, (total, first, send, code) in found.items()}
     synced = {(m["worker"], m["user"]): m for m in json_file.load_lines(os.path.join(home, PAYMENTS_NAME))
@@ -469,11 +473,11 @@ def sync_payments(home: str, payments: list[dict]) -> tuple[int, list[dict]]:
     for (worker, user), (total, first, send, code) in wanted.items():
         mark = synced.get((worker, user), {})
         was = mark.get("amount", 0)
+        # a mark made before its currency was kept: written again, no news to tell
+        if was != total or (code and mark.get("currency") != code):
+            log_payment(home, worker, user, total, first, toolsy=True, currency=code)
         if was != total:
-            log_payment(home, worker, user, total, first, toolsy=True, currency=code)
             changes.append(change(user, send, total, was))
-        elif code and mark.get("currency") != code:  # a mark made before its currency was kept: no news to tell
-            log_payment(home, worker, user, total, first, toolsy=True, currency=code)
     for (worker, user), mark in synced.items():
         if mark["amount"] and (worker, user) not in wanted:
             log_payment(home, worker, user, 0, toolsy=True)
@@ -556,7 +560,7 @@ def guard(home: str, followup: bool, hypothesis: int | None, since: str, now: da
     BLOCKS_MAX of its workers' restrictions (_blocked: scattered over runs none of which stopped); or its last run since
     then stopped by its workers' restrictions; None while they are fine or fewer than GUARD_MIN."""
     now = now or datetime.now()
-    runs = {run["id"]: run for run in load(home)["runs"]}
+    runs = _runs(home)
 
     def mine(run) -> bool:
         return run.get("hypothesis") == hypothesis and (run.get("kind") == FOLLOWUP) == followup
@@ -579,7 +583,7 @@ def worker_verdicts(home: str, since: dict[str, str], now: datetime | None = Non
     follow-up's, from `since` ({worker: when}: its last ▶️ Вернуть) on — are past guard's bars (_verdict), or whose
     last WORKER_WINDOW have WORKER_STOPS people who asked to stop (_stops); the fine ones left out."""
     now = now or datetime.now()
-    runs = {run["id"]: run for run in load(home)["runs"]}
+    runs = _runs(home)
     by_worker = defaultdict(list)
     for send in _joined(home, runs):  # in time order
         if send["at"] >= since.get(send["worker"], ""):
@@ -630,7 +634,7 @@ def pilot(home: str, hypothesis: int | None, now: datetime | None = None
     if not runs:
         return True, None, None
     # the sends counted from their log alone: all_sends (every log joined) only once the pilot is judged
-    sent = Counter(s["run"] for s in json_file.load_lines(os.path.join(home, SENDS_NAME)))
+    sent = Counter(s["run"] for s in sends(home))
     # ⏹ before PILOT_MIN sends: nothing tested
     runs = [run for run in runs if not run.get("cancelled") or sent[run["id"]] >= PILOT_MIN]
     pilot_runs, total, blocked, failed = [], 0, set(), None
@@ -679,10 +683,11 @@ def resting(home: str, worker: str, now: datetime | None = None) -> str | None:
     """Why the worker (its session file's name) writes to no one more today: a person it wrote to asked today not to
     be written to (_asked) — the day a person complains, others report it as spam; None while no one has."""
     today = (now or datetime.now()).strftime("%Y-%m-%d")
-    stopped = {user: entry for user, entry in stop_list.load().items() if entry.get("at", "") >= today}
+    stopped = {user: entry for user, entry in stop_list.load().items() if entry.get("at", "") >= today
+               and entry.get("reason") not in (stop_list.LIST, stop_list.CLOSED)}  # _asked's: no one asked
     if not stopped:  # most days: the sends are not read at all
         return None
-    mine = [s for s in json_file.load_lines(os.path.join(home, SENDS_NAME)) if s["worker"] == worker]
+    mine = [s for s in sends(home) if s["worker"] == worker]
     if not _asked(mine, stopped):
         return None
     return "сегодня человек попросил не писать — отдыхает до завтра"
@@ -697,7 +702,8 @@ def _verdict(sends: list[dict], now: datetime, least: int = GUARD_MIN, stopped: 
         return None
     asked = _asked(sends, stop_list.load() if stopped is None else stopped)
     negative = {id(s) for s in asked} | {id(s) for s in sends if s["reply"] and s["refused"]}
-    old = [s for s in sends if s.get("msg") and now - _time(s["at"]) >= UNSEEN]
+    cut = _until(now, UNSEEN)
+    old = [s for s in sends if s.get("msg") and s["at"] <= cut]
     unseen = [s for s in old if s["read"] is None and not s["reply"]]
     found = [(len(asked), len(sends), STOP_MAX, "попросили не писать"),
              (len(negative), len(sends), NEGATIVE_MAX, "отказались или попросили не писать")]
@@ -714,7 +720,7 @@ def unanswered(home: str) -> list[dict]:
     is no answer), their answer not a refusal: [{"worker", "user", "username", "since": their first message since
     that answer, "last": their last one, "text": its text}], the longest waiting first."""
     pending = {}  # (worker, person) -> their messages since the last answer by a person
-    for message in sorted(json_file.load_lines(os.path.join(home, DIALOGS_NAME)), key=lambda m: m["at"]):
+    for message in sorted(dialogs(home), key=lambda m: m["at"]):
         pair = (message["worker"], message["user"])
         if message.get("dir") != "out":
             pending.setdefault(pair, []).append(message)
@@ -728,8 +734,18 @@ def unanswered(home: str) -> list[dict]:
     return sorted(found, key=lambda entry: entry["since"])
 
 
+def _runs(home: str) -> dict:
+    """The project's runs by their ids."""
+    return {run["id"]: run for run in load(home)["runs"]}
+
+
 def _time(value: str) -> datetime:
     return datetime.strptime(value, TIME_FORMAT)
+
+
+def _until(now: datetime, age: timedelta) -> str:
+    """The stamp a send at least `age` old is at or before: compared as text, no send's stamp parsed."""
+    return (now - age).strftime(TIME_FORMAT)
 
 
 def _links(run: dict | None, variant: str | None) -> list[str]:
@@ -757,7 +773,7 @@ def _joined(home: str, runs: dict) -> list[dict]:
         by_pair[(send["worker"], send["user"])].append(send)
     _blocks(sends, runs)
     answered = {}  # (worker, person) -> the send they replied to
-    for message in sorted(json_file.load_lines(os.path.join(home, DIALOGS_NAME)), key=lambda m: m["at"]):
+    for message in sorted(dialogs(home), key=lambda m: m["at"]):
         pair = (message["worker"], message["user"])
         if pair in answered:
             answered[pair]["dialog"].append(message)
@@ -795,7 +811,7 @@ def _blocks(sends: list[dict], runs: dict):
 
 def all_sends(home: str) -> list[dict]:
     """Every send of the project, as _joined gives them: the logs read once for all their uses."""
-    return _joined(home, {run["id"]: run for run in load(home)["runs"]})
+    return _joined(home, _runs(home))
 
 
 def followup_candidates(home: str, days: float, now: datetime | None = None) -> list[dict]:
@@ -804,7 +820,7 @@ def followup_candidates(home: str, days: float, now: datetime | None = None) -> 
     wrote to them last, its last send `days` old or older. [{"user_id", "username", "worker", "read": the last send
     seen read}], the earliest mailed first; pick takes whom of them."""
     now = now or datetime.now()
-    runs = {run["id"]: run for run in load(home)["runs"]}
+    runs = _runs(home)
     pairs = defaultdict(list)
     for send in _joined(home, runs):  # in time order
         pairs[(send["worker"], send["user"])].append(send)
@@ -896,19 +912,20 @@ def _numbers(sends: list[dict], now: datetime) -> dict:
     """The sends' numbers. The rate counts the sends whose REPLY_WINDOW is over (`counted`), an answer within it
     (`replied`): a younger send's answer may still come — while none is that old, all of them (`fresh` says so).
     `replied_all`: answered at all; the median delay of those."""
-    matured = [s for s in sends if now - _time(s["at"]) >= REPLY_WINDOW]
+    window, unseen_at, attribution = (_until(now, age) for age in (REPLY_WINDOW, UNSEEN, ATTRIBUTION))
+    matured = [s for s in sends if s["at"] <= window]
     counted = matured or sends
     # a lead: an answer within the window that is no refusal; the refusals counted apart
-    replied = sum(1 for s in counted if s["reply"] and s["delay"] <= REPLY_WINDOW and not s["refused"])
+    replied = sum(map(_lead, counted))
     delays = [s["delay"] for s in sends if s["reply"]]
     readable = [s for s in counted if s.get("msg")]  # a send logged with its message's id: its read can be seen
     paid = [s for s in sends if s["payment"]]
     revenue = sum(s["payment"].get("amount") or 0 for s in paid)
     # Telegram takes a message to one who blocked the worker as sent: never read, it is the only sign
     unseen = sum(1 for s in sends if s.get("msg") and s["read"] is None and not s["reply"]
-                 and now - _time(s["at"]) >= UNSEEN)
+                 and s["at"] <= unseen_at)
     linked = [s for s in sends if s["links"]]
-    settled = [s for s in sends if now - _time(s["at"]) >= ATTRIBUTION]  # their payments in: CR's final (measure)
+    settled = [s for s in sends if s["at"] <= attribution]  # their payments in: CR's final (measure)
     return {
         "funnel": _funnel(sends),
         "current": _current(sends),
@@ -917,7 +934,7 @@ def _numbers(sends: list[dict], now: datetime) -> dict:
         "replied": replied,
         "replied_all": len(delays),
         "refused": sum(1 for s in sends if s["reply"] and s["refused"]),
-        "leads": sum(1 for s in sends if s["reply"] and not s["refused"]),  # at any time: what the money bought
+        "leads": len(_answered(sends)),  # at any time: what the money bought
         "rate": replied / len(counted) * 100 if counted else 0.0,
         "interval": interval(replied, len(counted)),
         "median": statistics.median(delays) if delays else None,
@@ -926,9 +943,9 @@ def _numbers(sends: list[dict], now: datetime) -> dict:
         "readable": len(readable),
         "read": sum(1 for s in readable if s["read"] is not None and s["read"] <= REPLY_WINDOW),
         # of the readable ones read, those answered within the window, no refusal (an answer is a read: _joined)
-        "read_replied": sum(1 for s in readable if s["reply"] and s["delay"] <= REPLY_WINDOW and not s["refused"]),
+        "read_replied": sum(map(_lead, readable)),
         "paid": len(paid),
-        "paid_leads": sum(1 for s in paid if s["reply"] and not s["refused"]),
+        "paid_leads": len(_answered(paid)),
         "settled": len(settled),
         "settled_paid": sum(1 for s in settled if s["payment"]),
         "revenue": revenue,
@@ -966,6 +983,11 @@ def _funnel(sends: list[dict]) -> dict | None:
 def _answered(sends: list[dict]) -> list[dict]:
     """The leads: the sends answered with no refusal."""
     return [s for s in sends if s["reply"] and not s["refused"]]
+
+
+def _lead(send: dict) -> bool:
+    """A lead within the window: answered within REPLY_WINDOW, no refusal."""
+    return bool(send["reply"] and send["delay"] <= REPLY_WINDOW and not send["refused"])
 
 
 def _payers(sends: list[dict]) -> set[tuple[str, int]]:
@@ -1008,7 +1030,7 @@ def stats(home: str, now: datetime | None = None, since: datetime | None = None)
     it came."""
     now = now or datetime.now()
     start = since.strftime(TIME_FORMAT) if since else ""
-    runs = {run["id"]: run for run in load(home)["runs"]}
+    runs = _runs(home)
     grouped = defaultdict(list)
     for send in _joined(home, runs):
         if send["at"] >= start:
@@ -1020,8 +1042,9 @@ def stats(home: str, now: datetime | None = None, since: datetime | None = None)
         for send in sends:
             run = runs.get(send["run"])
             if send.get("variant") and run and run.get("variants"):
-                tests.setdefault(_pair(run), [run, []])[1].append(send)
-                tests[_pair(run)][0] = max(tests[_pair(run)][0], run, key=lambda r: r["id"])
+                entry = tests.setdefault(_pair(run), [run, []])
+                entry[1].append(send)
+                entry[0] = max(entry[0], run, key=lambda r: r["id"])
         if tests:
             result[key]["ab"] = [
                 {"texts": tuple(text for text, _ in pair), "source": [v.get("source") for v in run["variants"]],
@@ -1036,7 +1059,8 @@ def _scores(sends: list[dict], now: datetime, key) -> tuple[dict, float, str]:
     refusal); once MIN_PAYERS of those sends are paid for, by the revenue (REVENUE: what was paid, per send) — what the
     mailing is for, too noisy before. Smoothed towards the project's by PRIOR_SENDS sends of it: a group of 3 sends and
     1 answer is not taken for the best. No such sends yet: ({}, 0.0, LEADS)."""
-    matured = [s for s in sends if now - _time(s["at"]) >= REPLY_WINDOW]
+    window = _until(now, REPLY_WINDOW)
+    matured = [s for s in sends if s["at"] <= window]
     if not matured:
         return {}, 0.0, LEADS
 
@@ -1048,7 +1072,7 @@ def _scores(sends: list[dict], now: datetime, key) -> tuple[dict, float, str]:
     def value(send) -> float:
         if by == REVENUE:
             return paid(send)
-        return float(bool(send["reply"] and send["delay"] <= REPLY_WINDOW and not send["refused"]))
+        return float(_lead(send))
 
     p0 = sum(map(value, matured)) / len(matured)
     grouped = defaultdict(list)
@@ -1064,7 +1088,7 @@ def source_scores(home: str, now: datetime | None = None, sends: list[dict] | No
     """_scores of the sources (the base's Group) — the mailing's order (rank). `sends`: the project's as stats gives
     them, not read again."""
     if sends is None:
-        sends = _joined(home, {run["id"]: run for run in load(home)["runs"]})
+        sends = all_sends(home)
     return _scores(sends, now or datetime.now(), lambda send: send.get("source") or None)
 
 
@@ -1073,7 +1097,7 @@ def hour_scores(home: str, now: datetime | None = None, sends: list[dict] | None
     """_scores of the hours the sends went at (0–23) — when ✈️ Автопилот runs (bot/services/autopilot_daily.py).
     `sends`: as source_scores'."""
     if sends is None:
-        sends = _joined(home, {run["id"]: run for run in load(home)["runs"]})
+        sends = all_sends(home)
     return _scores(sends, now or datetime.now(), lambda send: _time(send["at"]).hour)
 
 
@@ -1553,6 +1577,7 @@ def _rate_cells(n: dict) -> str:
 
 def _section(title: str, hypothesis: dict | None, runs: list[dict], numbers: dict | None) -> list[str]:
     lines = [f"## {title}", ""]
+    sends = numbers["sends"] if numbers else []
     if hypothesis is not None:
         lines += [_quote(hypothesis["text"]), "", f"- **Этап:** {status(hypothesis, bool(runs), numbers)}"]
         if hypothesis.get("parent"):
@@ -1567,12 +1592,12 @@ def _section(title: str, hypothesis: dict | None, runs: list[dict], numbers: dic
     else:
         lines.append("- Отправок пока нет.")
     lines.append("")
-    for number, test in enumerate(numbers.get("ab", []) if numbers else [], 1):
+    for number, test in enumerate((numbers or {}).get("ab", []), 1):
         lines += [f"### {test_title(number, test)}", "", *(f"- {line}" for line in ab_lines(test)), ""]
 
     if runs:
         by_run = defaultdict(list)
-        for send in numbers["sends"] if numbers else []:
+        for send in sends:
             by_run[send["run"]].append(send)
         lines += ["### Запуски", ""]
         for run in runs:  # what was planned, what went out (caps, privacy, Premium-only cut it), when
@@ -1594,14 +1619,14 @@ def _section(title: str, hypothesis: dict | None, runs: list[dict], numbers: dic
             lines += [*([f"**Вариант {label}:**", ""] if label else []), _quote(text),
                       *([f"\n_+ медиа: {media}_"] if media else []), ""]
 
-    paid = [s for s in numbers["sends"] if s["payment"]] if numbers else []
+    paid = [s for s in sends if s["payment"]]
     if paid:
         lines += [f"### Оплаты ({len(paid)})", "", *(_payment(send) for send in paid[:MAX_REPORT_REPLIES])]
         if len(paid) > MAX_REPORT_REPLIES:
             lines.append(f"- … и ещё {len(paid) - MAX_REPORT_REPLIES}")
         lines.append("")
 
-    replies = [s for s in numbers["sends"] if s["reply"]] if numbers else []
+    replies = [s for s in sends if s["reply"]]
     if replies:
         lines += [f"### Диалоги ({len(replies)})", ""]
         for send in replies[:MAX_REPORT_REPLIES]:

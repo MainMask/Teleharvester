@@ -296,9 +296,10 @@ BOT_FUNCTIONS = [
                 "одно фото выбранным воркерам или случайные из photos/ региона проекта"),
     BotFunction("setchannel", "SetPersonalChannelFunc", "📺 Канал в профиль", SAFE, PROFILE,
                 "канал воркера как у канала поста (название, описание, аватар — можно свои) с этим постом — в "
-                "профиль; созданный раньше обновляется, а не создаётся заново"),
+                "профиль, его @username — в конец bio (можно выключить); созданный раньше обновляется, а не "
+                "создаётся заново"),
     BotFunction("clearchannel", "ClearPersonalChannelFunc", "📺 Убрать канал", SAFE, PROFILE,
-                "снимает личный канал, закреплённый в профиле"),
+                "снимает личный канал, закреплённый в профиле, и его @username из bio"),
     # 🤖 Аккаунты → 🔐 Безопасность: the account's protection and privacy, then the irreversible wipe
     BotFunction("2fa", "SetPasswordFunc", "🔒 Пароль 2FA", SAFE, SECURITY,
                 "ставит облачный пароль выбранным воркерам"),

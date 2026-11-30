@@ -5,11 +5,11 @@ import csv
 import os
 from datetime import datetime, timedelta, timezone
 
-from modules import parquet_db, profile_done, scraped_files
+from modules import parquet_db, profile_done, scraped_files, stop_list
+from scraper.datafiles import FORMULA_START
 
 WHOLE = "whole"  # the mailing's and the contacts' choice of it, in place of a file's path
 EXPORT_COLUMNS = ("user_id", "access_hash", "owner_id", "username", "name", "phone", "premium")
-FORMULA_START = ("=", "+", "-", "@", "\t", "\r")  # what Excel takes a cell for a formula by
 TIME_FORMAT = "%Y-%m-%d %H:%M:%S"  # a base's Last Active, in UTC (scraper/members.py, scraper/analysis.py)
 
 
@@ -18,12 +18,6 @@ def sources(name: str) -> list[tuple[str, str]]:
     (not the newest a list shows: an older scrape's people must not drop out of it), then its list
     (scraped_files.project_files)."""
     return scraped_files.project_files(name, limit=None, kinds=("participants", "list"))
-
-
-def _username(value) -> str | None:
-    """A username as compared across the files (@Alice = alice); None for none, a phone or an id."""
-    name = str(value or "").strip().lstrip("@").casefold()
-    return name if name and not name.lstrip("+").isdigit() else None
 
 
 def drop_inactive(rows: list, days: int, now: datetime | None = None) -> tuple[list, int]:
@@ -77,8 +71,9 @@ def merged(name: str, owners=frozenset(), only=None) -> list:
     # the most recently active first (the mailing writes to them before the rest, a limit takes them), the ones of no
     # known date after them in their files' order
     people.sort(key=lambda row: row.get("last_active") or "", reverse=True)
-    known = {_username(row["username"]) for row in people} - {None}
-    return people + [line for line in lines if _username(line) is None or _username(line) not in known]
+    known = {stop_list.username_key(row["username"]) for row in people} - {None}
+    return people + [line for line in lines
+                     if stop_list.username_key(line) is None or stop_list.username_key(line) not in known]
 
 
 def worker_ids(storage) -> set[int]:
@@ -141,7 +136,7 @@ def export(name: str, path: str) -> int:
                 if str(row["name"]).startswith(FORMULA_START):
                     row["name"] = f"'{row['name']}"
                 writer.writerow(row)
-            elif _username(person):
+            elif stop_list.username_key(person):
                 writer.writerow({"username": person})
             else:
                 writer.writerow({"phone": person})

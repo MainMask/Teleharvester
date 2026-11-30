@@ -156,6 +156,13 @@ class Storage:
         pass
 
 
+def full_user(bio="", channel=None):
+    """users.getFullUser's answer: the worker's `bio`, `channel` the username of the channel in its profile (None:
+    none)."""
+    return ns(users=[ns(premium=False)], chats=[ns(id=50, username=channel)],
+              full_user=ns(about=bio, personal_channel_id=50 if channel else None))
+
+
 class Session:
     """A worker's Telethon client: its requests and messages succeed, and are kept."""
 
@@ -169,7 +176,7 @@ class Session:
     def __call__(self, request):
         async def _c():
             self.requests.append(request)
-            return "ok"
+            return full_user() if type(request).__name__ == "GetFullUserRequest" else "ok"
         return _c()
 
     async def send_message(self, *a, **k):
@@ -211,14 +218,23 @@ SPAMBOT_CLEAN = "Good news, no limits are currently applied."
 SPAMBOT_FOREVER = "Unfortunately...\nyou are limited forever."
 
 
+def app_config(**values):
+    """help.getAppConfig's answer with these keys (freeze_since_date=…, …)."""
+    from telethon.tl.types import JsonNumber, JsonObject, JsonObjectValue, JsonString
+
+    return ns(config=JsonObject([JsonObjectValue(key, JsonString(value) if isinstance(value, str) else
+                                                 JsonNumber(value)) for key, value in values.items()]))
+
+
 class SpamBotSession:
-    """A worker @SpamBot can be asked about (it answers `reply`); `dead`: a banned / logged-out account (me=None).
-    It records what it was asked to add; `people`: {username: user id} a base row's username resolves to."""
+    """A worker @SpamBot can be asked about (it answers `reply`); `dead`: a banned / logged-out account (me=None);
+    `frozen`: its app config's freeze_* keys. It records what it was asked to add; `people`: {username: user id} a
+    base row's username resolves to."""
     people: dict = {}
 
-    def __init__(self, uid, tmp_path, reply=SPAMBOT_CLEAN, dead=False):
+    def __init__(self, uid, tmp_path, reply=SPAMBOT_CLEAN, dead=False, frozen=None):
         self.uid, self.path, self.sent, self.added = uid, str(tmp_path / "sessions" / f"w{uid}.jsession"), [], []
-        self.reply, self.dead = reply, dead
+        self.reply, self.dead, self.frozen = reply, dead, frozen or {}
         self.session = ns(_entities=set())
 
     async def connect(self):
@@ -234,6 +250,10 @@ class SpamBotSession:
         return ns(username=username, user_id=self.people.get(username))
 
     async def __call__(self, request):
+        from telethon.tl.functions.help import GetAppConfigRequest
+
+        if isinstance(request, GetAppConfigRequest):
+            return app_config(**self.frozen)
         self.added.append(request.id)
 
     def conversation(self, *_):

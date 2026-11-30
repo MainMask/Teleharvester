@@ -75,8 +75,7 @@ async def ru_run(message: Message, state: FSMContext, pool: WorkerPool, function
     comment = await _typed_comment(message)
     if comment is None:
         return
-    if manager.active:
-        await busy_step(message, manager, REPORTS, "пришлите комментарий ещё раз")
+    if await busy_step(message, manager, REPORTS, "пришлите комментарий ещё раз"):
         return
     await _report_user(message, state, pool, functions, manager, comment)
 
@@ -180,8 +179,7 @@ async def rm_begin(message: Message, state: FSMContext, pool: WorkerPool, functi
     comment = await _typed_comment(message)
     if comment is None:
         return
-    if manager.active:
-        await busy_step(message, manager, REPORTS, "пришлите комментарий ещё раз")
+    if await busy_step(message, manager, REPORTS, "пришлите комментарий ещё раз"):
         return
     await _report_posts(message, state, pool, functions, manager, comment)
 

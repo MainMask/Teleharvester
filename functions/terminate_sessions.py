@@ -12,7 +12,7 @@ class TerminateSessionsFunc(TelethonFunction):
     async def terminate_sessions(self, session: TelegramClient, report):
         async with self.storage.ainitialize_session(session):
             try:
-                authorizations = await session(GetAuthorizationsRequest())
+                authorizations = await self.call(session, GetAuthorizationsRequest())
             except Exception as error:
                 self.progress_failed()
                 await report(f"[!] не удалось получить список сессий: {error}")
@@ -24,7 +24,7 @@ class TerminateSessionsFunc(TelethonFunction):
             for authorization in authorizations.authorizations:
                 if authorization.hash not in (0, reserve):
                     try:
-                        await session(ResetAuthorizationRequest(hash=authorization.hash))
+                        await self.call(session, ResetAuthorizationRequest(hash=authorization.hash))
                     except Exception as error:
                         failed = True
                         self.progress_failed()

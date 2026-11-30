@@ -12,7 +12,7 @@ import os
 from bot.services import periodic
 from bot.services.admins import tell
 from bot.services.screens import fold, head, project_label
-from modules import json_file, projects, proxy6, proxy_geo, proxy_status, tdata_import
+from modules import json_file, proxy6, proxy_geo, proxy_status
 from modules.registry import menu_path
 
 ROUND = 3600  # seconds between checks for a project due
@@ -20,12 +20,6 @@ EVERY = datetime.timedelta(days=1)
 ALERTED_NAME = "proxies_alerted.json"  # in the project's folder: the problems last told
 
 _running: set[str] = set()  # the projects' folders whose proxies are being checked now
-
-
-def proxies_of(home: str) -> tuple[list, list]:
-    """(the project's pool, its proxies for the restricted); ValueError for a list edited badly."""
-    return (tdata_import.load_proxies(projects.proxies_path(home)),
-            tdata_import.load_proxies(projects.restricted_proxies_path(home)))
 
 
 def running(home: str) -> bool:
@@ -93,7 +87,7 @@ async def run_due(bot, workspaces, admins, now: datetime.datetime):
     for workspace in workspaces.all():
         home = workspace.pool.storage.home
         try:
-            pool, spare = proxies_of(home)
+            pool, spare = proxy_geo.lists(home)
         except ValueError:  # told in 🌐 Прокси
             continue
         proxies = pool + spare

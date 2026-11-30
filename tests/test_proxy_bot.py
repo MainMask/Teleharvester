@@ -25,6 +25,7 @@ class _Pool:
         self.storage = storage
         self.polling = polling  # the worker autoreply is polling now (WorkerPool.polling)
         self.scraping = scraping  # the session paths a scrape runs on
+        self.in_job = []  # the workers of the job running (WorkerPool.in_job)
 
     def busy(self, path):
         return False
@@ -253,17 +254,49 @@ def _workspace(storage, project_id=7, active=False):
               manager=ns(active=active, label="Рассылка", project_id=project_id))
 
 
-def test_the_status_check_offers_the_move_only_when_there_is_one(tmp_path, monkeypatch):
+def _moving(monkeypatch, pending):
+    """rehome's dry run finds `pending`; rehome_now records the pool's in_job when it moves and reports "moved"."""
     from bot.routers import spamblock
 
+    moved = []
+
+    async def rehome_now(say, pool):
+        moved.append(list(pool.in_job))
+        return "moved"
+
+    monkeypatch.setattr(spamblock, "rehome", lambda storage, dry_run=False: pending)
+    monkeypatch.setattr(spamblock, "rehome_now", rehome_now)
+    monkeypatch.setattr(spamblock, "frozen_count", lambda storage: 0)
+    return moved
+
+
+def test_the_status_check_moves_the_restricted_by_itself_when_there_is_one_to_move(monkeypatch):
+    from bot.routers import spamblock
+
+    moved = _moving(monkeypatch, {"out": [], "back": [], "stuck": ["x"]})
     bot = Bot()
-    monkeypatch.setattr(spamblock, "rehome", lambda storage, dry_run=False: storage)
-    asyncio.run(spamblock.offer_rehome(bot, 1, _workspace({"out": [], "back": [], "stuck": ["x"]})))
-    assert bot.sent == []  # nothing a press would change
-    asyncio.run(spamblock.offer_rehome(bot, 1, _workspace({"out": ["a", "b"], "back": [], "stuck": []})))
-    (text, markup), = bot.sent
-    assert "на их прокси: 2" in text
-    assert markup.inline_keyboard[0][0].callback_data == "ch:rehome:7"  # the project it was offered for
+    asyncio.run(spamblock.rehome_after_check(bot, 1, _workspace(ns(home=conftest.home()))))
+    assert moved == [] and bot.sent == []  # nothing a move would change
+
+    moved = _moving(monkeypatch, {"out": ["a", "b"], "back": [], "stuck": []})
+    asyncio.run(spamblock.rehome_after_check(bot, 1, _workspace(ns(home=conftest.home()))))
+    assert moved == [[]] and [text for text, _ in bot.sent] == ["moved"]  # no button: done
+
+
+def test_the_check_s_own_workers_do_not_keep_the_move_off_them(monkeypatch):
+    """The status check's job holds its workers (in_job): released by the move, every check let go of its client."""
+    from bot.routers import spamblock
+
+    moved = _moving(monkeypatch, {"out": ["a"], "back": [], "stuck": []})
+    workspace = _workspace(ns(home=conftest.home()))
+    workspace.pool.in_job = ["a"]
+
+    async def run(report, replies=False):
+        pass
+
+    func = ns(run=run, waiting=lambda: [])
+    asyncio.run(spamblock.check_and_offer(Bot(), 1, workspace)(func, None))
+    assert moved == [[]]
 
 
 def test_a_broken_list_is_told_after_the_check(monkeypatch):
@@ -274,7 +307,8 @@ def test_a_broken_list_is_told_after_the_check(monkeypatch):
 
     bot = Bot()
     monkeypatch.setattr(spamblock, "rehome", broken)
-    asyncio.run(spamblock.offer_rehome(bot, 1, _workspace(None)))
+    monkeypatch.setattr(spamblock, "frozen_count", lambda storage: 0)
+    asyncio.run(spamblock.rehome_after_check(bot, 1, _workspace(None)))
     assert "невозможна" in bot.sent[0][0]
 
 
@@ -283,47 +317,6 @@ def _callback(age_hours=0):
     callback = Callback()
     callback.message.date -= datetime.timedelta(hours=age_hours)
     return callback
-
-
-def test_the_move_button_moves_its_own_project_and_waits_for_a_job(monkeypatch):
-    from bot.routers import spamblock
-
-    moved = []
-    monkeypatch.setattr("bot.routers.accounts.proxies.rehome", lambda storage, dry_run=False, busy=():
-                        moved.append(storage.name) or {"out": [], "back": [], "stuck": [], "busy": []})
-    mine = _workspace(ns(name="mine", jsessions_paths={}, home=conftest.home()), 7, active=True)
-    other = _workspace(ns(name="other", jsessions_paths={}), 8)
-    workspaces = ns(get=lambda pid: {7: mine, 8: other}.get(pid))
-
-    cb = _callback()
-    asyncio.run(spamblock.rehome_restricted(cb, ns(value="7"), workspaces))
-    # its job runs: in a pop-up over the button, as every button's while the slot is busy (_common.busy_tap)
-    assert moved == [] and "Занято: идёт «Рассылка»" in cb.alert and not cb.message.texts
-
-    mine.manager.active = False
-    edits = []
-    cb = _callback()
-    cb.message.edit_text = lambda text, **k: asyncio.sleep(0, edits.append(text))
-    asyncio.run(spamblock.rehome_restricted(cb, ns(value="7"), workspaces))
-    assert moved == ["mine"] and edits  # project 7's, whatever the chat is in
-
-
-def test_a_stale_move_button_moves_nothing(monkeypatch):
-    from bot.routers import spamblock
-
-    moved = []
-    monkeypatch.setattr(spamblock, "rehome", lambda storage, dry_run=False: moved.append(storage))
-    cb = _callback(age_hours=25)
-    asyncio.run(spamblock.rehome_restricted(cb, ns(value="7"), ns(get=lambda pid: _workspace("mine"))))
-    assert moved == [] and "устарела" in cb.alert
-
-
-def test_a_button_from_before_the_project_id_is_stale(monkeypatch):
-    from bot.routers import spamblock
-
-    cb = _callback()
-    asyncio.run(spamblock.rehome_restricted(cb, ns(value="go"), ns(get=lambda pid: _workspace("mine"))))
-    assert "устарела" in cb.alert
 
 
 def test_a_bad_pool_list_writes_nothing_for_the_restricted(tmp_path, monkeypatch):

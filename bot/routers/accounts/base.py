@@ -110,15 +110,15 @@ def _country(account: dict) -> str:
     return f"{phone_countries.flag(code)} " if code else ""
 
 
-def _proxy(storage, path: str, account: dict) -> str:
-    """A listed live account's proxy's country, as last found: " · 🌐🇷🇺", ⚠️ before it when not its number's;
-    " · без прокси"; "" for a dead one (no session of the project's any more)."""
+def _proxy(storage, path: str, account: dict, countries: dict) -> str:
+    """A listed live account's proxy's country, as last found (`countries`: proxy_geo.known_countries'): " · 🌐🇷🇺",
+    ⚠️ before it when not its number's; " · без прокси"; "" for a dead one (no session of the project's any more)."""
     js = storage.jsessions_paths.get(path)
     if js is None:
         return ""
     if js.account.proxy is None:
         return " · без прокси"
-    exit_ = proxy_geo.cached(storage.home, js.account.proxy)
+    exit_ = proxy_geo.cached(storage.home, js.account.proxy, countries)
     number = phone_countries.country_of(account.get("phone_number"))
     return f" · 🌐{'⚠️' if number and exit_ and number != exit_ else ''}" \
            f"{phone_countries.flag(exit_) if exit_ else '❔'}"
@@ -137,7 +137,7 @@ async def category_open(callback: CallbackQuery, callback_data: AccountBaseCB, s
         await callback.answer()
         text = f"{screens.title_line(ACCOUNT_LIST, screens.project_name(project))}\n\n{card.personal_text(own)}" \
                f"\n\n{card.PERSONAL_CARDS_HINT}"
-        await card.offer_cards(callback.message, state, own, text, card.back_to_list(project), project, edit=True)
+        await card.offer_cards(callback.message, own, text, card.back_to_list(project), project, edit=True)
         return
     paths = _paths(pool, name)
     if name not in warmup.CATEGORIES or not paths:
@@ -148,19 +148,21 @@ async def category_open(callback: CallbackQuery, callback_data: AccountBaseCB, s
     causes = {path: restricted_workers.CAUSES.get(cause, "")  # a dead one's, if the status check found it
               for path, cause in restricted_workers.load_dead().items()} if name == warmup.DEAD else {}
     lines, paused, resting = [], paused_workers.paused(pool.storage.home), flood_quarantine.active()
+    countries = proxy_geo.known_countries(pool.storage.home) if pool.storage.home else {}
     for path in paths[:SHOWN_ACCOUNTS]:
         error = errors.get(warmup.key(pool.storage, path), {}).get("error") or causes.get(path)
         account = projects.read_account(path) or {}
         age = account_age.label(account.get("registered_at"), account.get("user_id"),
                                 month=account.get("registration_month"))
-        lines.append(f"• {_country(account)}{html.escape(projects.account_label(path))}"
-                     + (f" · 🎂 {age}" if age else "") + _proxy(pool.storage, path, account)
+        lines.append(f"• {_country(account)}{html.escape(projects.label_of(path, account))}"
+                     + (f" · 🎂 {age}" if age else "") + _proxy(pool.storage, path, account, countries)
                      + (" · ⏸ пауза рассылки" if os.path.basename(path) in paused else "")
                      + (f" · 🧊 карантин до {flood_quarantine.text(resting[path]['until'])}"
                         if path in resting else "")
                      + (f" — {html.escape(error)}" if error else ""))
     # the live ones' cards (a dead one's file is no session of the project's any more)
-    live = [account for account in scrape_accounts(pool.storage) if account.path in set(paths)]
+    listed = set(paths)
+    live = [account for account in scrape_accounts(pool.storage) if account.path in listed]
     known = any(causes.get(path) for path in paths)  # none known (all found dead before causes were kept): no split
     counts = Counter(causes.get(path) or "причина неизвестна" for path in paths) if known else {}
     split = f" ({' · '.join(f'{cause} {n}' for cause, n in counts.items())})" if counts else ""
@@ -171,7 +173,7 @@ async def category_open(callback: CallbackQuery, callback_data: AccountBaseCB, s
     tail = [[(ZIP, AccountBaseCB(action="zip", value=name, project=project).pack()),
              (DELETE_ALL, AccountBaseCB(action="del", value=name, project=project).pack())],
             *card.back_to_list(project)]
-    await card.offer_cards(callback.message, state, live, text, tail, project, edit=True)
+    await card.offer_cards(callback.message, live, text, tail, project, edit=True)
 
 
 @router.callback_query(MenuCB.filter(F.action == MenuAction.BATCHES))

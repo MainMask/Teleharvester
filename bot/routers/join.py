@@ -68,8 +68,7 @@ async def got_link(
         await state.clear()
         await back_answer(message, STALE_STEP, IN_CHATS, manager.project_id)
         return
-    if manager.active:
-        await busy_step(message, manager, IN_CHATS, "пришлите ссылку ещё раз")
+    if await busy_step(message, manager, IN_CHATS, "пришлите ссылку ещё раз"):
         return
     await state.clear()
 

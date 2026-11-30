@@ -44,8 +44,7 @@ def proxy_state(storage) -> str:
     with_proxy = sum(1 for js in storage.jsessions_paths.values() if js.account.proxy)
     accounts = f"с прокси {with_proxy} из {len(storage.jsessions_paths)} воркеров"
     try:
-        pool = tdata_import.load_proxies(projects.proxies_path(storage.home))
-        spare = tdata_import.load_proxies(projects.restricted_proxies_path(storage.home))
+        pool, spare = proxy_geo.lists(storage.home)
     except ValueError:  # edited by hand
         return f"Сейчас: ⚠️ список прокси испорчен — пришлите новый · {accounts}."
     lists = f"в списке {len(pool)} прокси" if pool else "списка прокси нет"
@@ -62,8 +61,7 @@ POLLING = "⛔ Идёт проверка автоответа. Повторит�
 async def proxies_busy(message, pool, manager) -> bool:
     """A list sent while a proxy change would rebuild clients in use (a job, the autoreply poll): told, the step
     stays (the list is sent again), True."""
-    if manager.active:  # a job may have started since the prompt
-        await busy_step(message, manager, PROXIES, "пришлите список ещё раз")
+    if await busy_step(message, manager, PROXIES, "пришлите список ещё раз"):  # a job may have started since the prompt
         return True
     if pool.polling is not None:  # its old client is connected through the old proxy until the poll ends
         await back_answer(message, POLLING, PROXIES, manager.project_id)
@@ -98,18 +96,18 @@ async def rebalance_now(pool, before=None) -> str:
         return f"⚠️ Пересадка по странам не удалась: {str(err) or type(err).__name__}"
 
 
-async def rehome_now(message, pool) -> str | None:
+async def rehome_now(say, pool) -> str | None:
     """Move the restricted workers onto their proxies and the others off the pool back into it now
-    (functions.spamblock.rehome), but the ones in use (in_use): the next status check offers them; then the pool's
+    (functions.spamblock.rehome), but the ones in use (in_use): the next status check moves them; then the pool's
     accounts onto their countries' proxies (rebalance_now: the ones back took any place free). The report, or None
-    once a bad proxy list is told."""
+    once a bad proxy list is told (`say`: how, e.g. message.answer)."""
     try:
         report = rehome_report(rehome(pool.storage, busy=in_use(pool)))
     except ValueError as err:  # a list edited by hand
-        await message.answer(f"⚠️ Пересадка невозможна: {err}. Исправьте: {menu_path('proxy')}.")
+        await say(f"⚠️ Пересадка невозможна: {err}. Исправьте: {menu_path('proxy')}.")
         return None
     # the countries not known yet are checked first, which may take minutes: said, not waited in silence
-    if geo := await rebalance_now(pool, lambda count: message.answer(
+    if geo := await rebalance_now(pool, lambda count: say(
             f"🌍 Проверяю страны прокси ({count}) перед пересадкой… до ~{proxy_geo.wait_minutes(count)} мин.")):
         report += f"\n{geo}"
     return report
@@ -218,7 +216,7 @@ async def proxy_spare_choice(callback: CallbackQuery, callback_data: ChoiceCB, s
     await callback.answer()
     set_restricted_proxies(pool.storage, None)
     await state.clear()
-    report = await rehome_now(callback.message, pool)
+    report = await rehome_now(callback.message.answer, pool)
     await callback.message.edit_text("🗑 Ограниченные больше не отделяются." + (f"\n{report}" if report else ""),
                                      reply_markup=back_kb(PROXIES, manager.project_id, fresh=False))
 
@@ -242,6 +240,6 @@ async def proxy_spare_apply(message: Message, state: FSMContext, pool: WorkerPoo
         return
     set_restricted_proxies(pool.storage, raw)
     await state.clear()
-    report = await rehome_now(message, pool)
+    report = await rehome_now(message.answer, pool)
     await message.answer("✅ Прокси для ограниченных сохранены." + (f"\n{report}" if report else ""),
                          reply_markup=back_kb(PROXIES, manager.project_id))

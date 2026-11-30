@@ -367,12 +367,12 @@ def _press(scope, value, state, pool, personal, msg):
     asyncio.run(handler[scope](callback, ChoiceCB(scope=scope, value=value), state, pool, personal))
 
 
-def _list(msg, state, pool, personal):
+def _list(msg, pool, personal):
     """The accounts' cards offered as 🤖 Аккаунты' category does (card.offer_cards): the workers, then the personal."""
     from modules.scraper_creds import scrape_accounts
 
     listed = sorted(scrape_accounts(pool.storage, personal), key=lambda account: account.personal)
-    return accounts.card.offer_cards(msg, state, listed, accounts.card.CARDS_HINT, accounts.card.back_to_list(0), 0)
+    return accounts.card.offer_cards(msg, listed, accounts.card.CARDS_HINT, accounts.card.back_to_list(0), 0)
 
 
 def _key(state, index):
@@ -383,7 +383,7 @@ def _key(state, index):
 def _remove(pool, personal, state=None):
     """🤖 Аккаунты → the account's card → 🗑 Удалить → 🗑 Да; the replies after the list."""
     state, msg = state or State(), Message()
-    asyncio.run(_list(msg, state, pool, personal))
+    asyncio.run(_list(msg, pool, personal))
     _press("acc_act", f"rm.{_key(state, 0)}", state, pool, personal, msg)
     _press("prm_ok", _key(state, 0), state, pool, personal, msg)
     return [text for text, _ in msg.shown[1:]]
@@ -401,12 +401,12 @@ def test_an_old_removal_confirmation_never_removes_another_account(tmp_path, mon
     personal, _, _ = _personal(tmp_path)
     personal.full_sessions = {"personal_sessions/a.jsession": _Me(), "personal_sessions/b.jsession": _Me()}
     state, msg, pool = State(), Message(), _free_pool()
-    asyncio.run(_list(msg, state, pool, personal))
+    asyncio.run(_list(msg, pool, personal))
     old = _key(state, 1)
     _press("acc_act", f"rm.{old}", state, pool, personal, msg)
     # «Удалить b?» is shown; a personal account is added and the list is opened again: it is rebuilt
     personal.full_sessions = {"personal_sessions/0.jsession": _Me(), **personal.full_sessions}
-    asyncio.run(_list(msg, state, pool, personal))
+    asyncio.run(_list(msg, pool, personal))
 
     _press("prm_ok", old, state, pool, personal, msg)  # «Да» on b's old confirmation
     assert removed == [] and "устарел" in msg.shown[-1][0]  # not a.jsession, now at index 1
@@ -425,7 +425,7 @@ def test_a_removal_confirmation_left_too_long_removes_nothing(tmp_path, monkeypa
     personal, _, _ = _personal(tmp_path)
     personal.full_sessions = {"personal_sessions/a.jsession": _Me()}
     state, msg, pool = State(), Message(), _free_pool()
-    asyncio.run(_list(msg, state, pool, personal))
+    asyncio.run(_list(msg, pool, personal))
     _press("acc_act", f"rm.{_key(state, 0)}", state, pool, personal, msg)
     msg.date = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=1)  # asked an hour ago
 
@@ -535,7 +535,7 @@ def test_a_worker_s_card_is_from_what_is_stored_and_has_no_removal(tmp_path, mon
     monkeypatch.chdir(tmp_path)
     pool, personal, _ = _workers_and_me(tmp_path)
     state, msg = State(), Message()
-    asyncio.run(_list(msg, state, pool, personal))
+    asyncio.run(_list(msg, pool, personal))
     _press("acc", _key(state, 0), state, pool, personal, msg)
     text, markup = msg.shown[-1]
     # the number, id and file in <code>: a tap copies them
@@ -557,7 +557,7 @@ def test_a_personal_card_offers_its_removal(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     pool, personal, me = _workers_and_me(tmp_path)
     state, msg = State(), Message()
-    asyncio.run(_list(msg, state, pool, personal))
+    asyncio.run(_list(msg, pool, personal))
     _press("acc", _key(state, 1), state, pool, personal, msg)
     text, markup = msg.shown[-1]
     assert text.startswith("<b>👤 Личный (только для парсинга): me.jsession</b>") and not me.connected
@@ -589,7 +589,7 @@ def test_the_codes_open_in_the_card_s_place_and_go_back_to_it(tmp_path, monkeypa
     monkeypatch.setattr(accounts.card.logins, "fetch_codes", fetch_codes)
     pool, personal, _ = _workers_and_me(tmp_path)
     state, msg = State(), _EditMsg()
-    asyncio.run(_list(msg, state, pool, personal))
+    asyncio.run(_list(msg, pool, personal))
     _press("acc_act", f"codes.{_key(state, 0)}", state, pool, personal, msg)
     text, markup = msg.edits[-1]
     assert "<code>1 2 3 4 5</code>" in text
@@ -609,9 +609,9 @@ def test_an_old_card_s_buttons_do_nothing_after_a_new_list(tmp_path, monkeypatch
     monkeypatch.setattr(accounts.card.logins, "fetch_codes", fetch_codes)
     pool, personal, me = _workers_and_me(tmp_path)
     state, msg = State(), _EditMsg()
-    asyncio.run(_list(msg, state, pool, personal))
+    asyncio.run(_list(msg, pool, personal))
     old = _key(state, 1)  # the personal account's card
-    asyncio.run(_list(msg, state, pool, personal))  # 🤖 Аккаунты again
+    asyncio.run(_list(msg, pool, personal))  # 🤖 Аккаунты again
     for action in ("rm", "codes", "card"):
         _press("acc_act", f"{action}.{old}", state, pool, personal, msg)
         assert "устарел" in msg.shown[-1][0]
@@ -652,7 +652,7 @@ def test_the_cards_of_many_accounts_are_paged(tmp_path, monkeypatch):
     pool.storage, pool._workers = _Storage(sessions=workers), workers
     state, msg = State(), _EditMsg()
     state.data["account_paths"] = ["sessions/other.jsession"]  # a scrape's «На каком аккаунте?» meanwhile
-    asyncio.run(_list(msg, state, pool, None))
+    asyncio.run(_list(msg, pool, None))
     texts = [b.text for row in msg.shown[-1][1].inline_keyboard for b in row]
     assert len(texts) == 24 and texts[0] == "🤖 w000.jsession" and texts[-3:] == ["📄 стр. 1/7", "▶️", "⬅️ Назад"]
     assert state.data["account_paths"] == ["sessions/other.jsession"]  # the list keeps out of its way
@@ -667,7 +667,7 @@ def test_the_cards_of_many_accounts_are_paged(tmp_path, monkeypatch):
     _press("acc", _key(state, 26), state, pool, None, msg)
     assert msg.edits[-1][0].startswith("<b>🤖 Воркер: w026.jsession</b>")
 
-    asyncio.run(_list(msg, state, pool, None))  # 🤖 Аккаунты again: the old ➡️ is stale
+    asyncio.run(_list(msg, pool, None))  # 🤖 Аккаунты again: the old ➡️ is stale
     _press("acc", f"pg.2.{token}", state, pool, None, msg)
     assert "устарел" in msg.shown[-1][0]
 
@@ -723,7 +723,7 @@ def test_the_age_goes_through_the_first_free_valid_worker_and_is_kept(tmp_path, 
               "sessions/ok.jsession": _Client(_me(id=5))}
     pool, personal, kept, asked = _age_pool(tmp_path, monkeypatch, others)
     state, msg = State(), _EditMsg()
-    asyncio.run(_list(msg, state, pool, personal))
+    asyncio.run(_list(msg, pool, personal))
     _press("acc_act", f"age.{_key(state, 0)}", state, pool, personal, msg)
     assert asked == [("sessions/w.jsession", 7, "sessions/ok.jsession", 5)]
     assert kept == [("sessions/w.jsession", "10.2026")]
@@ -736,7 +736,7 @@ def test_the_age_goes_through_the_first_free_valid_worker_and_is_kept(tmp_path, 
 def test_the_age_without_a_free_valid_worker_says_so(tmp_path, monkeypatch):
     pool, personal, kept, asked = _age_pool(tmp_path, monkeypatch, {"sessions/busy.jsession": _Client(_me(id=1))})
     state, msg = State(), _EditMsg()
-    asyncio.run(_list(msg, state, pool, personal))
+    asyncio.run(_list(msg, pool, personal))
     _press("acc_act", f"age.{_key(state, 0)}", state, pool, personal, msg)
     assert msg.edits[-1][0] == accounts.card.NO_RECEIVER and asked == kept == []
 
@@ -745,7 +745,7 @@ def test_a_card_says_telegram_s_month_and_a_personal_one_has_no_age_button(tmp_p
     pool, personal, _, _ = _age_pool(tmp_path, monkeypatch, {})
     pool.storage.jsessions_paths["sessions/w.jsession"].account.registration_month = "10.2026"
     state, msg = State(), _EditMsg()
-    asyncio.run(_list(msg, state, pool, personal))
+    asyncio.run(_list(msg, pool, personal))
     _press("acc", _key(state, 0), state, pool, personal, msg)
     assert "\n🎂 Возраст: " in msg.edits[-1][0] and " (Telegram: 10.2026)\n" in msg.edits[-1][0]
     _press("acc_act", f"age.{_key(state, 1)}", state, pool, personal, msg)  # a forged 🎂 on a personal one

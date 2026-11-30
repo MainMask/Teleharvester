@@ -16,7 +16,8 @@ from bot.routers._common import (SEND_PM_PROMPT, STALE_STEP, ask_again, ask_go, 
                                  busy_step, require_text, resolve, stale_tap)
 from bot.routers.mailing import (DAILY_LINE, DAILY_NO, daily_kb, goal_metric, goal_step, goal_value,
                                  hypothesis_line, hypothesis_step, link_warned, message_source, night_refused,
-                                 picked_hypothesis, spin_warned, start_run, summary, tell_stopped, text_line)
+                                 open_run, picked_hypothesis, spin_warned, start_run, summary, tell_stopped,
+                                 text_line)
 from bot.services.delegation import WorkerPool
 from bot.services.jobs import JobManager
 from bot.services.screens import fold, head
@@ -186,8 +187,7 @@ def _autopilot_on(pool: WorkerPool, data: dict, chat: int, source: dict, run_id:
 @router.message(FollowUp.message)
 async def followup_run(message: Message, state: FSMContext, album, pool: WorkerPool, functions: dict,
                        manager: JobManager, admins=()):
-    if manager.active:  # it couldn't start anyway; the step stays
-        await busy_step(message, manager, MAILING)
+    if await busy_step(message, manager, MAILING):  # it couldn't start anyway; the step stays
         return
     data = await state.get_data()
     if "who" not in data:  # a step whose flow is gone
@@ -241,17 +241,8 @@ async def launch(bot, chat: int, pool: WorkerPool, manager: JobManager, function
     run_data = {**data, "segment": segment(data["days"], data["who"])}
 
     async def job(f, report):
-        try:
-            run_id = await asyncio.to_thread(start_run, pool, run_data, content, len(people), None, None,
-                                             outreach.FOLLOWUP)
-        except Exception as err:
-            run_id = None
-            await report(f"⚠️ Аналитика этого дожима не записывается: {err}")
-        if started is not None:
-            try:
-                await asyncio.to_thread(started, run_id)
-            except Exception as err:  # the autopilot not kept: said, the follow-up goes on
-                await report(f"⚠️ Автопилот не включён: {err}")
+        run_id = await open_run(report, "этого дожима", started, start_run, pool, run_data, content, len(people),
+                                None, None, outreach.FOLLOWUP)
         await f.run(people, content, report, run_id, assigned=assigned, who=data["who"])
         await tell_stopped(bot, chat, admins, manager.project_id, f)
 

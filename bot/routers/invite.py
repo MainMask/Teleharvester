@@ -44,8 +44,7 @@ async def got_destination(
     if destination is None:
         return
 
-    if manager.active:
-        await busy_step(message, manager, IN_CHATS, "пришлите ссылку ещё раз")
+    if await busy_step(message, manager, IN_CHATS, "пришлите ссылку ещё раз"):
         return
     data = await state.get_data()
     await state.clear()

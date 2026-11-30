@@ -112,7 +112,7 @@ def paid_reason(stars) -> str:
 SPIN = re.compile(r"\{([^{}]*\|[^{}]*)\}")  # a group of variants: {a|b|…}, no braces inside
 
 
-def _utf16(text: str) -> int:
+def utf16_len(text: str) -> int:
     """The text's length as Telegram counts entity offsets: in UTF-16 code units."""
     return len(text.encode("utf-16-le")) // 2
 
@@ -130,8 +130,8 @@ def spin(content: RichContent) -> RichContent:
     def add(old_text, new_text, group):
         nonlocal old, new
         pieces.append(new_text)
-        segments.append((old, old + _utf16(old_text), new, new + _utf16(new_text), group))
-        old, new = old + _utf16(old_text), new + _utf16(new_text)
+        segments.append((old, old + utf16_len(old_text), new, new + utf16_len(new_text), group))
+        old, new = old + utf16_len(old_text), new + utf16_len(new_text)
 
     for match in SPIN.finditer(content.text):
         literal = content.text[last:match.start()]

@@ -419,4 +419,4 @@ class SessionsStorage:
             await release_client(session)
 
     def __len__(self):
-        return len(self.sessions)
+        return len(self.full_sessions)

@@ -8,33 +8,16 @@ class PollVoteFunc(TelethonFunction):
     """Vote in poll"""
 
     async def vote(self, session, channel, post_id, option_number, report, comment=None):
-        async with self.storage.ainitialize_session(session):
-            me = await self.poll_me(session, report)
-            if me is None:
-                return False
+        async def act(me) -> str:
+            chat, msg_id = await self.resolve_message(session, channel, post_id, comment)
+            message = await session.get_messages(chat, ids=msg_id)
+            option = message.poll.poll.answers[option_number].option
+            # safe_call waits out short FloodWaits so the vote lands; a long wait
+            # raises AccountLimited, reported as the worker's failure.
+            await self.call(session, functions.messages.SendVoteRequest(peer=chat, msg_id=msg_id, options=[option]))
+            return "проголосовал"
 
-            try:
-                channel, post_id = await self.resolve_message(session, channel, post_id, comment)
-                message = await session.get_messages(channel, ids=post_id)
-                option = message.poll.poll.answers[option_number].option
-
-                # safe_call waits out short FloodWaits so the vote lands; a long wait
-                # raises AccountLimited, caught by the except below and reported.
-                await self.call(session,
-                    functions.messages.SendVoteRequest(
-                        peer=channel,
-                        msg_id=post_id,
-                        options=[option]
-                    )
-                )
-            except Exception as err:
-                self.progress_failed()
-                await report(f"[{me.first_name}] не проголосовал: {err}")
-                return False
-
-            self.progress_ok()
-            await report(f"[{me.first_name}] проголосовал")
-            return True
+        return await self.each_worker(session, report, act, "не проголосовал")
 
     async def answers(self, session, link) -> list[str]:
         """The poll's options as its voters see them (the bot offers them as buttons), read on `session`."""

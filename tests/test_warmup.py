@@ -140,7 +140,9 @@ class _Client:
     def __init__(self, name, username=None, about="", photos=(), has_password=False, has_recovery=False):
         self.name, self.requests, self.sent, self.pinned = name, [], [], []
         self.me = ns(id=1000, first_name="Old", last_name=None, username=username)  # an id of 2013: an old account
-        self.full = ns(about=about, profile_photo=object() if photos else None, saved_music=None)
+        self.full = ns(about=about, profile_photo=object() if photos else None, saved_music=None,
+                       personal_channel_id=None)
+        self.chats = []  # GetFullUserRequest's: the profile's channel among them
         self.photos = list(photos)
         self.has_password, self.has_recovery = has_password, has_recovery
         self.terminate_error = None
@@ -158,7 +160,9 @@ class _Client:
         kind = type(request).__name__
         self.requests.append(kind)
         if kind == "GetFullUserRequest":
-            return ns(full_user=self.full)
+            return ns(full_user=self.full, chats=self.chats)
+        if kind == "UpdateProfileRequest" and request.about is not None:
+            self.full.about = request.about
         if kind == "GetPasswordRequest":
             return ns(has_password=self.has_password, has_recovery=self.has_recovery)
         if kind == "ResetAuthorizationsRequest" and self.terminate_error:
@@ -409,6 +413,38 @@ def test_kept_fields_stay_and_a_fresh_session_s_reset_is_left_for_the_next_day()
     assert "UploadProfilePhotoRequest" in client.requests  # the rest of the profile set up
 
 
+def test_the_bio_step_keeps_the_channel_s_username_at_its_end():
+    """📺 may have put it there before (a day before, or retried first): a new bio must not drop it."""
+    _content()
+    _settings(days=1, music_chance=0, steps={**warmup.DEFAULTS["steps"], "username": warmup.OFF})
+    storage = _Storage(["a.jsession"])
+    _on_proxies(storage, ["1.1.1.1"])
+    client = storage.sessions[0]
+    client.full.about, client.full.personal_channel_id = "old bio @chan123", 50
+    client.chats = [ns(id=9, username="other"), ns(id=50, username="chan123")]
+    _run(_func(storage))
+    assert client.full.about == "Живу моментом @chan123"
+    assert "bio" in warmup.load_state()["1"]["done"]
+
+
+@pytest.mark.parametrize("about, after", [
+    pytest.param("@chan123", "Живу моментом @chan123", id="only-the-channel-s-link: empty"),
+    pytest.param("my bio @chan123", "my bio @chan123", id="its-own-text: kept"),
+])
+def test_a_kept_bio_holding_only_the_channel_s_username_is_still_empty(about, after):
+    """📺 before the bio step, its bio kept while empty (KEEP): the link alone does not fill it."""
+    _content()
+    _settings(days=1, music_chance=0, steps={**warmup.DEFAULTS["steps"], "username": warmup.OFF, "bio": warmup.KEEP})
+    storage = _Storage(["a.jsession"])
+    _on_proxies(storage, ["1.1.1.1"])
+    client = storage.sessions[0]
+    client.full.about, client.full.personal_channel_id = about, 50
+    client.chats = [ns(id=50, username="chan123")]
+    _run(_func(storage))
+    assert client.full.about == after
+    assert "bio" in warmup.load_state()["1"]["done"]
+
+
 def test_an_account_s_first_day_of_several_is_its_security_only():
     _content()
     _settings(days=3)  # its security today, its profile over the 2 days after
@@ -578,11 +614,11 @@ def test_the_channel_step_puts_the_worker_s_channel_of_the_settings_post():
     class _Channel:  # SetPersonalChannelFunc, one a run
         async def put(self, session, link):
             puts.append((session, link))
-            return ns(username="src24"), "обновлён"
+            return ns(username="src24"), "обновлён и стоит в профиле, @src24 в bio"
 
     fn = WarmupFunc(ns(sessions=[]), ns())
     run = ns(settings={"channel_post": "https://t.me/src/5"}, channel=_Channel())
-    assert asyncio.run(fn._channel("s", None, None, run)) == "канал @src24 обновлён и стоит в профиле"
+    assert asyncio.run(fn._channel("s", None, None, run)) == "канал @src24 обновлён и стоит в профиле, @src24 в bio"
     assert puts == [("s", "https://t.me/src/5")]
 
     run.settings["channel_post"] = ""  # an error, not Skipped: Skipped would count it done for good

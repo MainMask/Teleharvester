@@ -162,7 +162,7 @@ def test_the_screen_tells_the_countries_needs_the_shared_ips_and_the_terms_endin
     # four Russian numbers, one on the Kazakh proxy; six Kazakh ones: two proxies short of theirs
     storage = _Storage({**{f"ru{i}": (f"7916123456{i}", RU) for i in range(3)}, "ru3": ("79161234569", KZ),
                         **{f"kz{i}": (f"7701123456{i}", None) for i in range(6)}})
-    lines = proxy_list._summary(storage, *proxy_daily.proxies_of(_home()), datetime.date.today())
+    lines = proxy_list._summary(storage, *proxy_geo.lists(_home()), datetime.date.today())
     assert lines[0] == "Прокси: <b>3</b> · ✅ 1 · ⚠️ 1 · ❌ 1 · с прокси 4 из 10 воркеров"
     assert "🇰🇿 Казахстан: прокси 0 (+❌ 1) · воркеров 6 → не хватает 2 прокси 🇰🇿" in lines  # the live ones count
     assert "🇷🇺 Россия: прокси 2 · воркеров 4" in lines
@@ -238,7 +238,7 @@ def test_a_restricted_one_on_its_own_proxy_of_another_country_is_promised_no_mov
         "⚠️ Номер 🇷🇺, прокси 🇰🇿: прокси не из основного списка проекта — по странам аккаунт не пересаживается.")
     assert not proxy_geo.moves_by_country(None, "held", KZ)  # a personal one: never
     storage = _Storage({"held": ("79161234567", KZ), "a": ("79161234568", RU)})
-    lines = proxy_list._summary(storage, *proxy_daily.proxies_of(_home()), TODAY)
+    lines = proxy_list._summary(storage, *proxy_geo.lists(_home()), TODAY)
     assert not any(line.startswith("⚠️ Не на прокси своей страны") for line in lines)
 
 

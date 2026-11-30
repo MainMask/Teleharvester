@@ -125,11 +125,8 @@ async def scrape_resume(callback: CallbackQuery, callback_data: ChoiceCB, state:
         await common.choose_account(callback.message, state, "project", **deps)
         return
     await state.clear()
-    meta = pending_resume(data["out_dir"], data["name"])
-    if meta is None:  # finished or removed meanwhile
-        await common.to_collect(callback.message, "Незавершённый парсинг уже не найден.", scrapes)
+    if (params := await _resume_params(callback.message, data, scrapes)) is None:
         return
-    params = resume_params(meta, data["out_dir"])
     if not params.account:  # a checkpoint from before accounts were stored: ask, then continue
         await state.update_data(**data)
         await common.choose_account(callback.message, state, "scrape_resume", **deps)
@@ -137,15 +134,21 @@ async def scrape_resume(callback: CallbackQuery, callback_data: ChoiceCB, state:
     await _run_scrape(callback.bot, callback.message.chat.id, scrapes, pool, personal, params)
 
 
+async def _resume_params(message: Message, data: dict, scrapes: JobManager) -> ScrapeParams | None:
+    """The unfinished scrape's params from its checkpoint; None, said so, if it was finished or removed meanwhile."""
+    meta = pending_resume(data["out_dir"], data["name"])
+    if meta is None:
+        await common.to_collect(message, "Незавершённый парсинг уже не найден.", scrapes)
+        return None
+    return resume_params(meta, data["out_dir"])
+
+
 async def _resume_on_chosen(message: Message, state: FSMContext, deps: dict):
     """scrape_resume, for a checkpoint with no account stored: on the account just chosen."""
     data = await state.get_data()
     await state.clear()
-    meta = pending_resume(data["out_dir"], data["name"])
-    if meta is None:
-        await common.to_collect(message, "Незавершённый парсинг уже не найден.", deps["scrapes"])
+    if (params := await _resume_params(message, data, deps["scrapes"])) is None:
         return
-    params = resume_params(meta, data["out_dir"])
     params.account = data["account"]
     await _run_scrape(message.bot, message.chat.id, deps["scrapes"], deps["pool"], deps["personal"], params)
 
@@ -165,13 +168,13 @@ async def _check_project_channels(message: Message, state: FSMContext, deps: dic
     """A project's scrape: its channels are checked on the chosen account as if just typed (a
     corrected list sent now is for this run only)."""
     data = await state.get_data()
-    if not parse_channels(data["channels"]):  # an old «🆕 Начать заново», or the checkpoint gone meanwhile
+    channels = parse_channels(data["channels"])
+    if not channels:  # an old «🆕 Начать заново», or the checkpoint gone meanwhile
         await state.clear()
         await common.to_collect(message, projects.NO_CHANNELS_TEXT, deps["scrapes"])
         return
     await state.set_state(Scrape.channels)
-    if await common.check_chats(message, state, deps["pool"], deps["personal"], parse_channels(data["channels"]),
-                          data.get("name")):
+    if await common.check_chats(message, state, deps["pool"], deps["personal"], channels, data.get("name")):
         await _ask_date_min(message, state)
 
 

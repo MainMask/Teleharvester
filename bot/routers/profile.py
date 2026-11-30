@@ -11,7 +11,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 from bot.callbacks import ChoiceCB, FunctionCB, ReserveCB
 from bot.keyboards.common import TICKS, button, cancel_kb, choice_kb, marks_kb
 from bot.keyboards.menu import nav_button
-from bot.routers._common import (ask_again, back_answer, busy_step, busy_tap, confirm_late,
+from bot.routers._common import (DOWNLOAD_TIMEOUT, ask_again, back_answer, busy_step, busy_tap, confirm_late,
                                  delete_quietly, ensure_workers, marks_step, read_text_document, require_channel_post,
                                  require_text, resolve)
 from modules.registry import BOT_FUNCTIONS_BY_KEY, PROFILE, SECURITY, title
@@ -171,13 +171,9 @@ def _screen(state_data: dict) -> str:
     return BOT_FUNCTIONS_BY_KEY[state_data["pick_key"]].category
 
 
-def _no_input(key: str):
+async def _no_input(message: Message, state: FSMContext, deps: dict):
     """The step after the worker picker of a function that asks nothing more: run it on them."""
-    async def run(message: Message, state: FSMContext, deps: dict):
-        only = await _picked(state)
-        await state.clear()
-        await _run(key, message, deps["pool"], deps["functions"], deps["manager"], only)
-    return run
+    await _run_picked(message, state, **deps)
 
 
 # --- name, username, bio: typed, a sent .txt or the project's region's list ---
@@ -244,8 +240,7 @@ async def text_list(message: Message, state: FSMContext, pool: WorkerPool, funct
     if lines is None:
         return
     data = await state.get_data()
-    if manager.active:
-        await busy_step(message, manager, _screen(data), "пришлите файл ещё раз")
+    if await busy_step(message, manager, _screen(data), "пришлите файл ещё раз"):
         return
     await _run_picked(message, state, pool, functions, manager, **TEXT_FIELDS[data["pick_key"]].listed(lines))
 
@@ -256,8 +251,7 @@ async def text_typed(message: Message, state: FSMContext, pool: WorkerPool, func
     if text is None:
         return
     data = await state.get_data()
-    if manager.active:
-        await busy_step(message, manager, _screen(data), "пришлите текст ещё раз")
+    if await busy_step(message, manager, _screen(data), "пришлите текст ещё раз"):
         return
     await _run_picked(message, state, pool, functions, manager, **TEXT_FIELDS[data["pick_key"]].typed(text))
 
@@ -308,7 +302,7 @@ async def _download_image(message: Message, source, manager: JobManager) -> str 
     os.makedirs(PHOTO_TMP_DIR, exist_ok=True)
     path = os.path.join(PHOTO_TMP_DIR, f"{uuid.uuid4().hex}.jpg")
     try:
-        await message.bot.download(source, destination=path, timeout=300)
+        await message.bot.download(source, destination=path, timeout=DOWNLOAD_TIMEOUT)
     except Exception as err:  # e.g. the Bot API's ~20 MB download cap
         try:  # a download cut short leaves its part
             os.remove(path)
@@ -325,8 +319,7 @@ async def photo_upload(message: Message, state: FSMContext, pool: WorkerPool, fu
     if source is None:
         await ask_again(message, NOT_AN_IMAGE)
         return
-    if manager.active:
-        await busy_step(message, manager, PROFILE, "пришлите картинку ещё раз")
+    if await busy_step(message, manager, PROFILE, "пришлите картинку ещё раз"):
         return
     only = await _picked(state)
     await state.clear()
@@ -388,6 +381,7 @@ def _channel_card(data: dict) -> str:
         f"{head(title('setchannel'))} — воркеры: {len(data['workers'])}",
         f"Пост: {html.escape(data['channel_link'])}",
         *(f"{field.name}: {_channel_shown(key, own.get(key))}" for key, field in CHANNEL_FIELDS.items()),
+        "Ссылка в bio: " + ("да — @username канала в конце bio воркера" if data["channel_bio"] else "нет"),
         "\nУ каждого воркера свой канал: созданный ботом раньше обновляется, у кого его нет — создаётся. Пост в нём "
         "заменяется этим, канал ставится в профиль.",
     ])
@@ -400,7 +394,7 @@ async def _show_channel_card(message: Message, state: FSMContext, edit: bool = F
     send = message.edit_text if edit else message.answer
     await send(_channel_card(await state.get_data()), parse_mode="HTML", reply_markup=cancel_kb(
         ProfileChannel.card, choice_kb("chan", [*((field.button, key) for key, field in CHANNEL_FIELDS.items()),
-                                                ("▶️ Создать каналы", "go")], (2, 2, 1))))
+                                                ("🔗 Ссылка в bio", "bio"), ("▶️ Создать каналы", "go")], (2, 2, 1))))
 
 
 async def _channel_prompt(message: Message, state: FSMContext, deps: dict):
@@ -415,7 +409,7 @@ async def channel_link(message: Message, state: FSMContext):
     link = await require_channel_post(message)
     if link is None:
         return
-    await state.update_data(channel_link=link, channel_own={})
+    await state.update_data(channel_link=link, channel_own={}, channel_bio=True)
     await _show_channel_card(message, state)
 
 
@@ -423,6 +417,11 @@ async def channel_link(message: Message, state: FSMContext):
 async def channel_card_tap(callback: CallbackQuery, callback_data: ChoiceCB, state: FSMContext, pool: WorkerPool,
                            functions: dict, manager: JobManager):
     key = callback_data.value
+    if key == "bio":  # toggled, the card redrawn in its place
+        await callback.answer()
+        await state.update_data(channel_bio=not (await state.get_data())["channel_bio"])
+        await _show_channel_card(callback.message, state, edit=True)
+        return
     if key != "go":  # its prompt in the card's place: ⬅️ К каналу brings the card back, the card comes anew once
         # the value is in; ✖️ leaves the whole form
         await callback.answer()
@@ -447,7 +446,7 @@ async def channel_card_tap(callback: CallbackQuery, callback_data: ChoiceCB, sta
     instance, bot_function = resolve(functions, "setchannel")
     await manager.run(
         callback.bot, callback.message.chat.id, pool, instance, bot_function,
-        lambda f, r: f.run(r, link=data["channel_link"], photo_path=path, **own),
+        lambda f, r: f.run(r, link=data["channel_link"], photo_path=path, bio=data["channel_bio"], **own),
         _HEADERS["setchannel"],
         cleanup=(lambda: os.remove(path)) if path else None,
         only=data["workers"],
@@ -536,8 +535,8 @@ async def twofa_confirm(message: Message, state: FSMContext, pool: WorkerPool, f
         await message.answer("Пароли не совпадают. Пришлите новый пароль 2FA:",
                              reply_markup=cancel_kb(SetPassword.password))
         return
-    if manager.active:  # the password stays asked for: confirmed again once that job is over
-        await busy_step(message, manager, SECURITY, "пришлите пароль ещё раз")
+    # the password stays asked for: confirmed again once that job is over
+    if await busy_step(message, manager, SECURITY, "пришлите пароль ещё раз"):
         return
     only = await _picked(state)
     await state.clear()
@@ -555,7 +554,7 @@ NO_INPUT = ("clearchannel", "lastseen", "hidephone", "terminate", "reissue", "re
 # the step after the worker picker, by function key
 _NEXT = {
     **{key: _text_prompt(key) for key in TEXT_FIELDS},
-    **{key: _no_input(key) for key in NO_INPUT},
+    **dict.fromkeys(NO_INPUT, _no_input),
     "photo": _photo_prompt,
     "setchannel": _channel_prompt,
     "2fa": _twofa_prompt,

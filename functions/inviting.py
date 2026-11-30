@@ -62,7 +62,7 @@ class InvitingFunc(TelethonFunction):
             ref = self.public_ref(link)
 
             try:
-                if chat := self.joined_chat(await session(JoinChannelRequest(ref))):
+                if chat := self.joined_chat(await self.call(session, JoinChannelRequest(ref))):
                     return chat
             except UserAlreadyParticipantError:
                 pass
@@ -71,11 +71,11 @@ class InvitingFunc(TelethonFunction):
         hash_ = self.invite_hash(link)
 
         try:
-            if chat := self.joined_chat(await session(ImportChatInviteRequest(hash_))):
+            if chat := self.joined_chat(await self.call(session, ImportChatInviteRequest(hash_))):
                 return chat
         except UserAlreadyParticipantError:
             pass
-        return (await session(CheckChatInviteRequest(hash_))).chat  # ChatInviteAlready
+        return (await self.call(session, CheckChatInviteRequest(hash_))).chat  # ChatInviteAlready
 
     async def invite(self, session, source_link, destination, target_ids, report, index=0):
         """The worker invites its share (`target_ids`), worker_gap between its invites; the `index`-th worker of the

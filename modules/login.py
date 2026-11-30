@@ -203,10 +203,7 @@ async def log_out(client) -> bool:
     try:
         return bool(await asyncio.wait_for(end(), FETCH_TIMEOUT))
     except Exception:
-        try:
-            await client.disconnect()
-        except Exception:
-            pass
+        await _disconnect(client)
         return False
 
 
@@ -445,8 +442,9 @@ async def make_reserve(storage, client, path: str) -> str:
     no job uses it —, a new working key signed in through it (its code read through it) with the account's app,
     device and proxy and its kept 2FA password. Both kept in one write; the worker's key left as it was if it can't be
     — the other sessions ended all the same (🛟 says so first): ValueError if not now (a key younger than a day may
-    not end others; a code sent other than in the app, one that never came), NotReissuable if not so: a .session worker (no place for a key), a reserve there already, a bought
-    key (a seller's copy of it would keep a way in: 🗝 Новая сессия first), a password the bot doesn't know."""
+    not end others; a code sent other than in the app, one that never came), NotReissuable if not so: a .session
+    worker (no place for a key), a reserve there already, a bought key (a seller's copy of it would keep a way in:
+    🗝 Новая сессия first), a password the bot doesn't know."""
     json_session = storage.jsessions_paths.get(path)
     if json_session is None:
         raise NotReissuable("у .session-воркера негде хранить запасную сессию")
@@ -481,6 +479,10 @@ _code_asked = {}  # path -> when its last restore asked for a code; in memory: a
 _restore_locks = weakref.WeakKeyDictionary()  # event loop -> its lock: one restore at a time, whoever asks
 
 
+def _restore_lock() -> asyncio.Lock:
+    return _restore_locks.setdefault(asyncio.get_running_loop(), asyncio.Lock())
+
+
 def next_restore(path: str) -> str:
     """When the worker's restore is tried again, for a report."""
     asked = _code_asked.get(path)
@@ -495,7 +497,7 @@ async def restore_worker(storage, path: str) -> str:
     asked for again and again from every check. ReserveLost (the reserve no longer kept) if Telegram ended the reserve
     too; another error (a dead proxy, a code that never came, too soon): the worker left as it was, to try again."""
     dead = storage.jsessions_paths[path].account.auth_key
-    async with _restore_locks.setdefault(asyncio.get_running_loop(), asyncio.Lock()):
+    async with _restore_lock():
         settings = storage.jsessions_paths[path].account
         if settings.auth_key != dead:  # restored meanwhile (another check of it, waiting for this lock too)
             return "новая рабочая сессия уже выпущена"
@@ -536,7 +538,7 @@ async def check_reserve(storage, path: str) -> bool | None:
     """The worker's reserve alive? One light request from it (a session long unused Telegram would end, this keeps it
     in use). False: Telegram ended it — no longer kept; None: not known now (a dead proxy). Never while a restore signs
     in through a reserve (its lock): a key is never on two connections at once."""
-    async with _restore_locks.setdefault(asyncio.get_running_loop(), asyncio.Lock()):
+    async with _restore_lock():
         settings = storage.jsessions_paths[path].account
         if not settings.reserve_auth_key:  # a restore meanwhile found it ended: no longer kept
             return None

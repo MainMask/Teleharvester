@@ -14,9 +14,9 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import BufferedInputFile, CallbackQuery, InlineKeyboardMarkup, Message
 
 from bot.callbacks import ResultsCB
-from bot.keyboards.common import button, cancel_kb
+from bot.keyboards.common import button
 from bot.keyboards.menu import nav_button, screen_kb
-from bot.routers._common import PERSONAL_BUSY, back_answer, require_text, start_form
+from bot.routers._common import PERSONAL_BUSY, ask_again, back_answer, require_text, start_form
 from bot.routers.hypotheses import noted
 from bot.routers.replies import ask_amount
 from bot.services import joins, screens, toolsy_sync
@@ -180,8 +180,8 @@ async def cost_add(message: Message, state: FSMContext, pool: WorkerPool, worksp
         return
     entry = costs.parse(text)
     if entry is None:
-        await message.answer("Нужна сумма в рублях числом в начале, например «3000 20 аккаунтов». Пришлите ещё раз:",
-                             reply_markup=cancel_kb(Costs.entry))
+        await ask_again(message,
+                        "Нужна сумма в рублях числом в начале, например «3000 20 аккаунтов». Пришлите ещё раз:")
         return
     await state.clear()
     try:
@@ -208,8 +208,8 @@ async def pay_who(message: Message, state: FSMContext, pool: WorkerPool):
         return
     found = await asyncio.to_thread(outreach.find_mailed, pool.storage.home, who)
     if found is None:
-        await message.answer(f"Среди отправок рассылки нет «{html.escape(who)}». Пришлите @username или ID ещё раз:",
-                             reply_markup=cancel_kb(Payment.who))
+        await ask_again(message,
+                        f"Среди отправок рассылки нет «{html.escape(who)}». Пришлите @username или ID ещё раз:")
         return
     await ask_amount(message.answer, state, *found, who=who, origin=RESULTS)
 

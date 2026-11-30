@@ -16,6 +16,7 @@ from bot.callbacks import ChoiceCB, InboxCB, LeadCB, PayCB, RefuseCB, ReplyCB, S
 from bot.keyboards.common import button, cancel_kb, choice_kb
 from bot.keyboards.menu import open_kb
 from bot.routers._common import ask_again, back_answer, require_text
+from bot.routers.inbox import worker_label
 from bot.services.admins import tell
 from bot.services.autoreply import ANSWER, DIALOGS_LIMIT, PAID, heat, log_dialog, refuse_button, stop_button
 from bot.services.delegation import WorkerPool, borrow
@@ -37,8 +38,7 @@ def _worker(pool: WorkerPool, name: str):
     client = next((c for c in pool.workers if pool.storage.get_session_path(c) == path), None)
     if client is None:
         return None
-    username = pool.storage.usernames.get(path)
-    return client, path, f"@{username}" if username else name
+    return client, path, worker_label(pool, name)
 
 
 async def _peer(client, user: int):
@@ -118,8 +118,7 @@ async def reply_send(message: Message, state: FSMContext, pool: WorkerPool, work
             reason = "соединение прервано"  # a job's end released the worker mid-send, as 🔑 Код входа's
         else:
             reason = rich_message.refusal_reason(err) or str(err) or type(err).__name__
-        await message.answer(f"⚠️ Не отправлено от {label}: {reason}. Пришлите текст ещё раз или нажмите ✖️ Отмена.",
-                             reply_markup=cancel_kb(ManualReply.text))
+        await ask_again(message, f"⚠️ Не отправлено от {label}: {reason}. Пришлите текст ещё раз или нажмите ✖️ Отмена.")
         return
     await state.clear()
     log_dialog(pool.storage.home, path, data["reply_user"], text, out=True)  # the report's dialog

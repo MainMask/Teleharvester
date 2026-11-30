@@ -356,12 +356,10 @@ class Settings:
 
     @staticmethod
     def setup_broadcast() -> Tuple[List[int], str]:
-        while True:
-            parts = console.input("[bold white]Задержка между отправками (например 1-3): [/]").split("-")
-            # [sec] or [min, max] only: Settings() rejects any other delay at the next start
-            if 1 <= len(parts) <= 2 and all(part.strip().isdigit() for part in parts):
-                delay = [int(part) for part in parts]
-                break
+        # [sec] or [min, max] only: Settings() rejects any other delay at the next start
+        while (delay := parse_seconds(console.input("[bold white]Задержка между отправками (например 1-3): [/]"))) \
+                is None:
+            pass
 
         trigger = console.input("[bold white]Триггер — текст, после которого аккаунты начнут рассылку: [/]")
 

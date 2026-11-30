@@ -23,7 +23,8 @@ from functions.changeusername import ChangeUsernameFunc
 from modules import content, json_file, profile_done
 
 import conftest
-from fakes import Bot, Callback, Message, Session, State, Storage, button_texts, collect, worker_pool
+from fakes import (Bot, Callback, Message, Session, State, Storage, button_texts, collect, full_user,
+                   worker_pool)
 
 
 def _jsession(user_id, first_name=None, last_name=None):
@@ -95,8 +96,9 @@ def test_pick_fresh_takes_the_least_used():
 # --- the functions mark it on success only ---------------------------------------------------
 
 class _Session:
-    def __init__(self, error=None):
-        self.error, self.requests = error, []
+    """`bio`: the worker's; `channel`: the username of the channel in its profile (None: none)."""
+    def __init__(self, error=None, bio="", channel=None):
+        self.error, self.requests, self.bio, self.channel = error, [], bio, channel
 
     async def get_me(self):
         return ns(first_name="Acc", last_name=None)
@@ -105,6 +107,8 @@ class _Session:
         if self.error:
             raise self.error
         self.requests.append(request)
+        if type(request).__name__ == "GetFullUserRequest":
+            return full_user(self.bio, self.channel)
 
 
 def test_bio_marks_the_changed_workers_only():
@@ -114,6 +118,76 @@ def test_bio_marks_the_changed_workers_only():
     fn = ChangeBioFunc(_storage([ok, failing], {id(ok): "ok", id(failing): "failing"}), ns(profile_pause=[0]))
     asyncio.run(fn.run(_quiet, bio="hi"))
     assert set(_done()) == {"ok"}
+
+
+@pytest.mark.parametrize("bio, channel, after", [
+    pytest.param("old @chan123", "chan123", "hi @chan123", id="the-channel-s-link-kept"),
+    pytest.param("old", "chan123", "hi", id="no-link-none-added"),
+    pytest.param("old @chan123", None, "hi", id="no-channel"),
+])
+def test_a_new_bio_keeps_the_channel_s_username_at_its_end(bio, channel, after):
+    """📺 put it there: a bio changed by 🪪 Профиль keeps it, as the warmup's does (📺 Убрать канал takes it out)."""
+    from functions.changebio import ChangeBioFunc
+
+    session = _Session(bio=bio, channel=channel)
+    fn = ChangeBioFunc(_storage([session], {id(session): "ok"}), ns(profile_pause=[0]))
+    asyncio.run(fn.run(_quiet, bio="hi"))
+    assert session.requests[-1].about == after
+    assert profile_done.used("ChangeBioFunc") == ["hi"]  # the text picked, not the link: a list's freshness
+
+
+@pytest.mark.parametrize("bio, note", [
+    pytest.param("x" * 61, "", id="fits"),
+    pytest.param("x" * 62, " — обрезано до 61 симв.: в конце ссылка @chan123", id="cut"),
+])
+def test_a_bio_cut_to_fit_the_channel_s_link_is_said_so(bio, note):
+    """A non-Premium bio is 70 characters: with « @chan123» (9) at its end, 61 are left for the text."""
+    from functions.changebio import ChangeBioFunc
+
+    session, reports = _Session(bio="old @chan123", channel="chan123"), []
+
+    async def report(text):
+        reports.append(text)
+
+    fn = ChangeBioFunc(_storage([session], {id(session): "ok"}), ns(profile_pause=[0]))
+    asyncio.run(fn.run(report, bio=bio))
+    assert session.requests[-1].about == f"{'x' * 61} @chan123"
+    assert f"[Acc] bio изменено{note}" in reports
+    assert profile_done.used("ChangeBioFunc") == [bio]  # the text picked: a list's freshness goes by it
+
+
+class _Unreadable(_Session):
+    """A worker whose profile can't be read (GetFullUser fails); its other requests go through."""
+    async def __call__(self, request):
+        if type(request).__name__ == "GetFullUserRequest":
+            raise RuntimeError("no profile")
+        return await super().__call__(request)
+
+
+def test_a_bio_from_a_list_is_not_taken_by_a_worker_whose_profile_can_t_be_read(monkeypatch):
+    from functions.changebio import ChangeBioFunc
+
+    picks = []
+    pick_fresh = profile_done.pick_fresh
+    monkeypatch.setattr(profile_done, "pick_fresh", lambda values, taken: picks.append(1) or pick_fresh(values, taken))
+    unreadable, ok = _Unreadable(), _Session()
+    fn = ChangeBioFunc(_storage([unreadable, ok], {id(unreadable): "u", id(ok): "ok"}), ns(profile_pause=[0]))
+    asyncio.run(fn.run(_quiet, bios=["a", "b"]))
+    assert len(picks) == 1 and not unreadable.requests  # the readable worker's pick only
+
+
+def test_the_channel_is_cleared_even_if_the_profile_can_t_be_read():
+    from functions.clear_personal_channel import ClearPersonalChannelFunc
+
+    session, reports = _Unreadable(), []
+
+    async def report(text):
+        reports.append(text)
+
+    fn = ClearPersonalChannelFunc(_storage([session], {id(session): "w"}), ns(profile_pause=[0]))
+    asyncio.run(fn.run(report))
+    assert [type(r).__name__ for r in session.requests] == ["UpdatePersonalChannelRequest"]
+    assert "[Acc] канал убран из профиля, bio не проверено: no profile" in reports
 
 
 def test_request_each_tells_success():
@@ -134,6 +208,37 @@ def test_request_each_counts_for_the_job_summary():
     assert (fn.progress.ok, fn.progress.failed) == (2, 1)
 
 
+def test_request_each_goes_through_safe_call(monkeypatch):
+    """A short FloodWait is waited out, a frozen worker is 🥶 at once — as any other job's request."""
+    from telethon.errors import FloodWaitError, FrozenMethodInvalidError
+
+    import functions.base.base as base
+
+    async def no_sleep(seconds):
+        pass
+
+    monkeypatch.setattr(base.asyncio, "sleep", no_sleep)
+
+    class Once(_Session):
+        async def __call__(self, request):
+            error, self.error = self.error, None
+            return await (_Session(error=error) if error else super()).__call__(request)
+
+    fn = TelethonFunction(_storage([]), ns())
+    assert asyncio.run(fn.request_each(Once(error=FloodWaitError(request=None, capture=5)), _quiet, object,
+                                       "done", "failed")) is True
+
+    frozen = []
+
+    async def mark_frozen(session):
+        frozen.append(session)
+
+    monkeypatch.setattr(fn, "_mark_frozen", mark_frozen)
+    session = _Session(error=FrozenMethodInvalidError(request=None))
+    assert asyncio.run(fn.request_each(session, _quiet, object, "done", "failed")) is False
+    assert frozen == [session]
+
+
 # --- no repeats: a list's / the folder's values go to the workers that do not have them -------
 
 def test_bios_from_a_list_skip_the_ones_other_workers_have():
@@ -143,7 +248,7 @@ def test_bios_from_a_list_skip_the_ones_other_workers_have():
     b, c = _Session(), _Session()
     fn = ChangeBioFunc(_storage([b, c], {id(b): "b", id(c): "c"}), ns(profile_pause=[0]))
     asyncio.run(fn.run(_quiet, bios=["one", "two", "three"]))
-    assert {b.requests[0].about, c.requests[0].about} == {"two", "three"}
+    assert {b.requests[-1].about, c.requests[-1].about} == {"two", "three"}
     assert sorted(profile_done.used("ChangeBioFunc")) == ["one", "three", "two"]
 
 
@@ -188,7 +293,7 @@ def test_a_worker_that_can_t_be_polled_takes_no_bio_from_the_list(monkeypatch):
     gone, ok = _Gone(), _Session()
     fn = ChangeBioFunc(_storage([gone, ok], {id(gone): "gone", id(ok): "ok"}), ns(profile_pause=[0]))
     asyncio.run(fn.run(_quiet, bios=["one", "two"]))
-    assert ok.requests[0].about == "one" and profile_done.used("ChangeBioFunc") == ["one"]
+    assert ok.requests[-1].about == "one" and profile_done.used("ChangeBioFunc") == ["one"]
 
 
 def test_a_worker_that_can_t_be_polled_takes_no_photo_from_the_folder(monkeypatch):
@@ -823,8 +928,11 @@ class TestChangeUsernameBaseMode:
 
 class TestClearPersonalChannel:
     class _Session:
-        def __init__(self, error=None):
+        """`bio`: the worker's, `channel`: the username of the channel in its profile (None: none); the request named
+        `fail` raises."""
+        def __init__(self, error=None, bio="Hi @src24", channel="src24", fail=None):
             self.error, self.requests = error, []
+            self.bio, self.channel, self.fail = bio, channel, fail
 
         async def get_me(self):
             return types.SimpleNamespace(first_name="Acc")
@@ -833,6 +941,16 @@ class TestClearPersonalChannel:
             if self.error:
                 raise self.error
             self.requests.append(request)
+            if type(request).__name__ == self.fail:
+                raise RuntimeError("boom")
+            if type(request).__name__ == "GetFullUserRequest":
+                return types.SimpleNamespace(
+                    chats=[types.SimpleNamespace(id=9, username="other"), types.SimpleNamespace(id=50,
+                                                                                                username=self.channel)],
+                    full_user=types.SimpleNamespace(about=self.bio, personal_channel_id=50 if self.channel else None))
+
+        def names(self):
+            return [type(request).__name__ for request in self.requests]
 
     def _run(self, sessions):
         @contextlib.asynccontextmanager
@@ -852,16 +970,37 @@ class TestClearPersonalChannel:
         return reports
 
     def test_clears_every_account(self):
-        from telethon.tl.functions.account import UpdatePersonalChannelRequest
         sessions = [self._Session(), self._Session()]
         reports = self._run(sessions)
 
-        assert all(isinstance(s.requests[0], UpdatePersonalChannelRequest) for s in sessions)
-        assert sum("канал убран из профиля" in m for m in reports) == 2
+        assert all(s.names() == ["GetFullUserRequest", "UpdatePersonalChannelRequest", "UpdateProfileRequest"]
+                   for s in sessions)
+        assert all(s.requests[-1].about == "Hi" for s in sessions)  # its channel's @username out of the bio
+        assert sum("канал убран из профиля, @src24 убран из bio" in m for m in reports) == 2
+
+    @pytest.mark.parametrize("bio, channel", [
+        pytest.param("Hi @src245", "src24", id="another-username"),
+        pytest.param("Hi @src24", None, id="no-channel"),
+        pytest.param(None, "src24", id="no-bio"),
+        pytest.param("Hi\n", "src24", id="an-edge-s-space-only"),
+        pytest.param("mail: info@src24", "src24", id="an-e-mail-s-end"),
+    ])
+    def test_a_bio_without_the_channel_is_left_alone(self, bio, channel):
+        session = self._Session(bio=bio, channel=channel)
+        reports = self._run([session])
+        assert session.names() == ["GetFullUserRequest", "UpdatePersonalChannelRequest"]
+        assert any(m.endswith("канал убран из профиля") for m in reports)
+
+    def test_a_failed_bio_is_said_the_channel_is_off_all_the_same(self):
+        reports = self._run([self._Session(fail="UpdateProfileRequest")])
+        assert any("канал убран из профиля, bio не обновлено: boom" in m for m in reports)
 
     def test_error_is_reported(self):
         reports = self._run([self._Session(error=RuntimeError("boom"))])
         assert any("не удалось убрать канал: boom" in m for m in reports)
+
+
+BIO_LAST = ["UpdatePersonalChannelRequest", "GetFullUserRequest", "UpdateProfileRequest"]  # the channel, its bio
 
 
 class TestSetPersonalChannel:
@@ -878,8 +1017,11 @@ class TestSetPersonalChannel:
 
     class _Session:
         """Answers the flow's requests, each one logged; the request named `fail` raises. `owned`: the worker's public
-        channels; `messages`: its channel's; `post`: get_messages' answer for the post (an exception: raised)."""
-        def __init__(self, source=None, fail=None, owned=(), messages=None, post=None, flood=None):
+        channels; `messages`: its channel's; `post`: get_messages' answer for the post (an exception: raised); `bio`:
+        the worker's, `premium`: its Premium."""
+        def __init__(self, source=None, fail=None, owned=(), messages=None, post=None, flood=None, bio="Hi",
+                     premium=False):
+            self.bio, self.premium = bio, premium
             self.source, self.fail, self.owned = source or TestSetPersonalChannel.SOURCE, fail, list(owned)
             self.flood = dict(flood or {})  # a request's FloodWait seconds, raised once
             self.messages = [TestSetPersonalChannel.message(1, MessageActionChannelCreate(title="x")),
@@ -921,6 +1063,9 @@ class TestSetPersonalChannel:
                 return types.SimpleNamespace(chats=self.owned)
             if name == "CreateChannelRequest":
                 return types.SimpleNamespace(chats=[types.SimpleNamespace(id=50, title=request.title, username=None)])
+            if name == "GetFullUserRequest":
+                return types.SimpleNamespace(users=[types.SimpleNamespace(premium=self.premium)],
+                                             full_user=types.SimpleNamespace(about=self.bio))
             return True  # CheckUsernameRequest: free
 
         def names(self):
@@ -969,7 +1114,8 @@ class TestSetPersonalChannel:
                                    "GetFullChannelRequest", "CheckUsernameRequest", "CreateChannelRequest",
                                    "UpdateUsernameRequest", "EditPhotoRequest", "DeleteMessagesRequest",
                                    "ForwardMessagesRequest",
-                                   "UpdatePersonalChannelRequest"]  # the post last: the one a profile shows
+                                   "UpdatePersonalChannelRequest",  # the post last: the one a profile shows
+                                   "GetFullUserRequest", "UpdateProfileRequest"]  # then the channel in the bio
         create = session.request("CreateChannelRequest")
         assert (create.title, create.about, create.broadcast) == ("Src", "Src about", True)
         assert session.request("UpdateUsernameRequest").username == "src"
@@ -978,8 +1124,9 @@ class TestSetPersonalChannel:
         assert session.request("DeleteMessagesRequest").id == [2]  # «photo updated»; «channel created» can't go
         forward = session.request("ForwardMessagesRequest")
         assert (forward.from_peer, forward.id) == ("src", [5])
-        assert profile_done.value("w", "SetPersonalChannelFunc") == {"id": 50, "avatar": "src:11"}
-        assert any("канал @src создан и стоит в профиле" in m for m in reports)
+        assert profile_done.value("w", "SetPersonalChannelFunc") == {"id": 50, "avatar": "src:11", "username": "src"}
+        assert session.request("UpdateProfileRequest").about == "Hi @src"
+        assert any("канал @src создан и стоит в профиле, @src в bio" in m for m in reports)
 
     def test_own_values_win(self, tmp_path):
         picture = tmp_path / "a.jpg"
@@ -1014,7 +1161,7 @@ class TestSetPersonalChannel:
         session = self._Session(owned=[self._made()], messages=messages)
         reports = self._run([session])
         assert "ForwardMessagesRequest" not in session.names() and "DeleteMessagesRequest" not in session.names()
-        assert session.names()[-1] == "UpdatePersonalChannelRequest"
+        assert session.names()[-3:] == BIO_LAST
         assert any("канал @src24 без изменений и стоит в профиле" in m for m in reports)  # nothing to do: said so
 
     def test_only_what_is_not_the_post_goes_when_the_post_is_the_same(self):
@@ -1072,7 +1219,7 @@ class TestSetPersonalChannel:
                                                              noforwards=False))
         self._run([session])
         assert "EditPhotoRequest" not in session.names()
-        assert session.names()[-1] == "UpdatePersonalChannelRequest"
+        assert session.names()[-3:] == BIO_LAST
 
     def test_a_source_without_a_username_needs_a_base(self):
         session = self._Session(source=types.SimpleNamespace(id=7, title="Src", username=None, photo=None,
@@ -1097,7 +1244,7 @@ class TestSetPersonalChannel:
     def test_a_check_that_failed_itself_holds_nothing_up(self):
         session = self._Session(post=ConnectionError("offline"))
         self._run([session])
-        assert session.names()[-1] == "UpdatePersonalChannelRequest"
+        assert session.names()[-3:] == BIO_LAST
 
     @pytest.mark.parametrize("fail, step", [("UpdateUsernameRequest", "username"), ("EditPhotoRequest", "аватар"),
                                             ("ForwardMessagesRequest", "пересылка поста")])
@@ -1107,7 +1254,7 @@ class TestSetPersonalChannel:
 
         assert failed.names()[-2:] == [fail, "DeleteChannelRequest"]
         assert any(f"канал не установлен ({step}): boom" in m for m in reports)
-        assert next_one.names()[-1] == "UpdatePersonalChannelRequest"  # the next worker still goes
+        assert next_one.names()[-3:] == BIO_LAST  # the next worker still goes
 
     def test_a_worker_with_no_known_id_has_its_channel_edited_too(self, monkeypatch):
         monkeypatch.setattr(profile_done, "worker_key", lambda storage, path: None)  # a StringSession worker
@@ -1128,11 +1275,53 @@ class TestSetPersonalChannel:
         monkeypatch.setattr(base.asyncio, "sleep", sleep)
         session = self._Session(flood={"CreateChannelRequest": 3})
         self._run([session])
-        assert waits == [4] and session.names()[-1] == "UpdatePersonalChannelRequest"
+        assert waits == [4] and session.names()[-3:] == BIO_LAST
 
         long_wait = self._Session(flood={"CreateChannelRequest": 9999})
         reports = self._run([long_wait])
         assert any("канал не установлен (создание канала): флуд-лимит 9999 с" in m for m in reports)
+
+    @pytest.mark.parametrize("bio, old, limit, expected", [
+        pytest.param(None, None, 70, "@src24", id="no-bio"),
+        pytest.param("Hi", None, 70, "Hi @src24", id="appended"),
+        pytest.param("Hi @SRC24", None, 70, "Hi @src24", id="there-already"),
+        pytest.param("Hi @src7 there", "src7", 70, "Hi there @src24", id="an-earlier-username-out"),
+        pytest.param("Hi @src245", None, 70, "Hi @src245 @src24", id="another-username-kept"),
+        pytest.param("info@src24", None, 70, "info@src24 @src24", id="an-e-mail-kept"),
+        pytest.param("x" * 70, None, 70, "x" * 63 + " @src24", id="cut-to-fit"),
+        pytest.param("x" * 70, None, 140, "x" * 70 + " @src24", id="premium-s-room"),
+    ])
+    def test_the_bio_ends_with_the_channel(self, bio, old, limit, expected):
+        from functions.set_personal_channel import bio_with
+        assert bio_with(bio, "src24", old, limit) == expected
+
+    def test_the_channel_s_username_goes_in_the_bio_once(self):
+        there = self._Session(owned=[self._made()], bio="Hi @src24")
+        reports = self._run([there])
+        assert there.names()[-2:] == ["UpdatePersonalChannelRequest", "GetFullUserRequest"]  # nothing to change
+        assert any(m.endswith("канал @src24 обновлён и стоит в профиле") for m in reports)  # no word of the bio
+
+        renamed = self._Session(owned=[self._made(username="other7")], bio="Hi @other7", premium=True)
+        self._run([renamed])
+        assert renamed.request("UpdateProfileRequest").about == "Hi @src"  # the old one replaced
+
+    def test_the_bio_is_left_alone_when_asked(self):
+        session = self._Session()
+        reports = self._run([session], bio=False)
+        assert session.names()[-1] == "UpdatePersonalChannelRequest" and "GetFullUserRequest" not in session.names()
+        assert any(m.endswith("канал @src создан и стоит в профиле") for m in reports)
+
+    def test_a_channel_gone_since_has_its_username_out_of_the_bio(self):
+        profile_done.mark("w", "SetPersonalChannelFunc", {"id": 50, "avatar": "src:11", "username": "old7"})
+        session = self._Session(owned=[], bio="Hi @old7")  # deleted by hand: a new one is made
+        self._run([session])
+        assert session.request("UpdateProfileRequest").about == "Hi @src"
+
+    def test_a_failed_bio_keeps_the_channel(self):
+        session = self._Session(fail="UpdateProfileRequest")
+        reports = self._run([session])
+        assert "DeleteChannelRequest" not in session.names()
+        assert any("канал @src создан и стоит в профиле, bio не обновлено: boom" in m for m in reports)
 
     def test_a_failed_edit_keeps_the_channel_made_before(self):
         session = self._Session(owned=[self._made()], fail="ForwardMessagesRequest")
@@ -1264,12 +1453,30 @@ def test_the_channel_card_starts_as_the_posts_channel():
     assert state.state == ProfileChannel.card and "воркеры: 2" in text
     assert all(f"{name}: " in text for name in ("Название", "Описание", "Аватар", "Username"))
     assert text.count("как у канала поста") == 3 and "по username канала поста" in text
-    assert button_texts(markup) == ["✏️ Название", "📝 Описание", "🖼 Аватар", "🔤 Username", "▶️ Создать каналы",
-                                    "✖️ Отмена"]
+    assert "Ссылка в bio: да" in text
+    assert button_texts(markup) == ["✏️ Название", "📝 Описание", "🖼 Аватар", "🔤 Username", "🔗 Ссылка в bio",
+                                    "▶️ Создать каналы", "✖️ Отмена"]
 
     manager = _ChannelManager()
     _channel_tap("go", state, manager)
-    assert manager.runs == [({"link": "https://t.me/src/5", "photo_path": None}, ["w1", "w2"])]  # all as the source
+    assert manager.runs == [({"link": "https://t.me/src/5", "photo_path": None, "bio": True},
+                             ["w1", "w2"])]  # all as the source, its @username in the bio
+
+
+def test_the_link_in_the_bio_can_be_turned_off():
+    from bot.routers import profile
+    from bot.states import ProfileChannel
+
+    state = _channel_state()
+    asyncio.run(profile.channel_link(Message(text="https://t.me/src/5"), state))
+    callback = _channel_tap("bio", state)
+    assert state.state == ProfileChannel.card and "Ссылка в bio: нет" in callback.message.edits[-1][0]  # in place
+    assert "Ссылка в bio: да" in _channel_tap("bio", state).message.edits[-1][0]  # and back on
+    _channel_tap("bio", state)
+
+    manager = _ChannelManager()
+    _channel_tap("go", state, manager)
+    assert manager.runs[0][0]["bio"] is False
 
 
 def test_each_field_can_be_given_its_own():
@@ -1287,8 +1494,8 @@ def test_each_field_can_be_given_its_own():
 
     manager = _ChannelManager()
     _channel_tap("go", state, manager)
-    assert manager.runs[0][0] == {"link": "https://t.me/src/5", "photo_path": None, "title": "Мой канал",
-                                  "about": "", "base": "mine"}
+    assert manager.runs[0][0] == {"link": "https://t.me/src/5", "photo_path": None, "bio": True,
+                                  "title": "Мой канал", "about": "", "base": "mine"}
 
 
 def test_a_field_s_prompt_goes_back_to_the_card_with_the_fields_kept():

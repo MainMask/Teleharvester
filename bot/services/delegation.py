@@ -5,7 +5,7 @@ from telethon import TelegramClient
 
 from modules.storages.sessions_storage import connect_client, release_client
 
-from modules import flood_quarantine
+from modules import flood_quarantine, restricted_workers
 from modules.registry import ADD, PROXIES, RISKY, BotFunction, menu_path
 
 
@@ -83,20 +83,23 @@ class WorkerPool:
 
     def delegate(self, func_instance, only=None, risky=False) -> list:
         """Point a function at the workers (never the host) but the one the scraper runs
-        on, the ones resting or on quarantine after FloodWaits (modules/flood_quarantine.py) and, for a `risky` one,
+        on, the ones resting or on quarantine after FloodWaits (modules/flood_quarantine.py), the frozen ones (but for
+        the status check: SpamBlockFunc.frozen_too) and, for a `risky` one,
         the ones with no proxy (they would act from the server's own IP), which are put on hold;
         returns the worker list. `only` (session paths) narrows it to the workers the operator picked."""
         return self._hand(func_instance, only, risky)[0]
 
-    def _hand(self, func_instance, only=None, risky=False) -> tuple[list, list, list[float], list]:
+    def _hand(self, func_instance, only=None, risky=False) -> tuple[list, list, list[float], list, list]:
         """delegate's, with why the others are held, each told once: (the workers, the one the scrape runs on, the
-        resting ones' rest ends, the proxyless)."""
+        resting ones' rest ends, the proxyless, the frozen)."""
         workers = self.workers
         if only is not None:
             workers = [w for w in workers if self.storage.get_session_path(w) in only]
         scraped = [w for w in workers
                    if self.scraping is not None and self.storage.get_session_path(w) == self.scraping.path]
         workers = [w for w in workers if w not in scraped]
+        frozen = [] if getattr(func_instance, "frozen_too", False) else self._frozen(workers)
+        workers = [w for w in workers if w not in frozen]
         ends = {id(w): end for w in workers if (end := self.resting_until(w)) is not None}
         resting = [w for w in workers if id(w) in ends]
         workers = [w for w in workers if id(w) not in ends]
@@ -104,8 +107,17 @@ class WorkerPool:
         workers = [w for w in workers if w not in proxyless]
         self._assert_workers(workers)
         func_instance.sessions = workers
-        func_instance.on_hold = scraped + resting + proxyless  # a mailing keeps its people for it (see split_queues)
-        return workers, scraped, list(ends.values()), proxyless
+        # a mailing keeps their people for them (see split_queues); a frozen one's till released: then they go to the
+        # others, as a released one's (drop_restricted) — and it is not told twice, here and there
+        released = set(restricted_workers.load_released())
+        func_instance.on_hold = scraped + resting + proxyless + [
+            w for w in frozen if self.storage.get_session_path(w) not in released]
+        return workers, scraped, list(ends.values()), proxyless, frozen
+
+    def _frozen(self, workers) -> list:
+        """The ones the last status check found frozen: they can do next to nothing (Telegram's read-only mode)."""
+        frozen = restricted_workers.frozen_paths()
+        return [w for w in workers if self.storage.get_session_path(w) in frozen]
 
     def resting_until(self, worker) -> float | None:
         """When the worker's rest or quarantine ends; None if it is on neither."""
@@ -122,25 +134,27 @@ class WorkerPool:
 
         coro_factory(func_instance) returns the awaitable to run (the function's run()).
         """
-        workers, scraped, ends, proxyless = self._hand(func_instance, only, risky=bot_function.risk == RISKY)
-        proxyless = len(proxyless)
+        workers, scraped, ends, proxyless, frozen = self._hand(func_instance, only, risky=bot_function.risk == RISKY)
+        proxyless, frozen = len(proxyless), len(frozen)
         scraping = self.scraping if scraped else None  # the worker left out for the scrape
         resting = (f"⚠️ Воркеры на ⏸ отдыхе или 🧊 карантине после флуда: первый выйдет "
                    f"{flood_quarantine.text(min(ends))}.") if ends else None
         no_proxy = (f"⚠️ У воркеров нет прокси — с IP сервера рискованные задачи не идут. Выдайте: "
                     f"{menu_path(PROXIES)}.") if proxyless else None
+        all_frozen = "⚠️ Воркеры заморожены Telegram — задачи на них не идут." if frozen else None
 
         if only is not None and not workers:
             await report(
                 "⚠️ Выбранный воркер занят парсингом — дождитесь его окончания." if scraping else
-                resting or no_proxy or f"⚠️ Выбранные воркеры недоступны. Начните заново: {menu_path(bot_function.key)}."
+                resting or no_proxy or all_frozen or
+                f"⚠️ Выбранные воркеры недоступны. Начните заново: {menu_path(bot_function.key)}."
             )
             return False
 
         if bot_function.risk == RISKY and not workers:
             await report(
                 "⚠️ Единственный воркер занят парсингом — дождитесь его окончания." if scraping else
-                resting or no_proxy or f"⚠️ У проекта нет воркеров. Добавьте: {menu_path(ADD)}."
+                resting or no_proxy or all_frozen or f"⚠️ У проекта нет воркеров. Добавьте: {menu_path(ADD)}."
             )
             return False
 
@@ -150,6 +164,8 @@ class WorkerPool:
                 await report(f"ℹ️ Воркер {scraping.label} занят парсингом — задача идёт без него.")
             if ends:
                 await report(f"🧊 Пропущено воркеров на отдыхе или карантине после флуда: {len(ends)}.")
+            if frozen:
+                await report(f"🥶 Пропущено замороженных воркеров: {frozen}.")
             if proxyless:
                 await report(f"🌐 Пропущено воркеров без прокси: {proxyless} — с IP сервера рискованные задачи "
                              "не идут.")

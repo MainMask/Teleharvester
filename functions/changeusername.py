@@ -64,7 +64,7 @@ class ChangeUsernameFunc(TelethonFunction):
                     return
 
             try:
-                await session(UpdateUsernameRequest(username))
+                await self.call(session, UpdateUsernameRequest(username))
             except Exception as err:
                 self.progress_failed()
                 await report(f"[{me.first_name}] username не изменён: {err}")

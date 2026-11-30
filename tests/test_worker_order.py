@@ -351,6 +351,51 @@ class TestWorkerPool:
         assert instance.on_hold == [resting]  # on hold, not gone: its people wait for it
         assert messages == ["🧊 Пропущено воркеров на отдыхе или карантине после флуда: 1."]
 
+    def test_a_frozen_worker_is_left_out_of_every_job_but_the_status_check(self):
+        from modules import restricted_workers
+
+        pool, (frozen, other) = self._pool_of("sessions/a.jsession", "sessions/b.jsession")
+        restricted_workers.save(["sessions/a.jsession"])
+        restricted_workers.save_status({"sessions/a.jsession": restricted_workers.FROZEN + "20.12.2026"})
+        messages, seen = [], []
+
+        async def report(text):
+            messages.append(text)
+
+        async def factory(f):
+            seen.append(f.sessions)
+
+        instance = types.SimpleNamespace(sessions=None)
+        assert asyncio.run(pool.run(instance, BOT_FUNCTIONS_BY_KEY["join"], factory, report)) is True
+        assert seen == [[other]] and instance.on_hold == [frozen]  # on hold: its people wait for the admin
+        assert messages == ["🥶 Пропущено замороженных воркеров: 1."]
+
+        restricted_workers.release("sessions/a.jsession")  # its people to the others: not on hold any more
+        instance = types.SimpleNamespace(sessions=None)
+        asyncio.run(pool.run(instance, BOT_FUNCTIONS_BY_KEY["join"], factory, report))
+        assert seen[-1] == [other] and instance.on_hold == []
+
+        status = types.SimpleNamespace(sessions=None, frozen_too=True)  # SpamBlockFunc's: it finds one unfrozen
+        asyncio.run(pool.run(status, BOT_FUNCTIONS_BY_KEY["status"], factory, report))
+        assert seen[-1] == [frozen, other]
+
+    def test_a_risky_job_waits_when_every_worker_is_frozen(self):
+        from modules import restricted_workers
+
+        pool, _ = self._pool_of("sessions/a.jsession")
+        restricted_workers.save(["sessions/a.jsession"])
+        restricted_workers.save_status({"sessions/a.jsession": restricted_workers.FROZEN})
+        messages = []
+
+        async def report(text):
+            messages.append(text)
+
+        async def factory(f):
+            raise AssertionError("not run")
+
+        assert asyncio.run(pool.run(types.SimpleNamespace(), BOT_FUNCTIONS_BY_KEY["pm"], factory, report)) is False
+        assert messages == ["⚠️ Воркеры заморожены Telegram — задачи на них не идут."]
+
     def test_a_worker_resting_after_a_flood_is_left_out_of_jobs(self):
         pool, (resting, other) = self._pool_of("sessions/a.jsession", "sessions/b.jsession")
         flood_quarantine.rest("sessions/a.jsession", 400)

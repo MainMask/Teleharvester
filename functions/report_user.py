@@ -20,24 +20,11 @@ class ReportUserFunc(TelethonFunction):
         )
 
     async def report_one(self, session, link, reason_type, comment, report):
-        async with self.storage.ainitialize_session(session):
-            me = await self.poll_me(session, report)
-            if me is None:
-                return
-            try:
-                await session(
-                    functions.account.ReportPeerRequest(
-                        peer=link,
-                        reason=reason_type,
-                        message=comment
-                    )
-                )
-            except Exception as err:
-                self.progress_failed()
-                await report(f"[{me.first_name}] ошибка: {err}")
-            else:
-                self.progress_ok()
-                await report(f"[{me.first_name}] жалоба отправлена.")
+        await self.request_each(
+            session, report,
+            lambda: functions.account.ReportPeerRequest(peer=link, reason=reason_type, message=comment),
+            "жалоба отправлена.", "ошибка",
+        )
 
     async def run(self, link, reason_type, comment, report):
         await self.run_sequential(

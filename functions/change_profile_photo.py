@@ -20,7 +20,7 @@ class ChangeProfilePhotoFunc(TelethonFunction):
 
             photo_path = pick()
             try:
-                result = await session(functions.photos.UploadProfilePhotoRequest(
+                result = await self.call(session, functions.photos.UploadProfilePhotoRequest(
                     file=await session.upload_file(photo_path),
                 ))
             except Exception as err:
@@ -33,7 +33,8 @@ class ChangeProfilePhotoFunc(TelethonFunction):
             try:
                 old = [p for p in await session.get_profile_photos("me") if p.id != result.photo.id]
                 if old:
-                    await session(functions.photos.DeletePhotosRequest(id=[utils.get_input_photo(p) for p in old]))
+                    await self.call(session, functions.photos.DeletePhotosRequest(
+                        id=[utils.get_input_photo(p) for p in old]))
             except Exception as err:
                 self.progress_ok()
                 await report(f"[{me.first_name}] фото загружено ({photo_path}), старые не удалены: {err}")

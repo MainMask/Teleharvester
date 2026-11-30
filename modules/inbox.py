@@ -70,10 +70,11 @@ def remind(home: str, worker: str, user: int, days: int, now: datetime | None = 
     return at
 
 
-def _closed(home: str) -> dict[tuple[str, int], str]:
+def _closed(home: str, stages: dict | None = None) -> dict[tuple[str, int], str]:
     """{lead: when it was closed} of the paid and the lost (its last stage ❌; marked at a stage of the way again, it is
-    open)."""
-    found = {pair: stage["at"] for pair, stage in outreach.lead_stages(home).items() if stage["stage"] == outreach.LOST}
+    open). `stages`: outreach.lead_stages(home), if the caller has them."""
+    stages = outreach.lead_stages(home) if stages is None else stages
+    found = {pair: stage["at"] for pair, stage in stages.items() if stage["stage"] == outreach.LOST}
     for pair, mark in outreach.paid_pairs(home).items():
         found[pair] = max(found.get(pair, ""), mark["at"])
     return found
@@ -103,10 +104,10 @@ def due_reminders(home: str, now: datetime) -> list[dict]:
             found.append({"worker": worker, "user": int(user), "remind": mark["remind"], "claimed": mark.get("claimed"),
                           "mark": mark})
     if found:  # the logs read only for a reminder due
-        closed = _closed(home)
+        stages = outreach.lead_stages(home)
+        closed = _closed(home, stages)
         found = [lead for lead in found if _pending(lead.pop("mark"), closed.get((lead["worker"], lead["user"])))]
         usernames = outreach.usernames(home)
-        stages = outreach.lead_stages(home)
         for lead in found:
             pair = (lead["worker"], lead["user"])
             lead["username"] = usernames.get(pair)

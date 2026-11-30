@@ -64,14 +64,32 @@ def _flag(code: str | None) -> str:
     return phone_countries.flag(code) if code else "❔"
 
 
-def _line(home: str, proxy, on: int, spare: bool, today: datetime.date) -> str:
+class _Known:
+    """The project's proxies' checks, terms and countries, each file read once: a screen asks them of every proxy."""
+
+    def __init__(self, home: str):
+        self.home = home
+        self.states, self.terms = proxy_status.statuses(home), proxy_status.expiry(home)
+        self.countries = proxy_geo.known_countries(home) if home else {}
+
+    def status(self, proxy) -> dict:
+        return proxy_status.status(self.home, proxy, self.states)
+
+    def until(self, proxy):
+        return proxy_status.until(self.home, proxy, self.terms)[0]
+
+    def country(self, proxy) -> str | None:
+        return proxy_geo.cached(self.home, proxy, self.countries)
+
+
+def _line(known: _Known, proxy, on: int, spare: bool, today: datetime.date) -> str:
     """A proxy in the list: "🇷🇺 ✅ socks5 1.2.3.4:1080 · 85 мс · ⏳ 12 дн. · 👥 2/5"."""
-    state = proxy_status.status(home, proxy)
-    parts = [f"{_flag(proxy_geo.cached(home, proxy))} {proxy_status.ICONS[state.get('state')]} {proxy.proxy_type} "
+    state = known.status(proxy)
+    parts = [f"{_flag(known.country(proxy))} {proxy_status.ICONS[state.get('state')]} {proxy.proxy_type} "
              f"{html.escape(proxy.ip)}:{proxy.port}"]
     if state.get("ping") is not None:
         parts.append(f"{state['ping']} мс")
-    if term := proxy_status.term(proxy_status.until(home, proxy)[0], today):
+    if term := proxy_status.term(known.until(proxy), today):
         parts.append(term)
     parts.append(f"👥 {on}" + ("" if spare else f"/{ACCOUNTS_PER_PROXY}"))
     if spare:
@@ -79,11 +97,12 @@ def _line(home: str, proxy, on: int, spare: bool, today: datetime.date) -> str:
     return " · ".join(parts)
 
 
-def _summary(storage, pool: list, spare: list, today: datetime.date) -> list[str]:
+def _summary(storage, pool: list, spare: list, today: datetime.date, known: _Known | None = None) -> list[str]:
     """The screen's lines over the list: the proxies' states, the countries' accounts against their proxies, the
     accounts not on their country's, the proxies sharing an exit IP, the ones ending, the last check."""
     home, every = storage.home, pool + spare
-    states = Counter(proxy_status.status(home, proxy).get("state") for proxy in every)
+    known = known or _Known(home)
+    states = Counter(known.status(proxy).get("state") for proxy in every)
     with_proxy = sum(1 for js in storage.jsessions_paths.values() if js.account.proxy)
     lines = [f"Прокси: <b>{len(pool)}</b>" + (f" (+{len(spare)} для ограниченных)" if spare else "") + " · "
              + " · ".join(f"{icon} {states[state]}" for state, icon in proxy_status.ICONS.items() if states[state])
@@ -95,8 +114,8 @@ def _summary(storage, pool: list, spare: list, today: datetime.date) -> list[str
                    if path not in aside and (code := _number_country(js)))
     # the live ones count (a dead one carries no account), the dead ones told beside them
     dead = proxy_status.dead(home, pool)
-    have = Counter(proxy_geo.cached(home, proxy) for proxy in pool if proxy.key() not in dead)
-    gone = Counter(proxy_geo.cached(home, proxy) for proxy in pool if proxy.key() in dead)
+    have = Counter(known.country(proxy) for proxy in pool if proxy.key() not in dead)
+    gone = Counter(known.country(proxy) for proxy in pool if proxy.key() in dead)
     for code in sorted((set(need) | set(have) | set(gone)) - {None},
                        key=lambda code: (-need[code], -have[code], code)):
         line = f"{phone_countries.label(code)}: прокси {have[code]}" + (f" (+❌ {gone[code]})" if gone[code] else "") \
@@ -111,46 +130,46 @@ def _summary(storage, pool: list, spare: list, today: datetime.date) -> list[str
     keys = {proxy.key() for proxy in pool}
     apart = sum(1 for path, js in storage.jsessions_paths.items() if path not in aside and js.account.proxy is not None
                 and js.account.proxy.key() in keys and (number := _number_country(js))
-                and (exit_ := proxy_geo.cached(home, js.account.proxy)) and number != exit_)
+                and (exit_ := known.country(js.account.proxy)) and number != exit_)
     if apart:
         lines.append(f"⚠️ Не на прокси своей страны воркеров: {apart} — пересядут, когда будет свободный прокси их "
                      "страны.")
     by_ip = defaultdict(list)
     for proxy in every:
-        if ip := proxy_status.status(home, proxy).get("ip"):
+        if ip := known.status(proxy).get("ip"):
             by_ip[ip].append(f"{proxy.ip}:{proxy.port}")
     for ip, addresses in by_ip.items():
         if len(addresses) > 1:
             lines.append(f"⚠️ Один IP выхода {html.escape(ip)} у прокси: {html.escape(', '.join(addresses))} — "
                          "Telegram видит их воркеров как с одного адреса.")
-    if ending := sum(proxy_status.ending(proxy_status.until(home, proxy)[0], today) for proxy in every):
+    if ending := sum(proxy_status.ending(known.until(proxy), today) for proxy in every):
         lines.append(f"⏳ Истекают за ≤{proxy_status.SOON} дн. или истекли: {ending}")
-    checked = [at for proxy in every if (at := proxy_status.status(home, proxy).get("at"))]
+    checked = [at for proxy in every if (at := known.status(proxy).get("at"))]
     lines.append(f"Проверено: {_when(max(checked))}" if checked else
                  f"Ещё не проверялись — нажмите «{title('proxycheck')}».")
     return lines
 
 
-async def _show(message: Message, state: FSMContext, edit: bool, storage, project: int, page: int = 0,
+async def _show(message: Message, edit: bool, storage, project: int, page: int = 0,
                 note: str = ""):
     """The screen: its summary and list, a button for each proxy (its card) — a page of them —, `note` on top."""
     header = screens.title_line(PROXIES, screens.project_name(project))
     if note:
         header += f"\n\n{html.escape(note)}"
-    today = datetime.date.today()
+    today, known = datetime.date.today(), _Known(storage.home)
     try:
-        pool, spare = proxy_daily.proxies_of(storage.home)
+        pool, spare = proxy_geo.lists(storage.home)
     except ValueError as err:  # edited by hand
         pool = spare = []
         header += f"\n\n⚠️ Список прокси испорчен ({html.escape(str(err))}) — пришлите новый: «{title('proxy')}»."
     else:
-        header += "\n\n" + ("\n".join(_summary(storage, pool, spare, today)) if pool or spare else
+        header += "\n\n" + ("\n".join(_summary(storage, pool, spare, today, known)) if pool or spare else
                              f"Списка прокси нет — пришлите его: «{title('proxy')}».")
     every = [(proxy, False) for proxy in pool] + [(proxy, True) for proxy in spare]
     own_hints = [PROXY_BUTTON] if every else ()
     on = _on(storage)
     if every:  # the list in what the rest leaves of a message, what the buttons do folded under it
-        lines = [_line(storage.home, proxy, len(on[proxy.key()]), aside, today) for proxy, aside in every]
+        lines = [_line(known, proxy, len(on[proxy.key()]), aside, today) for proxy, aside in every]
         rest = len(screens.screen_text(PROXIES, header, own=own_hints))
         header += "\n\n" + fit_lines(lines, MAX_MESSAGE - rest - 2)
     text = screens.screen_text(PROXIES, header, own=own_hints)
@@ -159,8 +178,8 @@ async def _show(message: Message, state: FSMContext, edit: bool, storage, projec
     # at its index now; kept out of the FSM (bot/services/lists.py): a form started meanwhile leaves it be
     token = secrets.token_hex(4)
     lists.keep(message.chat.id, "pxy", names=[proxy_status.name(proxy) for proxy, _ in every], token=token)
-    options = [(f"{_flag(proxy_geo.cached(storage.home, proxy))} "
-                f"{proxy_status.ICONS[proxy_status.status(storage.home, proxy).get('state')]} {proxy.ip}:{proxy.port}"
+    options = [(f"{_flag(known.country(proxy))} "
+                f"{proxy_status.ICONS[known.status(proxy).get('state')]} {proxy.ip}:{proxy.port}"
                 f" · {len(on[proxy.key()])}" + ("🔒" if aside else f"/{ACCOUNTS_PER_PROXY}"), f"{i}.{token}")
                for i, (proxy, aside) in enumerate(every)]
     rows = paged_kb("pxy", options, page, f".{token}").inline_keyboard if options else []
@@ -170,7 +189,7 @@ async def _show(message: Message, state: FSMContext, edit: bool, storage, projec
 @screens.view(PROXIES)
 async def proxies_screen(message: Message, state: FSMContext, edit: bool, pool: WorkerPool, workspace: Workspace,
                          **_):
-    await _show(message, state, edit, pool.storage, workspace.project_id)
+    await _show(message, edit, pool.storage, workspace.project_id)
 
 
 def _card(storage, proxy, spare: bool, today: datetime.date) -> str:
@@ -213,11 +232,11 @@ async def proxy_card(callback: CallbackQuery, callback_data: ChoiceCB, state: FS
         return
     if (page := page_of(value)) is not None:
         await callback.answer()
-        await _show(callback.message, state, True, pool.storage, workspace.project_id, page)
+        await _show(callback.message, True, pool.storage, workspace.project_id, page)
         return
     index, names = int(value.split(".")[0]), data.get("names", [])
     try:
-        pool_list, spare = proxy_daily.proxies_of(pool.storage.home)
+        pool_list, spare = proxy_geo.lists(pool.storage.home)
     except ValueError:
         pool_list = spare = []
     found = [(proxy, aside) for proxy, aside in [(p, False) for p in pool_list] + [(p, True) for p in spare]
@@ -240,7 +259,7 @@ async def proxy_check(callback: CallbackQuery, state: FSMContext, pool: WorkerPo
     their countries (rebalance_now), then the screen anew in its place, what was done on top."""
     home = pool.storage.home
     try:
-        every = sum(proxy_daily.proxies_of(home), [])
+        every = sum(proxy_geo.lists(home), [])
     except ValueError as err:
         await callback.answer(f"⚠️ Список прокси испорчен: {err}", show_alert=True)
         return
@@ -258,7 +277,7 @@ async def proxy_check(callback: CallbackQuery, state: FSMContext, pool: WorkerPo
     except Exception as err:  # a file not written, an answer not understood: said, the screen back
         note = f"⚠️ Проверка прокси не удалась: {str(err) or type(err).__name__}"
     geo = await rebalance_now(pool)
-    await _show(callback.message, state, True, pool.storage, workspace.project_id,
+    await _show(callback.message, True, pool.storage, workspace.project_id,
                 note="\n".join(part for part in (note, geo) if part))
 
 
@@ -274,7 +293,7 @@ async def term_apply(message: Message, state: FSMContext, pool: WorkerPool, work
     """📅 Срок's answer: the terms kept, as typed in (MANUAL); a bad one told, the step stays."""
     home = pool.storage.home
     try:
-        every = sum(proxy_daily.proxies_of(home), [])
+        every = sum(proxy_geo.lists(home), [])
         dates, everyone = proxy_status.parse_term(message.text or "", every, datetime.date.today())
     except ValueError as err:
         await ask_again(message, f"⚠️ {err}. Пришлите ещё раз:")

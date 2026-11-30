@@ -20,7 +20,7 @@ from modules.rich_message import RichContent
 from modules.storages.sessions_storage import SessionsStorage
 
 import conftest
-from fakes import Session, Storage, Worker, collect
+from fakes import Session, Storage, Worker, collect, full_user
 
 
 class _Worker:
@@ -50,6 +50,8 @@ class _Worker:
     async def __call__(self, request):
         self._check()
         self.requests.append(request)
+        if type(request).__name__ == "GetFullUserRequest":
+            return full_user()
 
     async def iter_dialogs(self):
         self._check()
@@ -97,7 +99,7 @@ def test_profile_job_skips_the_dead_worker(tmp_path):
 
     asyncio.run(fn.run(report, bio="hi"))  # must not raise
 
-    assert len(ok.requests) == 1 and dead.requests == []
+    assert type(ok.requests[-1]).__name__ == "UpdateProfileRequest" and dead.requests == []
     assert any("не удалось опросить воркера" in m for m in msgs) and any("bio изменено" in m for m in msgs)
 
 

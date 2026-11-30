@@ -3,11 +3,12 @@ out of the pool, with their cause."""
 
 import asyncio
 import os
+from datetime import datetime
 from types import SimpleNamespace as ns
 
 import pytest
 
-from modules import restricted_workers
+from modules import projects, restricted_workers
 
 import conftest
 from fakes import Storage, collect
@@ -49,7 +50,10 @@ class TestSpamBlockUnblock:
                 raise YouBlockedUserError(request=None)
 
             async def __call__(self, request):
-                unblocks.append(request)
+                from telethon.tl.functions.contacts import UnblockRequest
+
+                if isinstance(request, UnblockRequest):  # not the freeze check's app config
+                    unblocks.append(request)
 
         fn = SpamBlockFunc(Storage(), ns(delay=[0]))
         msgs, report = collect()
@@ -373,3 +377,214 @@ def test_a_restriction_over_ramps_the_worker_again(monkeypatch, tmp_path):
     asyncio.run(fn.scan(collect()[1]))
 
     assert sorted(restarted) == ["1", "3"]
+
+
+# --- 🥶 frozen: Telegram's read-only mode, told by its app config (help.getAppConfig's freeze_*) ----------
+
+SINCE, UNTIL = (datetime(2026, 11, 20, 12).timestamp(), datetime(2026, 12, 20, 12).timestamp())
+FROZEN = {"freeze_since_date": SINCE, "freeze_until_date": UNTIL, "freeze_appeal_url": "https://t.me/spambot?start=a"}
+FROZEN_LINE = "🥶 @w1 — заморожен Telegram с 20.11.2026; удаление 20.12.2026, если апелляцию не примут: " \
+              "https://t.me/spambot?start=a"
+
+
+def _frozen_scan(monkeypatch, tmp_path, workers):
+    from functions.spamblock import SpamBlockFunc
+
+    from fakes import spambot_storage
+
+    storage = spambot_storage(monkeypatch, tmp_path, workers)
+    fn = SpamBlockFunc(storage, ns(delay=[0]))
+    fn.sessions = list(workers)
+    msgs, report = collect()
+    blocks = asyncio.run(fn.run(report))
+    return fn, msgs, blocks
+
+
+def test_a_frozen_worker_is_told_with_its_dates_and_kept_as_permanently_restricted(monkeypatch, tmp_path):
+    from fakes import SPAMBOT_FOREVER, SpamBotSession
+
+    worker = SpamBotSession(1, tmp_path, reply=SPAMBOT_FOREVER, frozen=FROZEN)
+    _, msgs, blocks = _frozen_scan(monkeypatch, tmp_path, [worker])
+
+    assert msgs == [FROZEN_LINE] and blocks == {"frozen": [worker]}
+    assert restricted_workers.load() == [worker.path]  # out of the work, its proxy for the restricted list's
+    status = restricted_workers.load_status()
+    assert status == {worker.path: "frozen:20.12.2026"}
+    assert restricted_workers.classify(worker.path, {worker.path}, status) == (2, "🥶 заморожен, удаление 20.12.2026")
+    import json
+
+    from modules import batches
+
+    kept = json.load(open(batches.PATH, encoding="utf-8"))["accounts"]["1"]
+    assert "frozen" in kept and "restricted" not in kept  # 🏷 Партии count it apart
+
+
+def test_a_frozen_worker_is_frozen_whatever_spambot_says(monkeypatch, tmp_path):
+    """A frozen one's @SpamBot reply is not known to tell it: a clean one must not send it back to work."""
+    from fakes import SpamBotSession
+
+    worker = SpamBotSession(1, tmp_path, frozen=FROZEN)  # @SpamBot: "Good news, no limits…"
+    _, msgs, blocks = _frozen_scan(monkeypatch, tmp_path, [worker])
+    assert msgs == [FROZEN_LINE] and blocks == {"frozen": [worker]}
+
+
+def test_a_frozen_worker_that_cannot_write_to_spambot_is_frozen_not_unchecked(monkeypatch, tmp_path):
+    from fakes import SpamBotSession
+
+    class _Mute(SpamBotSession):
+        def conversation(self, *_):
+            raise RuntimeError("FROZEN_METHOD_INVALID")
+
+    _, msgs, blocks = _frozen_scan(monkeypatch, tmp_path, [_Mute(1, tmp_path, frozen=FROZEN), _Mute(2, tmp_path)])
+    assert msgs == [FROZEN_LINE, "⚠️ @w2 — не удалось проверить: FROZEN_METHOD_INVALID"]
+    assert list(blocks) == ["frozen"]
+
+
+def test_a_restricted_worker_not_frozen_is_read_by_its_spambot_reply(monkeypatch, tmp_path):
+    from fakes import SPAMBOT_FOREVER, SpamBotSession
+
+    workers = [SpamBotSession(1, tmp_path, reply=SPAMBOT_FOREVER, frozen={"freeze_since_date": 0}),
+               SpamBotSession(2, tmp_path, reply="Unfortunately...\nyou are limited until 12 Nov 2026.")]
+    _, msgs, blocks = _frozen_scan(monkeypatch, tmp_path, workers)
+    assert msgs == ["🚫 @w2 — ЛС ограничены до 12 Nov 2026", "⛔ @w1 — ограничен бессрочно"]
+    assert restricted_workers.load_status() == {workers[1].path: "12 Nov 2026"}
+
+
+def test_a_worker_unfrozen_is_back_in_the_work_and_ramped(monkeypatch, tmp_path):
+    from modules import account_limits
+
+    from fakes import SPAMBOT_FOREVER, SpamBotSession
+
+    restarted = []
+    monkeypatch.setattr(account_limits, "restart", restarted.append)
+    worker = SpamBotSession(1, tmp_path, reply=SPAMBOT_FOREVER, frozen={**FROZEN, "freeze_until_date": 0})
+    fn, msgs, _ = _frozen_scan(monkeypatch, tmp_path, [worker])
+    assert msgs == ["🥶 @w1 — заморожен Telegram с 20.11.2026: https://t.me/spambot?start=a"]  # no deletion date
+    assert restricted_workers.classify(worker.path, {worker.path}, restricted_workers.load_status())[1] == \
+        "🥶 заморожен"
+
+    worker.reply, worker.frozen = "Good news, no limits are currently applied.", {}
+    asyncio.run(fn.run(collect()[1]))
+    assert restricted_workers.load() == [] and restricted_workers.load_status() == {worker.path: "active"}
+    assert restarted == ["1"]
+
+
+def test_a_frozen_worker_whose_config_is_not_read_stays_frozen(monkeypatch, tmp_path):
+    """Its @SpamBot reply may read clean: an app config not read must not send it back to work."""
+    from modules import account_limits
+
+    from fakes import SpamBotSession
+
+    class _Unread(SpamBotSession):
+        async def __call__(self, request):
+            if not self.frozen:
+                raise TimeoutError("config timed out")
+            return await super().__call__(request)
+
+    restarted = []
+    monkeypatch.setattr(account_limits, "restart", restarted.append)
+    frozen, clean = _Unread(1, tmp_path, frozen=FROZEN), _Unread(2, tmp_path)  # @SpamBot: "Good news, no limits…"
+    fn, _, _ = _frozen_scan(monkeypatch, tmp_path, [frozen, clean])
+    frozen.frozen = {}
+    msgs, report = collect()
+    asyncio.run(fn.run(report))
+    assert msgs == ["✅ @w2 — без ограничений", "⚠️ @w1 — заморожен, проверить не удалось: config timed out"]
+    assert restricted_workers.load() == [frozen.path]  # never found frozen: read by its reply, as before
+    assert restricted_workers.load_status() == {frozen.path: "frozen:20.12.2026", clean.path: "active"}
+    assert restarted == []
+
+
+def test_a_frozen_worker_s_people_wait_and_its_offer_says_it_is_frozen(monkeypatch, tmp_path):
+    from bot.routers.spamblock import offer_release
+    from modules import contacts_ledger
+
+    from fakes import SPAMBOT_FOREVER, Bot, SpamBotSession
+
+    contacts_ledger.save(conftest.home(), {"10": 1})
+    worker = SpamBotSession(1, tmp_path, reply=SPAMBOT_FOREVER, frozen=FROZEN)
+    fn, msgs, _ = _frozen_scan(monkeypatch, tmp_path, [worker])
+    assert msgs == [FROZEN_LINE + ", его контакты (1) ждут решения"]
+
+    bot = Bot()
+    asyncio.run(offer_release(bot, 1, fn))
+    (text, _), = bot.sent
+    assert text.startswith("🥶 @w1 — заморожен, удаление 20.12.2026\nЕго контакты (1) ждут решения")
+    assert "Если апелляцию не подавать или её отклонят, передайте их другим воркерам." in text
+
+
+def test_frozen_workers_proxies_not_freed_without_a_list_for_the_restricted_are_told(monkeypatch, tmp_path):
+    from bot.routers import spamblock
+
+    from fakes import SPAMBOT_FOREVER, Bot, SpamBotSession
+
+    worker = SpamBotSession(1, tmp_path, reply=SPAMBOT_FOREVER, frozen=FROZEN)
+    fn, _, _ = _frozen_scan(monkeypatch, tmp_path, [worker])
+    monkeypatch.setattr(spamblock, "rehome", lambda storage, dry_run=False: {"out": [], "back": [], "stuck": []})
+    workspace = ns(project_id=7, pool=ns(storage=fn.storage))
+
+    bot = Bot()
+    asyncio.run(spamblock.rehome_after_check(bot, 1, workspace))
+    (text, _), = bot.sent
+    assert text.startswith("🥶 Замороженных: 1 — их прокси не освобождены: задайте прокси для ограниченных")
+
+    os.makedirs(fn.storage.home, exist_ok=True)
+    open(projects.restricted_proxies_path(fn.storage.home), "w").write("\n")  # emptied by hand: no list as well
+    bot = Bot()
+    asyncio.run(spamblock.rehome_after_check(bot, 1, workspace))
+    (text, _), = bot.sent
+    assert text.startswith("🥶 Замороженных: 1")
+
+    open(projects.restricted_proxies_path(fn.storage.home), "w").write("socks5://1.2.3.4:1080\n")
+    bot = Bot()
+    asyncio.run(spamblock.rehome_after_check(bot, 1, workspace))
+    assert bot.sent == []  # the list there: the move takes it (nothing pending in this stub)
+
+
+def test_a_worker_a_job_finds_frozen_is_out_of_every_job_at_once(monkeypatch, tmp_path):
+    """FROZEN_METHOD_INVALID mid-job (a join, a reaction…): 🥶 now, not at the next status check; its batch's day."""
+    import json
+
+    from telethon.errors import FrozenMethodInvalidError
+
+    from functions.base import TelethonFunction
+    from modules import batches
+    from modules.account_limits import SpamLimited
+
+    from fakes import SpamBotSession, spambot_storage
+
+    worker = SpamBotSession(1, tmp_path, frozen=FROZEN)
+    storage = spambot_storage(monkeypatch, tmp_path, [worker])
+    fn = TelethonFunction(storage, ns(delay=[0]))
+
+    async def join():
+        raise FrozenMethodInvalidError(request=None)
+
+    with pytest.raises(SpamLimited, match="заморожен"):
+        asyncio.run(fn.safe_call(join, worker))
+    assert restricted_workers.load() == [worker.path]
+    assert restricted_workers.load_status() == {worker.path: "frozen:20.12.2026"}
+    assert "frozen" in json.load(open(batches.PATH, encoding="utf-8"))["accounts"]["1"]
+
+
+def test_a_worker_a_job_finds_frozen_is_frozen_even_with_its_config_not_read(monkeypatch, tmp_path):
+    """Its deletion date not known then: 🥶 all the same, and the job told it is frozen, not the config's error."""
+    from telethon.errors import FrozenMethodInvalidError
+
+    from functions.base import TelethonFunction
+    from modules.account_limits import SpamLimited
+
+    from fakes import SpamBotSession, spambot_storage
+
+    class _Unread(SpamBotSession):
+        async def __call__(self, request):
+            raise ConnectionError("config not read")
+
+    worker = _Unread(1, tmp_path)
+    fn = TelethonFunction(spambot_storage(monkeypatch, tmp_path, [worker]), ns(delay=[0]))
+
+    async def join():
+        raise FrozenMethodInvalidError(request=None)
+
+    with pytest.raises(SpamLimited, match="заморожен"):
+        asyncio.run(fn.safe_call(join, worker))
+    assert restricted_workers.load_status() == {worker.path: "frozen:"}

@@ -59,12 +59,12 @@ def _sync_all(homes: list[str], payments: list[dict], seen: list[dict]) -> dict:
 async def sync(homes: list[str]) -> dict:
     """_sync_all's, Toolsy asked once for all `homes`; raises what the API's requests do."""
     async with _lock:
-        try:
-            payments = await toolsy.fetch(toolsy.key())
-            seen = await toolsy.fetch_projects(toolsy.key())
-        except Exception as err:
+        # both awaited to their end: a failed one's partner leaves no unretrieved exception behind
+        payments, seen = await asyncio.gather(toolsy.fetch(toolsy.key()), toolsy.fetch_projects(toolsy.key()),
+                                              return_exceptions=True)
+        if err := next((r for r in (payments, seen) if isinstance(r, BaseException)), None):
             _last.update({home: (datetime.now(), _why(err)) for home in homes})
-            raise
+            raise err
         return await asyncio.to_thread(_sync_all, homes, payments, seen)
 
 

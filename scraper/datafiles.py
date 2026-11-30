@@ -11,6 +11,8 @@ import pyarrow.parquet as pq
 from modules import atomic_file
 
 _EXT_FOR_FORMAT = {"xlsx": "xlsx", "excel": "xlsx", "parquet": "parquet", "csv": "csv"}
+FORMULA_START = ("=", "+", "-", "@", "\t", "\r")  # what Excel takes a cell for a formula by
+_USERNAME = re.compile(r"@\w+")  # a "@channel" (the Group column): letters only, never a formula Excel could run
 
 # Characters that are valid in XML 1.0 (and therefore storable in .xlsx). Anything
 # outside these ranges is stripped before writing.
@@ -101,8 +103,16 @@ def save_table(df: pd.DataFrame, path: str | Path, fmt: str | None = None) -> Pa
         df.to_parquet(tmp, index=False)
         atomic_file.commit(tmp, path)
     else:
-        df.to_csv(path, index=False)
+        # a post or a name is anyone's own: «=HYPERLINK(…)» must open in Excel as text, not run (CSV injection)
+        df.rename(columns=_as_text).map(_as_text).to_csv(path, index=False)
     return path
+
+
+def _as_text(value):
+    """A CSV cell Excel would run as a formula, kept as text by a leading «'»; anything else as is."""
+    if isinstance(value, str) and value.startswith(FORMULA_START) and not _USERNAME.fullmatch(value):
+        return f"'{value}"
+    return value
 
 
 def read_table(path: str | Path, columns: list[str] | None = None) -> pd.DataFrame:

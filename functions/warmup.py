@@ -9,7 +9,8 @@ from telethon.errors import FreshResetAuthorisationForbiddenError, UserAlreadyPa
 from functions import changename, changeusername, hide_last_seen, inviting
 from functions.base import TelethonFunction
 from functions.base.base import AccountLimited, pick_seconds
-from functions.set_personal_channel import ChannelStepError, SetPersonalChannelFunc
+from functions.set_personal_channel import (ChannelStepError, SetPersonalChannelFunc, bio_limit, bio_with,
+                                            bio_without, channel_in_bio, cut_note)
 from functions import reissue_session, reserve_session  # modules, not their *Func: discover() takes those once
 from modules import content, login, profile_done, projects, tdata_import, two_step, warmup
 from scraper.channels import channel_slug
@@ -209,12 +210,17 @@ class WarmupFunc(TelethonFunction):
         return f"аватарок: {len(picked)} (старых удалено: {len(old)})"
 
     async def _bio(self, session, me, full, run):
-        self._keep(run, "bio", full and full.about)
+        # 📺's channel's @username kept at its end — the channel step may have run before (a day before, or retried)
+        # —, and no bio of its own: a field kept is filled only by a text besides it
+        profile = await self.call(session, functions.users.GetFullUserRequest(types.InputUserSelf()))
+        username = channel_in_bio(profile)
+        self._keep(run, "bio", bio_without(profile.full_user.about, username))
         bio = profile_done.pick_fresh(self._pool(run, "bios"), run.bios)
         run.bios.append(bio)
-        await self.call(session, functions.account.UpdateProfileRequest(about=bio))
+        text = bio_with(bio, username, None, bio_limit(me)) if username else bio
+        await self.call(session, functions.account.UpdateProfileRequest(about=text))
         self.mark_done(session, bio, classname="ChangeBioFunc")
-        return f"bio: {bio}"
+        return f"bio: {bio}" + (cut_note(bio, username, bio_limit(me)) if username else "")
 
     async def _music(self, session, me, full, run):
         self._keep(run, "music", full and full.saved_music)
@@ -247,7 +253,7 @@ class WarmupFunc(TelethonFunction):
             if isinstance(err.err, AccountLimited):  # a long flood wait, a frozen account: the rest tomorrow, as any
                 raise err.err                        # step's
             raise
-        return f"канал @{channel.username} {outcome} и стоит в профиле"
+        return f"канал @{channel.username} {outcome}"
 
     async def _lastseen(self, session, me, full, run):
         await self.call(session, hide_last_seen.HIDE)

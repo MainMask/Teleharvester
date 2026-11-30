@@ -8,7 +8,7 @@ from aiogram.types import CallbackQuery, Message
 from bot.callbacks import ChoiceCB, NavCB
 from bot.keyboards.common import button
 from bot.keyboards.menu import back_kb, main_menu, screen_kb
-from bot.routers._common import leave_form, stale_tap
+from bot.routers._common import MAX_MESSAGE, leave_form, stale_tap
 from bot.services import screens
 from bot.services.jobs import JobManager
 from bot.services.workspaces import NO_PROJECT, Workspaces
@@ -76,9 +76,6 @@ async def cancel(message: Message, state: FSMContext, **deps):
     await message.answer("Отменено." if stopped else "Нечего отменять.", reply_markup=main_menu())
 
 
-MAX_TASKS_TEXT = 4000  # 📊 Задачи's message: within Telegram's 4096
-
-
 @screens.view(TASKS)  # 📊 Задачи: /status's message; its 🔄 shows it anew in its place
 async def tasks(message: Message, state: FSMContext, edit: bool, workspaces: Workspaces, **_):
     await _tasks(message, workspaces, edit)
@@ -110,8 +107,8 @@ async def _tasks(message: Message, workspaces: Workspaces, edit: bool):
                 stops.append([button(f"⏹ {label}"[:60], ChoiceCB(scope=scope, value=str(slot.key)))])
     head = f"<b>{TASKS}</b> — " + (f"выполняется: {len(blocks)}" if blocks else "сейчас ничего не выполняется.")
     text = "\n\n".join([head, *blocks])
-    if len(text) > MAX_TASKS_TEXT:
-        text = text[:MAX_TASKS_TEXT].rsplit("\n", 1)[0] + "\n…"
+    if len(text) > MAX_MESSAGE:
+        text = text[:MAX_MESSAGE].rsplit("\n", 1)[0] + "\n…"
     await screens.send(message, edit)(text, parse_mode="HTML", reply_markup=screen_kb(TASKS, own=stops))
 
 

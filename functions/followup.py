@@ -1,3 +1,4 @@
+import asyncio
 import os
 
 from telethon import types
@@ -34,7 +35,8 @@ class FollowupFunc(pmmailing.PmMailingFunc):
         self._chats = {}  # id(session) -> {user id: its dialog}
         self._own = DailyCounter(LIMITS_PATH, self.settings.followup_per_account_daily)  # 0: only the mailing's
         days = self.settings.cross_project_days
-        recipients, elsewhere = stop_list.drop(recipients, projects.written_elsewhere(self.storage.home, days))
+        recipients, elsewhere = stop_list.drop(
+            recipients, await asyncio.to_thread(projects.written_elsewhere, self.storage.home, days))
         if elsewhere:
             await report(f"🔀 Пропущено — им писал другой проект за {days} дн.: {elsewhere}")
         await super().run(recipients, content, report, run_id, assigned=assigned)

@@ -1,4 +1,5 @@
 """A group's members as a project's base (bot/routers/projects/card.py)."""
+import asyncio
 import html
 from pathlib import Path
 
@@ -74,7 +75,8 @@ async def _members_go(message: Message, state: FSMContext, name: str, pool: Work
                                       lambda text: common.to_collect(message, text, scrapes))
     if progress is None:
         return
-    before = scraped_files.row_count(scraped_files.members_base(name))  # the base collected before: added to
+    # the base collected before: added to
+    before = await asyncio.to_thread(scraped_files.row_count, scraped_files.members_base(name))
     params = MembersParams(chats=parse_channels(data["chats"]), name=name,
                            out_dir=Path(common.DEFAULT_OUT), on_progress=progress.update)
     stop = params.stop = scrapes.soft_stop()  # the job's own ⏹: a later job's can't relabel this one
@@ -97,7 +99,7 @@ async def _members_go(message: Message, state: FSMContext, name: str, pool: Work
         await common.to_collect(message, "Ни одного участника не собрано.", scrapes)
         return
     await common.send_files(message.bot, message.chat.id, [str(path)])
-    total = scraped_files.row_count(path)
+    total = await asyncio.to_thread(scraped_files.row_count, path)
     where = (f"в проекте «{data['only_project']}» (новых: {total - before}, всего: {total}): "
              f"«{title('addcontacts')}» и «{title('pmmailing')}» — в «{MAILING}»")
     await common.to_collect(message, f"⏹ Сбор участников остановлен. Собранные участники сохранены — база {where}."

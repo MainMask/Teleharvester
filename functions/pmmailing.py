@@ -91,13 +91,13 @@ class PmMailingFunc(TelethonFunction):
         entry["count"] += 1
         if isinstance(recipient, dict) and recipient.get("username"):  # a list's @name finds them by it
             entry["username"] = recipient["username"]
-        entry["last_date"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        entry["last_date"] = datetime.now().strftime(outreach.TIME_FORMAT)
         if self._unsaved >= STATS_SAVE_EVERY:
             self.flush_stats()
 
     def record_gone(self, recipient):
         """A recipient no one can write to (see gone): kept with no sends, so it is skipped next time."""
-        self._record(recipient)["gone"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        self._record(recipient)["gone"] = datetime.now().strftime(outreach.TIME_FORMAT)
         if self._unsaved >= STATS_SAVE_EVERY:
             self.flush_stats()
 
@@ -439,7 +439,7 @@ class PmMailingFunc(TelethonFunction):
             elif isinstance(err, UserIsBlockedError):  # only a send raises it: the peer is resolved
                 user = recipient["user_id"] if isinstance(recipient, dict) else getattr(peer, "id", None)
                 if user is not None:  # a list's @name: no id to keep them by
-                    stop_list.add(user, self._username(self.recipient_label(recipient)), stop_list.CLOSED)
+                    stop_list.add(user, stop_list.username_key(self.recipient_label(recipient)), stop_list.CLOSED)
                     reason = CLOSED
             self.progress_failed()
             await self._report(f"[{name}] не отправлено: {self.recipient_label(recipient)} "
@@ -500,12 +500,6 @@ class PmMailingFunc(TelethonFunction):
         """A list's line resolved as a phone number (an id too, as typed digits)."""
         return recipient.startswith("+") or recipient.lstrip("+").isdigit()
 
-    @staticmethod
-    def _username(text) -> str | None:
-        """A username as compared across a base and a list (@Alice = alice); None for an id or a phone."""
-        name = str(text or "").lstrip("@").casefold()
-        return name if name and not name.lstrip("+").isdigit() else None
-
     async def hold_paused(self, report):
         """The workers whose people say no (modules/paused_workers.py: the newly paused said, with why) sit the run
         out on hold: their own people wait for them, the shared ones go to the others."""
@@ -525,12 +519,12 @@ class PmMailingFunc(TelethonFunction):
         """The recipients not kept as gone (requires load_stats first): no one can write to those. Before a
         limit, so the gone ones take no place in it. A list's @name in any case (Telegram's usernames have none)."""
         gone = {key for key, entry in self.stats.items() if "gone" in entry}
-        names = {self._username(key) for key in gone} - {None}
+        names = {stop_list.username_key(key) for key in gone} - {None}
 
         def alive(recipient):
             if self.recipient_key(recipient) in gone:
                 return False
-            return isinstance(recipient, dict) or self._username(recipient) not in names
+            return isinstance(recipient, dict) or stop_list.username_key(recipient) not in names
 
         return [r for r in recipients if alive(r)]
 
@@ -542,9 +536,9 @@ class PmMailingFunc(TelethonFunction):
         # gone, never written to: not sent; one written to before it went still is (the same person by id)
         sent_to = {key: entry for key, entry in self.stats.items() if entry.get("count") or "gone" not in entry}
         # a list's keys (@name), a base row's entry username; older stats kept a base's people by username
-        usernames = {self._username(key) for key in sent_to}
+        usernames = {stop_list.username_key(key) for key in sent_to}
         # a base row's: not once gone (a deleted account can't rename: its old @name's holder is someone new)
-        usernames |= {self._username(entry.get("username")) for key, entry in sent_to.items()
+        usernames |= {stop_list.username_key(entry.get("username")) for key, entry in sent_to.items()
                       if not (key.isdigit() and "gone" in entry)}
         usernames.discard(None)
 
@@ -552,7 +546,7 @@ class PmMailingFunc(TelethonFunction):
             if self.recipient_key(recipient) in sent_to:
                 return True
             username = recipient.get("username") if isinstance(recipient, dict) else recipient
-            return self._username(username) in usernames
+            return stop_list.username_key(username) in usernames
 
         return [r for r in recipients if not sent(r)]
 
@@ -579,7 +573,7 @@ class PmMailingFunc(TelethonFunction):
         self._own_ids = set()  # the workers' own contacts: never handed to another (hand_to_premium)
         self.progress_prepare()
 
-        self.load_stats()  # the gone ones its callers dropped (drop_gone, before their limit)
+        await asyncio.to_thread(self.load_stats)  # the gone ones its callers dropped (drop_gone, before their limit)
         # 0: unlimited — counted all the same, for a new account's cap (RAMP); a range: each worker's day its own number
         self._limits = DailyCounter(LIMITS_PATH, self.settings.per_account_daily, track=True)
         await self.check_workers(report)
@@ -587,9 +581,10 @@ class PmMailingFunc(TelethonFunction):
         self.progress_total(len(recipients))
 
         try:
-            processed = waiting = 0
-            queues = self.split_queues(recipients, contacts_ledger.load(self.storage.home) if assigned is None
-                                       else assigned)
+            waiting = 0
+            if assigned is None:
+                assigned = await asyncio.to_thread(contacts_ledger.load, self.storage.home)
+            queues = self.split_queues(recipients, assigned)
             # where each base row stands in its queue: a requirements check takes the people after it
             self._positions = {id(row): (rows, i) for _, rows in queues
                                for i, row in enumerate(rows) if isinstance(row, dict)}
@@ -606,7 +601,7 @@ class PmMailingFunc(TelethonFunction):
                 active.append((worker, queue))
             self._own_ids = {id(row) for _, queue in active for row in queue}
             done, waited = await self._interleaved(active, shared, shared_sessions, report)
-            processed, waiting = processed + done, waiting + waited
+            processed, waiting = done, waiting + waited
             if self._for_premium and not (self.stopped or self._night):
                 await self.premium_pass(report)
         except asyncio.CancelledError:  # ⏹: the run marked so in the report — not as stopped, which brakes the guard

@@ -1,3 +1,4 @@
+import inspect
 import random
 
 
@@ -109,17 +110,16 @@ class TelethonFunction(BaseFunction):
             raise ValueError("у канала нет чата обсуждения")
         return chat, comment
 
-    async def request_each(self, session, report, make_request, done: str, failed: str) -> bool:
-        """One request on one worker — make_request(), called once the worker is polled (a worker skipped
-        takes no value picked from a list) —, reported under its name: `done`, or `failed: <error>`;
-        True if it went through."""
+    async def each_worker(self, session, report, act, failed: str) -> bool:
+        """await act(me) on one worker, once it is polled, reported under its name: the text act returns, or `failed:
+        <error>`; True if it went through."""
         async with self.storage.ainitialize_session(session):
             me = await self.poll_me(session, report)
             if me is None:
                 return False
 
             try:
-                await session(make_request())
+                done = await act(me)
             except Exception as err:
                 self.progress_failed()
                 await report(f"[{me.first_name}] {failed}: {err}")
@@ -127,6 +127,16 @@ class TelethonFunction(BaseFunction):
             self.progress_ok()
             await report(f"[{me.first_name}] {done}")
             return True
+
+    async def request_each(self, session, report, make_request, done: str, failed: str) -> bool:
+        """One request on one worker (each_worker) — make_request(), called once the worker is polled (a worker
+        skipped takes no value picked from a list; a coroutine function's is awaited: it may read the worker first)."""
+        async def act(me) -> str:
+            request = make_request()
+            await self.call(session, await request if inspect.isawaitable(request) else request)
+            return done
+
+        return await self.each_worker(session, report, act, failed)
 
     def mark_done(self, session, value=None, classname=None, path=None):
         """Note that this function — or `classname`'s, done by another (the warmup) — has changed the worker (to

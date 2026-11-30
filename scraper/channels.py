@@ -71,11 +71,13 @@ def parse_channels(raw: str) -> list[str]:
     return [c.strip() for c in re.split(r"[,\s]+", raw) if c.strip()]
 
 
+TME_PREFIX = r"(?i:(?:https?://)?(?:www\.)?(?:t\.me|telegram\.(?:me|dog)))"  # a t.me link's host, any of its forms
+
 # what a typed channel or group can be: an @username (with or without the @), a t.me link (an
 # invite, t.me/c/…, a post's), a numeric id. Its length is left to the check on an account, which
 # follows at once: this catches what can't be a chat at all — a dash, a word in Cyrillic, a stray sign
 _CHANNEL_FORMS = (re.compile(r"@?[A-Za-z][A-Za-z0-9_]{0,31}"),
-                  re.compile(r"(?i:(?:https?://)?(?:www\.)?(?:t\.me|telegram\.(?:me|dog)))/\S+"),
+                  re.compile(rf"{TME_PREFIX}/\S+"),
                   re.compile(r"-?\d+"))
 
 
@@ -112,7 +114,7 @@ def _url(ref: _ChannelRef, post_id: int, comment_id: int | None = None) -> str:
 def _link_topic(raw: str) -> int | None:
     """The number after the chat in a t.me link (t.me/<name>/N, t.me/c/<id>/N): a forum topic,
     or a post - only the resolved chat tells (see _resolve_topic)."""
-    m = re.match(r"(?i:(?:https?://)?(?:www\.)?(?:t\.me|telegram\.(?:me|dog)))/(?:s/)?"
+    m = re.match(rf"{TME_PREFIX}/(?:s/)?"
                  r"(?:c/\d+|(?!c/)[A-Za-z0-9_]+)/(\d+)", raw.strip())
     return int(m[1]) if m else None
 
@@ -123,7 +125,7 @@ def _channel_ref(raw: str) -> _ChannelRef:
     by Telegram clients) become `t.me/c/<short_id>` links and a 'c<short_id>' slug."""
     s = raw.strip()
     topic = _link_topic(s)
-    m = re.match(r"(?i:(?:https?://)?(?:www\.)?(?:t\.me|telegram\.(?:me|dog)))/c/(\d+)", s)
+    m = re.match(rf"{TME_PREFIX}/c/(\d+)", s)
     if m:  # a private-channel link: the same channel as its -100<id> numeric ID
         s = f"-100{m[1]}"
     elif s.isdigit():  # a bare short id, as in t.me/c/<id>: the same channel as -100<id>

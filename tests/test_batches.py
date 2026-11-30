@@ -150,3 +150,21 @@ def test_a_price_is_in_rubles_its_sign_part_of_it_another_currency_refused():
         assert batches.parse(text) is None, text
     assert batches.parse("5 рынков") == ("рынков", 5.0)  # «р» of a word is no currency
     assert batches.parse("50 Рога и копыта") == ("Рога и копыта", 50.0)
+
+
+def test_a_frozen_account_is_counted_apart_from_the_restricted_and_stops_working_on_its_day():
+    restricted = _account(projects.FREE_DIR, "79001", 1, 40)
+    frozen = _account(projects.FREE_DIR, "79002", 2, 40)
+    _account(projects.FREE_DIR, "79003", 3, 40)
+    for user_id in (1, 2, 3):
+        batches.tag(user_id, "Seller")
+    restricted_workers.save([restricted, frozen])
+    restricted_workers.save_status({frozen: restricted_workers.FROZEN + "20.12.2026"})
+    data = json.load(open(batches.PATH, encoding="utf-8"))
+    data["accounts"]["2"]["frozen"] = _ago(38)  # frozen on its 2nd day
+    json.dump(data, open(batches.PATH, "w", encoding="utf-8"))
+
+    row, = batches.report(NOW)
+    assert (row["alive"], row["restricted"], row["frozen"]) == (3, 1, 1)
+    assert row["spans"][30] == (2, 3)  # the frozen one stopped working on its 2nd day
+    assert "✅ работают 1 · ⛔ 1 · 🥶 1 · 💀 0" in batches.lines([row])[0]

@@ -95,8 +95,7 @@ async def batch_typed(message: Message, state: FSMContext, pool: WorkerPool):
     try:
         await asyncio.to_thread(batches.record, pool.storage.home, name, amount)
     except OSError as err:
-        await message.answer(f"⚠️ Партия не записана: {html.escape(str(err))}. Пришлите ещё раз:",
-                             parse_mode="HTML", reply_markup=cancel_kb(ImportFiles.batch))
+        await ask_again(message, f"⚠️ Партия не записана: {html.escape(str(err))}. Пришлите ещё раз:", parse_mode="HTML")
         return
     await _ask_files(message, state, name, amount)
 
@@ -135,8 +134,8 @@ async def files_sent(message: Message, state: FSMContext, pool: WorkerPool, mana
     files = await _received(message, album)
     if not files:
         return
-    if manager.active:  # the step stays: the files are sent again once that job is over
-        await busy_step(message, manager, ADD, "пришлите файлы ещё раз")
+    # the step stays: the files are sent again once that job is over
+    if await busy_step(message, manager, ADD, "пришлите файлы ещё раз"):
         return
     queue, tmp_dir = [], tempfile.mkdtemp(prefix="upload_")
     try:

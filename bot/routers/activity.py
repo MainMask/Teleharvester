@@ -149,8 +149,7 @@ async def poll_run(message: Message, state: FSMContext, pool: WorkerPool, functi
     if (count := (await state.get_data()).get("options")) and int(raw) > count:
         await ask_again(message, f"Такого варианта нет: в опросе их {count}. Пришлите ещё раз:")
         return
-    if manager.active:
-        await busy_step(message, manager, IN_CHATS, "пришлите номер ещё раз")
+    if await busy_step(message, manager, IN_CHATS, "пришлите номер ещё раз"):
         return
     await _vote(message, state, pool, functions, manager, int(raw) - 1)
 

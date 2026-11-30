@@ -4,15 +4,15 @@ from aiogram import F, Router
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup
 
 from bot.callbacks import ChoiceCB, FunctionCB, ReleaseCB
-from bot.keyboards.common import button, choice_kb
+from bot.keyboards.common import button
 from bot.keyboards.menu import back_kb
 from bot.routers._common import busy_tap, confirm_expired, ensure_workers, resolve
-from bot.routers.accounts.proxies import proxies_busy_tap, rehome_now
+from bot.routers.accounts.proxies import rehome_now
 from bot.services.delegation import WorkerPool
 from bot.services.jobs import JobManager
 from bot.services.workspaces import Workspace, Workspaces
 from functions.spamblock import rehome, worker_name
-from modules import restricted_workers
+from modules import proxy_geo, restricted_workers
 from modules.registry import ACCOUNT_LIST, menu_path, title
 
 router = Router()
@@ -25,13 +25,16 @@ BUTTON_TTL = datetime.timedelta(hours=24)
 async def offer_release(bot, chat_id, func):
     """After a status check: a message with the button for each permanently restricted
     worker whose contacts wait for the admin's decision."""
-    for _, user_id, name, people in func.waiting():
+    status = restricted_workers.load_status()
+    for path, user_id, name, people in func.waiting():
+        mark, state = restricted_workers.classify(path, {path}, status)[1].split(" ", 1)
+        when = "Если апелляцию не подавать или её отклонят" if restricted_workers.frozen(path, status) else \
+            "Если ограничение точно бессрочное (ответ @SpamBot выше)"
         await bot.send_message(
             chat_id,
-            f"⛔ {name} — ограничен бессрочно\n"
+            f"{mark} {name} — {state}\n"
             f"Его контакты ({people}) ждут решения: пока им никто не пишет.\n"
-            "Если ограничение точно бессрочное (ответ @SpamBot выше), передайте их другим "
-            "воркерам. Это не отменить. Кнопка действует сутки.",
+            f"{when}, передайте их другим воркерам. Это не отменить. Кнопка действует сутки.",
             reply_markup=_release_kb(user_id, people),
         )
 
@@ -42,35 +45,43 @@ def _release_kb(user_id: int, people: int) -> InlineKeyboardMarkup:
                                                          ReleaseCB(user_id=user_id, people=people))]])
 
 
-async def offer_rehome(bot, chat_id, workspace):
-    """After a status check: the button that moves the project's permanently restricted workers onto its
-    proxies for them (and the ones clean again back), when there are any to move. Not mid-check: a proxy
-    change rebuilds the clients a job holds. The button names its project: pressed from another one later,
-    it still moves this project's workers."""
+async def rehome_after_check(bot, chat_id, workspace):
+    """After a status check, by itself: the project's permanently restricted and frozen workers onto its proxies for
+    them (and the ones clean again back), the place each frees in the pool another account's — rehome_now, but the
+    ones in use outside the job slot (the next check moves them). Frozen ones with no such list keep their proxies:
+    told, never left with none (they would connect from the server's own IP)."""
+    storage = workspace.pool.storage
+
+    async def say(text):
+        await bot.send_message(chat_id, text, reply_markup=back_kb(ACCOUNT_LIST, workspace.project_id))
+
     try:
-        pending = rehome(workspace.pool.storage, dry_run=True)
+        pending = rehome(storage, dry_run=True)
     except ValueError as err:  # a list edited by hand
-        await bot.send_message(chat_id, f"⚠️ Пересадка ограниченных невозможна: {err}. Исправьте: {menu_path('proxy')}.",
-                               reply_markup=back_kb(ACCOUNT_LIST, workspace.project_id))
+        await say(f"⚠️ Пересадка ограниченных невозможна: {err}. Исправьте: {menu_path('proxy')}.")
         return
-    if not (pending["out"] or pending["back"]):
-        return
-    await bot.send_message(
-        chat_id,
-        f"🌐 Бессрочно ограниченных — на их прокси: {len(pending['out'])}; остальных вне основного пула "
-        f"(сняты с ограничения или перенесены из другого проекта) — в пул: {len(pending['back'])}. "
-        "Пересадить? Кнопка действует сутки.",
-        reply_markup=choice_kb("rehome", [("🌐 Пересадить", str(workspace.project_id))]),
-    )
+    if (frozen := frozen_count(storage)) and not proxy_geo.lists(storage.home)[1]:  # as rehome_restricted tells it
+        await say(f"🥶 Замороженных: {frozen} — их прокси не освобождены: задайте прокси для ограниченных "
+                  f"({menu_path('proxy')}).")
+    if (pending["out"] or pending["back"]) and (report := await rehome_now(say, workspace.pool)):
+        await say(report)
+
+
+def frozen_count(storage) -> int:
+    """How many of the project's workers the last status check found frozen."""
+    return len(restricted_workers.frozen_paths() & set(storage.jsessions_paths))
 
 
 def check_and_offer(bot, chat_id, workspace):
     """The status check's job (JobManager.run's): every worker against @SpamBot, then the buttons for its permanently
-    restricted ones in `chat_id` — the button's, and the daily one's (bot/services/status_daily.py)."""
+    restricted ones in `chat_id` and their move onto their proxies — the button's, and the daily one's
+    (bot/services/status_daily.py)."""
     async def status(func, report):
         await func.run(report, replies=True)
         await offer_release(bot, chat_id, func)
-        await offer_rehome(bot, chat_id, workspace)
+        # every check let go of its worker by now (ainitialize_session): the job holds no client the move rebuilds
+        workspace.pool.in_job = []
+        await rehome_after_check(bot, chat_id, workspace)
     return status
 
 
@@ -88,6 +99,12 @@ async def run_status(callback: CallbackQuery, pool: WorkerPool, functions: dict,
 
 
 STALE_CHECK = f"Кнопка устарела: запустите «{title('status')}» заново — бот пришлёт новую."
+
+
+# «🌐 Пересадить» under a check from before the move went by itself after it: no spinner left on it
+@router.callback_query(ChoiceCB.filter(F.scope == "rehome"), flags={"any_project": True})
+async def stale_rehome(callback: CallbackQuery):
+    await callback.answer(STALE_CHECK, show_alert=True)
 
 
 # the worker's project, whichever the chat is in now (or none, after a restart): the button is 24 h old at most
@@ -124,20 +141,3 @@ async def release(callback: CallbackQuery, callback_data: ReleaseCB, workspaces:
             f"напишут другие воркеры, а «{title('addcontacts')}» добавит их заново.", reply_markup=back
         )
     await callback.answer()
-
-
-# the project the button names, whichever the chat is in now (or none, after a restart)
-@router.callback_query(ChoiceCB.filter(F.scope == "rehome"), flags={"any_project": True})
-async def rehome_restricted(callback: CallbackQuery, callback_data: ChoiceCB, workspaces: Workspaces):
-    message = callback.message
-    # a project id; "go" on a button sent before it carried one
-    workspace = workspaces.get(int(callback_data.value)) if callback_data.value.isdigit() else None
-    if workspace is None or confirm_expired(message, BUTTON_TTL):
-        await callback.answer(STALE_CHECK, show_alert=True)
-        return
-    pool = workspace.pool
-    if await proxies_busy_tap(callback, pool, workspace.manager):
-        return
-    await callback.answer()
-    if report := await rehome_now(message, pool):
-        await message.edit_text(report, reply_markup=back_kb(ACCOUNT_LIST, workspace.project_id, fresh=False))

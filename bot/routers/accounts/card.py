@@ -47,8 +47,7 @@ def back_to_list(project: int) -> list[list[tuple[str, str]]]:
     return [[("⬅️ Назад", NavCB(screen=ACCOUNT_LIST, project=project).pack())]]
 
 
-async def offer_cards(message: Message, state: FSMContext, listed: list, text: str, tail: list, project: int,
-                      edit: bool = False):
+async def offer_cards(message: Message, listed: list, text: str, tail: list, project: int, edit: bool = False):
     """`text` and under it a button for each of the `listed` accounts (scraper_creds.ScrapeAccount), a page of
     them, its card; under them `tail`, rows of (title, callback data): the list's own buttons. `edit`: in the
     message's place. A card opens in this message's place, its ⬅️ brings the list back (its text)."""

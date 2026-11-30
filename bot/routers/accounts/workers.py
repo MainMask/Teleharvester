@@ -9,6 +9,7 @@ from bot.keyboards.menu import back_kb
 from bot.routers._common import NO_WORKERS, send_chunked
 from bot.services.delegation import WorkerPool
 from bot.services import jobs
+from bot.services.screens import head
 from bot.services.jobs import JobManager
 from modules import phone_countries, restricted_workers
 from modules.registry import ACCOUNT_LIST, POLL
@@ -41,7 +42,7 @@ def _worker_line(storage, client, me, index: int, busy: bool = False, mark: str 
 
 def _list_header(count: int) -> str:
     """The poll's first line (HTML): how many workers the project has."""
-    return f"<b>{html.escape(POLL)}</b> — воркеров: <b>{count}</b>"
+    return f"{head(POLL)} — воркеров: <b>{count}</b>"
 
 
 def _countries(storage, workers, profiles) -> str:

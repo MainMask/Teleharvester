@@ -3,12 +3,13 @@ import hashlib
 import io
 import re
 
-from telethon.tl.functions.account import UpdatePersonalChannelRequest
+from telethon.tl.functions.account import UpdatePersonalChannelRequest, UpdateProfileRequest
 from telethon.tl.functions.channels import (CreateChannelRequest, DeleteChannelRequest, DeleteMessagesRequest,
                                             EditPhotoRequest, EditTitleRequest, GetAdminedPublicChannelsRequest,
                                             GetFullChannelRequest, UpdateUsernameRequest)
 from telethon.tl.functions.messages import EditChatAboutRequest, ForwardMessagesRequest
-from telethon.tl.types import InputChatUploadedPhoto, MessageActionChannelCreate
+from telethon.tl.functions.users import GetFullUserRequest
+from telethon.tl.types import InputChatUploadedPhoto, InputUserSelf, MessageActionChannelCreate
 
 from functions.base import TelethonFunction
 from functions.changeusername import candidates, first_free
@@ -31,6 +32,43 @@ def _avatar_key(photo_path, source) -> str | None:
             return "file:" + hashlib.sha256(fileobj.read()).hexdigest()
     photo_id = getattr(source.photo, "photo_id", None)  # ChatPhotoEmpty has none
     return f"src:{photo_id}" if photo_id else None
+
+
+def bio_without(bio: str | None, *usernames: str | None) -> str:
+    """The bio with these channels' @usernames taken out (📺 Убрать канал's, bio_with's)."""
+    text = bio or ""
+    for name in set(usernames) - {None}:
+        # (?<!\w): a whole @username, not an e-mail's end (info@name)
+        text = re.sub(rf"\s*(?<!\w)@{re.escape(name)}(?!\w)", "", text, flags=re.IGNORECASE)
+    return text.strip()
+
+
+def bio_with(bio: str | None, username: str, old: str | None, limit: int) -> str:
+    """The bio ending with the channel's @username — the text before it cut to fit `limit` —, the channel's @old
+    username (an earlier run's) and its own taken out first: a run again adds it once."""
+    link = "@" + username
+    text = bio_without(bio, old, username)[:limit - len(link) - 1].rstrip()
+    return f"{text} {link}" if text else link
+
+
+def cut_note(bio: str | None, username: str, limit: int) -> str:
+    """For the report: the note that bio_with cut the text to fit the channel's @username at its end; "" if it kept
+    it whole (the ledger keeps the text picked: what a list's freshness goes by)."""
+    room = limit - len(username) - 2  # "@" and the space before it
+    return f" — обрезано до {room} симв.: в конце ссылка @{username}" if len(bio_without(bio, username)) > room else ""
+
+
+def bio_limit(user) -> int:
+    return 140 if getattr(user, "premium", False) else 70  # Telegram's bio limits
+
+
+def channel_in_bio(full) -> str | None:
+    """The @username of the profile's channel (users.getFullUser's `full`) if the bio holds it (put_in_bio put it
+    there); None otherwise."""
+    channel = next((chat for chat in full.chats if chat.id == full.full_user.personal_channel_id), None)
+    username = getattr(channel, "username", None)
+    bio = (full.full_user.about or "").strip()  # as bio_without leaves it: an edge's space is no @username
+    return username if username and bio_without(bio, username) != bio else None
 
 
 def _media_id(message):
@@ -65,7 +103,8 @@ class SetPersonalChannelFunc(TelethonFunction):
 
     async def made_before(self, session):
         """(channel, its journal entry) an earlier run made, if the worker still owns it as a public one; (None, {})
-        otherwise. The entry (modules.profile_done's value): {"id": the channel's, "avatar": _avatar_key's}."""
+        otherwise. The entry (modules.profile_done's value): {"id": the channel's, "avatar": _avatar_key's,
+        "username": the channel's}."""
         entry = profile_done.value(self.journal_key(session), type(self).__name__) or {}
         if "id" not in entry:
             return None, {}
@@ -94,13 +133,13 @@ class SetPersonalChannelFunc(TelethonFunction):
         full = await self.call(session, GetFullChannelRequest(peer))
         return next(chat for chat in full.chats if chat.id == full.full_chat.id), full, peer, message_id
 
-    async def put(self, session, link, title=None, about=None, base=None, photo_path=None):
+    async def put(self, session, link, title=None, about=None, base=None, photo_path=None, bio=True):
         """The worker's channel made like the post's one — its name, description, avatar (a little different on each
         worker: warmup.unique_photo) and a username on its username's base, each but the ones given (a name or a
         description: one, or a list to pick from) —: the one an earlier run made, edited, else a new one; the post
-        forwarded to it as its only one, the channel put in the profile. (channel, «создан» | «обновлён» | «без
-        изменений»); ChannelStepError, a
-        half-made new channel deleted first."""
+        forwarded to it as its only one, the channel put in the profile. Its @username then put in the bio
+        (put_in_bio), unless `bio` is False. (channel, «создан» | «обновлён» | «без изменений» и стоит в профиле[,
+        bio's]); ChannelStepError, a half-made new channel deleted first."""
         step = "канал поста"
         channel, created, edited = None, False, False
 
@@ -116,6 +155,9 @@ class SetPersonalChannelFunc(TelethonFunction):
 
             step = "канал воркера"
             channel, entry = await self.made_before(session)
+            # the bio's @username to take out: the channel's, or the one an earlier run set (that channel gone since)
+            old_username = channel.username if channel is not None else (
+                profile_done.value(self.journal_key(session), type(self).__name__) or {}).get("username")
             title = self.pick("title", title, channel and channel.title) or source.title
             current_about = None
             if channel is not None:
@@ -177,8 +219,24 @@ class SetPersonalChannelFunc(TelethonFunction):
             raise ChannelStepError(step, err) from err
 
         # the next run edits this one
-        profile_done.mark(self.journal_key(session), type(self).__name__, {"id": channel.id, "avatar": avatar})
-        return channel, "создан" if created else "обновлён" if edited else "без изменений"
+        profile_done.mark(self.journal_key(session), type(self).__name__,
+                          {"id": channel.id, "avatar": avatar, "username": channel.username})
+        outcome = "создан" if created else "обновлён" if edited else "без изменений"
+        note = await self.put_in_bio(session, channel.username, old_username) if bio else ""
+        return channel, f"{outcome} и стоит в профиле{note}"
+
+    async def put_in_bio(self, session, username, old) -> str:
+        """The channel's @username at the end of the worker's bio (bio_with); what was done, for the report — a
+        failure only said: the channel is set all the same."""
+        try:
+            full = await self.call(session, GetFullUserRequest(InputUserSelf()))
+            bio = bio_with(full.full_user.about, username, old, bio_limit(full.users[0]))
+            if bio == (full.full_user.about or ""):
+                return ""
+            await self.call(session, UpdateProfileRequest(about=bio))
+        except Exception as err:
+            return f", bio не обновлено: {err}"
+        return f", @{username} в bio"
 
     async def set_channel(self, session, report, link, **fields):
         async with self.storage.ainitialize_session(session):
@@ -192,7 +250,7 @@ class SetPersonalChannelFunc(TelethonFunction):
                 await report(f"[{me.first_name}] канал не установлен ({err.step}): {err.err}")
                 return
             self.progress_ok()
-            await report(f"[{me.first_name}] канал @{channel.username} {outcome} и стоит в профиле")
+            await report(f"[{me.first_name}] канал @{channel.username} {outcome}")
 
     async def post_problem(self, session, link) -> str | None:
         """Why no worker could forward the post — it is gone, or its channel forbids forwarding —, asked once before
@@ -209,14 +267,15 @@ class SetPersonalChannelFunc(TelethonFunction):
             return "в канале поста запрещена пересылка"
         return None
 
-    async def run(self, report, link, title=None, about=None, base=None, photo_path=None):
-        """None: as the post's channel has it; about="": no description; a title or about list: one each."""
+    async def run(self, report, link, title=None, about=None, base=None, photo_path=None, bio=True):
+        """None: as the post's channel has it; about="": no description; a title or about list: one each; bio:
+        the channel's @username in the bio."""
         if self.sessions and (problem := await self.post_problem(self.sessions[0], link)):
             self.progress_failed()
             await report(f"Каналы не установлены: {problem} ({link})")
             return
         await self.run_sequential(
             lambda session, report: self.set_channel(session, report, link, title=title, about=about, base=base,
-                                                     photo_path=photo_path),
+                                                     photo_path=photo_path, bio=bio),
             report,
         )

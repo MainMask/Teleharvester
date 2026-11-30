@@ -9,7 +9,7 @@ import random
 
 from bot.services import periodic
 from modules import warmup
-from modules.registry import BOT_FUNCTIONS_BY_KEY
+from bot.routers._common import resolve
 
 ROUND = 300  # seconds between checks
 FIRST_HOUR, LAST_HOUR = 10, 21
@@ -28,7 +28,6 @@ def planned(project_id: int, now: datetime.datetime) -> datetime.datetime:
 
 async def run_due(bot, workspaces, admins, now: datetime.datetime):
     """One round: start today's run of every project whose time has come."""
-    bot_function = BOT_FUNCTIONS_BY_KEY["warmup"]
     for workspace in workspaces.all():
         home = workspace.pool.storage.home
         settings = warmup.load_settings(home)
@@ -45,7 +44,7 @@ async def run_due(bot, workspaces, admins, now: datetime.datetime):
             warmup.save_settings(home, settings)
             continue
         chat = settings["chat"] or min(admins)
-        instance = workspace.functions[bot_function.classname]()
+        instance, bot_function = resolve(workspace.functions, "warmup")
         if await workspace.manager.run(bot, chat, workspace.pool, instance, bot_function, lambda f, r: f.run(r),
                                        "🗓 Ежедневный прогрев…"):
             # read again: a setting changed in 🔥 while the run was starting must not be written over

@@ -73,8 +73,7 @@ async def run(message: Message, state: FSMContext, pool: WorkerPool, functions: 
     raw = await require_text(message)  # a file / photo must not fall back to the default base
     if raw is None:
         return
-    if manager.active:
-        await busy_step(message, manager, MAILING, "пришлите путь ещё раз")
+    if await busy_step(message, manager, MAILING, "пришлите путь ещё раз"):
         return
     await state.clear()
     path = DEFAULT_DB if raw == "-" else raw  # «-»: as before its button

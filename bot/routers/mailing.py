@@ -496,8 +496,7 @@ async def mail_run(
     manager: JobManager, settings: Settings, admins=(),
 ):
     # bail before reading the recipients if a job is running: it couldn't start anyway; the step stays
-    if manager.active:
-        await busy_step(message, manager, MAILING)
+    if await busy_step(message, manager, MAILING):
         return
 
     if await link_warned(message, album, state) or await spin_warned(message, album, state):
@@ -676,16 +675,11 @@ async def pick_recipients(data: dict, instance, pool: WorkerPool, say) -> tuple[
         gone, stopped, refused, elsewhere, inactive, recipients = await asyncio.to_thread(by_stats, recipients)
     except Exception as err:
         return [], f"⚠️ Статистика не прочитана: {err}"
-    if gone:
-        await say(f"{GONE_SKIPPED}: {gone}")
-    if stopped:
-        await say(f"{STOPPED_SKIPPED}: {stopped}")
-    if refused:
-        await say(f"{REFUSED_SKIPPED}: {refused}")
-    if elsewhere:
-        await say(f"{ELSEWHERE_SKIPPED.format(days=instance.settings.cross_project_days)}: {elsewhere}")
-    if inactive:
-        await say(f"{INACTIVE_SKIPPED.format(days=instance.settings.inactive_days)}: {inactive}")
+    for skipped, label in ((gone, GONE_SKIPPED), (stopped, STOPPED_SKIPPED), (refused, REFUSED_SKIPPED),
+                           (elsewhere, ELSEWHERE_SKIPPED.format(days=instance.settings.cross_project_days)),
+                           (inactive, INACTIVE_SKIPPED.format(days=instance.settings.inactive_days))):
+        if skipped:
+            await say(f"{label}: {skipped}")
 
     def ordering(home):  # the logs read once for both
         sends = outreach.all_sends(home)
@@ -719,6 +713,23 @@ async def pick_recipients(data: dict, instance, pool: WorkerPool, say) -> tuple[
     return recipients, None
 
 
+async def open_run(report, what: str, started, start, *args) -> int | None:
+    """A job's run in the analytics once it starts (`start(*args)`: one that doesn't — no workers — leaves nothing
+    there), `started(run_id)` then (the autopilot kept); their failures are said (`what`: whose analytics), never the
+    job's."""
+    try:
+        run_id = await asyncio.to_thread(start, *args)
+    except Exception as err:
+        run_id = None
+        await report(f"⚠️ Аналитика {what} не записывается: {err}")
+    if started is not None:
+        try:
+            await asyncio.to_thread(started, run_id)
+        except Exception as err:  # the autopilot not kept: said, the job goes on
+            await report(f"⚠️ Автопилот не включён: {err}")
+    return run_id
+
+
 async def launch(bot, chat: int, pool: WorkerPool, manager: JobManager, instance, bot_function, data: dict,
                  recipients: list, content, content_b=None, source_b: dict | None = None, started=None,
                  admins=()) -> bool:
@@ -728,18 +739,8 @@ async def launch(bot, chat: int, pool: WorkerPool, manager: JobManager, instance
     cleanup = functools.partial(_drop, content, content_b)
 
     async def job(f, report):
-        """The run in the analytics once it starts (one that doesn't — no workers — leaves nothing there): its
-        failure is said, never the mailing's."""
-        try:
-            run_id = await asyncio.to_thread(start_run, pool, data, content, len(recipients), content_b, source_b)
-        except Exception as err:
-            run_id = None
-            await report(f"⚠️ Аналитика этой рассылки не записывается: {err}")
-        if started is not None:
-            try:
-                await asyncio.to_thread(started, run_id)
-            except Exception as err:  # the autopilot not kept: said, the mailing goes on
-                await report(f"⚠️ Автопилот не включён: {err}")
+        run_id = await open_run(report, "этой рассылки", started, start_run, pool, data, content, len(recipients),
+                                content_b, source_b)
         await f.run(recipients, content, report, run_id, content_b)
         await tell_stopped(bot, chat, admins, manager.project_id, f)
 

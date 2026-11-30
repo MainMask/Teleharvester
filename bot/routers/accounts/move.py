@@ -82,10 +82,9 @@ def _moved_text(done: str, moved: list[str], failed: list[tuple[str, str]], tota
 @router.callback_query(MenuCB.filter(F.action == MenuAction.FREE))
 async def free_start(callback: CallbackQuery, state: FSMContext):
     """🆓 Из свободных (➕ Добавить): the accounts in no project, read offline, to tick."""
-    free = [path for path in projects.account_files(projects.FREE_DIR) if path.endswith(".jsession")]
+    free = projects.free_accounts()
     if not free:  # a pop-up over ➕ Добавить's menu
-        await callback.answer(f"Свободных аккаунтов нет — все уже в проектах (свободные — файлы .jsession "
-                              f"в {projects.FREE_DIR}/).", show_alert=True)
+        await callback.answer(projects.NO_FREE, show_alert=True)
         return
     await callback.answer()
     await _ask_ticks(callback.message, state, MoveWorkers.free, FREE_HEAD, "mv_free", free,

@@ -15,7 +15,7 @@ from telethon.errors import (
 )
 
 from modules.registry import menu_path
-from modules import flood_quarantine, restricted_workers
+from modules import batches, flood_quarantine, profile_done, restricted_workers
 from modules.account_limits import AccountLimited, SpamLimited  # here too: the functions import them from this module
 
 
@@ -56,6 +56,7 @@ class BaseFunction:
     on_hold = []           # workers the bot keeps out of this run for now (the one the scraper runs
                            # on, see WorkerPool.delegate): not gone, their people wait for them
     turn_gap = "worker_gap"  # the settings' pause between one worker's actions in run_in_turn
+    frozen_too = False  # handed the frozen workers too (WorkerPool.delegate): the status check's only
 
     def progress_prepare(self):  # the total comes after some prep (a check, a parse)
         if self.progress is not None:
@@ -105,7 +106,10 @@ class BaseFunction:
         # the hosts _TME_LINK takes, in any case
         host = next((i for i, p in enumerate(parts) if p.lower().endswith(("t.me", "telegram.me", "telegram.dog"))),
                     None)
-        return (parts[host + 1] if host is not None else parts[-2]), message_id
+        peer = parts[host + 1] if host is not None else parts[-2]
+        if peer == "c":  # t.me/c/<id>: a private chat's own link, no post in it
+            raise ValueError(f"not a post link: {link}")
+        return peer, message_id
 
     @classmethod
     def is_message_link(cls, link: str) -> bool:
@@ -117,8 +121,8 @@ class BaseFunction:
             peer, _ = cls.parse_message_link(link)
         except (ValueError, IndexError):
             return False
-        # t.me/c/<id> is a private chat's own link, t.me/+<hash> an invite: no post in either
-        return not (isinstance(peer, str) and (peer == "c" or peer.startswith("+")))
+        # t.me/+<hash> is an invite: no post in it
+        return not (isinstance(peer, str) and peer.startswith("+"))
 
     @staticmethod
     def comment_id(link) -> int | None:
@@ -157,7 +161,24 @@ class BaseFunction:
             except (PeerLimitError, AccountRestrictedError, UserBannedInChannelError) as err:
                 raise SpamLimited(str(err))
             except FrozenMethodInvalidError:  # frozen: it can do next to nothing, every next request fails alike
-                raise SpamLimited("аккаунт заморожен Telegram")
+                if session is not None:
+                    await self._mark_frozen(session)
+                raise SpamLimited("аккаунт заморожен Telegram — 🥶 в задачи не идёт до разморозки")
+
+    async def _mark_frozen(self, session):
+        """A worker a job found frozen: 🥶 at once (restricted_workers.mark_frozen), not at the next status check —
+        no other job is handed it meanwhile (WorkerPool.delegate); its batch's numbers too."""
+        from functions.spamblock import freeze  # spamblock imports this module
+
+        path = self.storage.get_session_path(session)
+        if path is None:
+            return
+        try:
+            found = await freeze(session)  # its deletion date, if Telegram tells it
+        except Exception:  # not read: frozen all the same (FROZEN_METHOD_INVALID), with no date
+            found = None
+        restricted_workers.mark_frozen(path, found[1] if found else "")
+        batches.mark_frozen(profile_done.worker_key(self.storage, path))
 
     async def call(self, session, request):
         """session(request) through safe_call: short rate-limit waits waited out, an exhausted account flagged."""
@@ -305,9 +326,9 @@ class BaseFunction:
 
     async def check_workers(self, report):
         """Ask @SpamBot about self.sessions before a run: dead sessions leave the pool,
-        permanently restricted ones are left out (see functions/spamblock.py), ones
+        permanently restricted and frozen ones are left out (see functions/spamblock.py), ones
         restricted until a date sit this run out on hold."""
-        from functions.spamblock import SpamBlockFunc  # spamblock imports this module
+        from functions.spamblock import FOR_GOOD, SpamBlockFunc  # spamblock imports this module
 
         await report("Проверяю воркеров у @SpamBot…")
         checker = SpamBlockFunc(self.storage, self.settings)
@@ -318,14 +339,14 @@ class BaseFunction:
         self.sessions = [s for s in self.sessions if self.storage.get_session_path(s) is not None]
 
         # restricted until a date: can't write to strangers, so not this run; its people wait for it
-        until = [s for date, sessions in blocks.items() if date != "permanent" for s in sessions]
+        until = [s for date, sessions in blocks.items() if date not in FOR_GOOD for s in sessions]
         if until:
             self.sessions = [s for s in self.sessions if s not in until]
             self.on_hold = self.on_hold + until  # a new list: on_hold defaults to a class attribute
             await report(f"Пропущено воркеров, ограниченных до даты: {len(until)}")
 
         if dropped := self.drop_restricted():
-            await report(f"Пропущено бессрочно ограниченных воркеров: {dropped}")
+            await report(f"Пропущено бессрочно ограниченных и замороженных воркеров: {dropped}")
         if waiting := checker.waiting():
             await report(f"Контакты бессрочно ограниченных воркеров ждут решения "
                          f"({sum(people for *_, people in waiting)} чел.): "

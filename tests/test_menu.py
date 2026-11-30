@@ -1366,7 +1366,7 @@ def test_a_busy_slot_s_answer_keeps_its_form_s_cancel_under_it():
 
     async def typed():
         STEP.set("PmBroadcast:message")
-        await busy_step(msg, ns(label="Рассылка", project_id=3), ACTIVITY)
+        await busy_step(msg, ns(active=True, label="Рассылка", project_id=3), ACTIVITY)
 
     asyncio.run(typed())
     text, markup = msg.answers[0]

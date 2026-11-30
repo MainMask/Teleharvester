@@ -668,6 +668,7 @@ from bot.callbacks import AutoreplyCB, NavCB  # noqa: E402
 from bot.keyboards.menu import screen_kb  # noqa: E402
 from bot.routers import autoreply as screen  # noqa: E402
 from bot.states import origin  # noqa: E402
+from modules import outreach  # noqa: E402
 from modules.registry import AUTOREPLY, INBOX, SETTINGS  # noqa: E402
 
 CONFIG = (
@@ -798,7 +799,7 @@ def test_a_long_save_error_fits_the_alert(tmp_path, monkeypatch):
 
 def test_screen_shows_status_text_and_the_project_s_stats(tmp_path, monkeypatch):
     settings = settings_with(tmp_path, monkeypatch, CONFIG + '\n[autoreply]\ntext = "пишите <@MainMask>"\n')
-    now = datetime.now().strftime(autoreply.TIME_FORMAT)
+    now = datetime.now().strftime(outreach.TIME_FORMAT)
     autoreply.save_replied({"sessions/a.jsession:1": now, "sessions/b.jsession:2": "2020-01-01 00:00:00",
                             "projects/9/sessions/c.jsession:3": now})  # another project's
     text, markup = _screen(settings)
@@ -811,7 +812,7 @@ def test_screen_shows_status_text_and_the_project_s_stats(tmp_path, monkeypatch)
 
 def _replied_by(workers: int) -> dict:
     """worker i (sessions/wI.jsession) answered i + 1 people."""
-    now = datetime.now().strftime(autoreply.TIME_FORMAT)
+    now = datetime.now().strftime(outreach.TIME_FORMAT)
     return {f"sessions/w{i}.jsession:{n}": now for i in range(workers) for n in range(i + 1)}
 
 
