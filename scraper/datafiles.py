@@ -6,13 +6,17 @@ import re
 from pathlib import Path
 
 import pandas as pd
+import pyarrow as pa
 import pyarrow.parquet as pq
 
 from modules import atomic_file
+from scraper.errors import ScrapeError
 
 _EXT_FOR_FORMAT = {"xlsx": "xlsx", "excel": "xlsx", "parquet": "parquet", "csv": "csv"}
+TIME_FORMAT = "%Y-%m-%d %H:%M:%S"  # the scrape's dates and a person's Last Active (UTC): compared as text
 FORMULA_START = ("=", "+", "-", "@", "\t", "\r")  # what Excel takes a cell for a formula by
 _USERNAME = re.compile(r"@\w+")  # a "@channel" (the Group column): letters only, never a formula Excel could run
+INT64_NULLABLE = {pa.int64(): pd.Int64Dtype()}  # to_pandas: int64 with nulls stays exact (an access hash)
 
 # Characters that are valid in XML 1.0 (and therefore storable in .xlsx). Anything
 # outside these ranges is stripped before writing.
@@ -41,6 +45,15 @@ def format_duration(seconds: float) -> str:
     hours, rem = divmod(rem, 3600)
     minutes, secs = divmod(rem, 60)
     return f"{days:02}:{hours:02}:{minutes:02}:{secs:02}"
+
+
+def clamp01(x: float) -> float:
+    return min(max(x, 0.0), 1.0)
+
+
+def progress_bar(frac: float, width: int = 20) -> str:
+    filled = round(clamp01(frac) * width)
+    return "█" * filled + "░" * (width - filled)
 
 
 _EXCEL_CELL_LIMIT = 32_767
@@ -104,11 +117,11 @@ def save_table(df: pd.DataFrame, path: str | Path, fmt: str | None = None) -> Pa
         atomic_file.commit(tmp, path)
     else:
         # a post or a name is anyone's own: «=HYPERLINK(…)» must open in Excel as text, not run (CSV injection)
-        df.rename(columns=_as_text).map(_as_text).to_csv(path, index=False)
+        df.rename(columns=as_text).map(as_text).to_csv(path, index=False)
     return path
 
 
-def _as_text(value):
+def as_text(value):
     """A CSV cell Excel would run as a formula, kept as text by a leading «'»; anything else as is."""
     if isinstance(value, str) and value.startswith(FORMULA_START) and not _USERNAME.fullmatch(value):
         return f"'{value}"
@@ -145,11 +158,11 @@ def resolve_inputs(pattern: str) -> list[Path]:
     if p.is_dir():
         found = sorted(p.glob("*.parquet"))
         if not found:
-            raise SystemExit(f"Нет .parquet-файлов в: {pattern}")
+            raise ScrapeError(f"Нет .parquet-файлов в: {pattern}")
         return found
     if p.exists():
         return [p]
     matches = sorted(Path(m) for m in glob.glob(pattern))
     if not matches:
-        raise SystemExit(f"Нет файлов по шаблону: {pattern}")
+        raise ScrapeError(f"Нет файлов по шаблону: {pattern}")
     return matches

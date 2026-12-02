@@ -18,8 +18,8 @@ from modules import atomic_file, json_file, outreach, restricted_workers, scrape
 from modules.registry import ADD_CHANNELS, emojis, menu_path, title
 from modules.storages.sessions_storage import SessionsStorage
 from scraper.datafiles import read_attrs
-from scraper.channels import ChatInfo
-from scraper.scrape import pending_resume
+from scraper.channels import TME_PREFIX, ChatInfo
+from scraper.scrape import checkpoint_dir, pending_resume
 from modules.types.account import full_name
 
 PATH = os.path.join("stats", "projects.json")
@@ -198,7 +198,7 @@ def rename(old: str, new: str) -> tuple[Project, int]:
 
 def _rename_checkpoint(old: str, new: str):
     """The unfinished scrape's resume.json: its name, and a top-up's previous posts file (extend)."""
-    resume = Path(scraped_files.BASES_DIR) / f"{new}_partial" / "checkpoint" / "resume.json"
+    resume = checkpoint_dir(scraped_files.BASES_DIR, new) / "resume.json"
     try:
         meta = json_file.load(str(resume), None)
     except ValueError:  # a broken checkpoint: pending_resume ignores it too
@@ -240,7 +240,7 @@ def importable(limit: int = 30) -> list[tuple[str, list[str]]]:
 
 
 # a list's line as the mailing takes it: a username (@name, or a t.me/name link) or a phone number
-_USERNAME = re.compile(r"(?:@|(?i:(?:https?://)?(?:www\.)?(?:t\.me|telegram\.(?:me|dog))/))?([A-Za-z][A-Za-z0-9_]{3,31})")
+_USERNAME = re.compile(rf"(?:@|{TME_PREFIX}/)?([A-Za-z][A-Za-z0-9_]{{3,31}})")
 _PHONE = re.compile(r"\+?\d{7,15}")
 
 
@@ -433,12 +433,24 @@ def _worker_dirs() -> list[str]:
     return [FREE_DIR, *sorted(str(path) for path in Path(PROJECTS_DIR).glob("*/sessions"))]
 
 
+# {path: ((mtime, size), read_account's)}: a file parsed again only once it changed — an import or a move checks
+# every worker's file for its account, once per account
+_READ: dict[str, tuple[tuple[int, int], dict | None]] = {}
+
+
 def read_account(path: str) -> dict | None:
     """A .jsession's "account" part (read offline), with the seller's "registered_at" and Telegram's
     "registration_month" (kept beside it: modules/types/account_settings.py); None for a broken file or a .session
     (no metadata)."""
-    if not path.endswith(".jsession"):
+    if not path.endswith(".jsession") or (stamp := json_file.stamp(path)) is None:
         return None
+    cached = _READ.get(path)
+    if cached is None or cached[0] != stamp:
+        cached = _READ[path] = (stamp, _parse_account(path))
+    return None if cached[1] is None else dict(cached[1])  # a copy: the caller's to change
+
+
+def _parse_account(path: str) -> dict | None:
     try:
         data = json_file.load(path, {})
         return {**data["account"], "registered_at": data.get("registered_at"),

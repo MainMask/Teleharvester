@@ -15,6 +15,7 @@ import pandas as pd
 import pytest
 
 from bot.services import scraping
+from scraper.errors import ScrapeError, ScrapeInterrupted
 
 import conftest
 
@@ -32,8 +33,12 @@ def _returns_pid(creds, params):
     return (os.getpid(), params.value, creds)
 
 
-def _exits(creds, params):
-    raise SystemExit(params.value)
+def _bad_input(creds, params):
+    raise ScrapeError(params.value)
+
+
+def _interrupted(creds, params):
+    raise ScrapeInterrupted()
 
 
 def _fails(creds, params):
@@ -70,10 +75,11 @@ def test_the_job_runs_in_another_process_and_reports_progress():
     assert seen == [(1, 2), (2, 2)]
 
 
-def test_a_system_exit_comes_back_as_is():
-    with pytest.raises(SystemExit) as exc:
-        _run(_exits, _Params(value="@x: channel not found"))
-    assert exc.value.code == "@x: channel not found"
+def test_the_scraper_s_own_errors_come_back_as_they_are():
+    with pytest.raises(ScrapeError, match="^@x: channel not found$"):
+        _run(_bad_input, _Params(value="@x: channel not found"))
+    with pytest.raises(ScrapeInterrupted):
+        _run(_interrupted, _Params())
 
 
 def test_an_error_comes_back_with_its_type():
@@ -164,9 +170,9 @@ def test_an_analysis_tool_runs_in_a_child_process(tmp_path):
     assert out is None and "[25 строк x 5 столбцов]" in preview  # head read, the file's row count
 
 
-def test_an_analysis_input_error_comes_back_as_system_exit(tmp_path):
+def test_an_analysis_input_error_comes_back_as_it_is(tmp_path):
 
-    with pytest.raises(SystemExit):
+    with pytest.raises(ScrapeError):
         asyncio.run(conftest.REAL_DO_ANALYSIS("combine", str(tmp_path / "nothing_*.parquet"),
                                                    {"project": "P"}))
 

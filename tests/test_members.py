@@ -17,6 +17,7 @@ from bot.services.jobs import JobManager
 from modules import parquet_db, scraped_files
 from scraper.config import Credentials
 from scraper.members import MembersParams
+from scraper.errors import ScrapeError
 
 import conftest
 from fakes import Bot, Message, State, button_texts
@@ -318,8 +319,7 @@ async def _noop(*a, **k):
 
 
 def test_bot_members_on_a_logged_out_account_reports_instead_of_exiting(monkeypatch):
-    """connect() raises SystemExit on a dead session; it must not escape the handler
-    (a SystemExit out of an aiogram task stops the whole bot)."""
+    """connect() raises ScrapeError on a dead session: reported, the slot freed."""
     import asyncio
 
     from bot.routers import scraping as router
@@ -327,7 +327,7 @@ def test_bot_members_on_a_logged_out_account_reports_instead_of_exiting(monkeypa
     from bot.services.jobs import JobManager
 
     async def do_members(creds, params):
-        raise SystemExit("the worker's session is no longer authorized - re-add the account")
+        raise ScrapeError("the worker's session is no longer authorized - re-add the account")
 
     monkeypatch.setattr(scraping, "do_members", do_members)
     monkeypatch.setattr(router.members, "build_credentials", lambda client: None)

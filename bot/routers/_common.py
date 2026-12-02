@@ -13,7 +13,7 @@ from bot.middlewares.step import STEP
 from bot.services import login as logins
 from bot.services.capture import capture
 from bot.services.jobs import busy
-from bot.services.screens import fold
+from bot.services.screens import fold, send
 from modules import batches, outreach, project_base
 from modules.registry import BOT_FUNCTIONS_BY_KEY, NO_WORKERS, PROXIES
 from functions.base.base import POST_LINK_HINT, BaseFunction
@@ -157,8 +157,8 @@ async def start_form(callback, state, step, text: str, pool=None, markup=None, d
     return True
 
 
-async def send_chunked(message, header: str, lines: list[str], sep: str = "\n\n", reply_markup=None):
-    """Send header + cards (blank line between, or `sep`) in message-sized chunks; `reply_markup` under the last."""
+def chunked(header: str, lines: list[str], sep: str = "\n\n") -> list[str]:
+    """header + cards (blank line between, or `sep`) packed into message-sized texts."""
     chunks, current = [], header
     for line in lines:
         if len(current) + len(line) + len(sep) > MAX_MESSAGE:
@@ -166,7 +166,12 @@ async def send_chunked(message, header: str, lines: list[str], sep: str = "\n\n"
             current = ""
         current += (sep if current else "") + line
     chunks.append(current)
+    return chunks
 
+
+async def send_chunked(message, header: str, lines: list[str], sep: str = "\n\n", reply_markup=None):
+    """Send header + cards (blank line between, or `sep`) in message-sized chunks; `reply_markup` under the last."""
+    chunks = chunked(header, lines, sep)
     for index, chunk in enumerate(chunks, 1):
         await message.answer(chunk, parse_mode="HTML", reply_markup=reply_markup if index == len(chunks) else None)
 
@@ -250,7 +255,7 @@ async def ask_go(message, state, step, summary: str, start, drop=None, edit: boo
     _awaiting_go[message.chat.id] = (start, drop)
     await state.set_state(step)
     name = getattr(step, "state", step).replace(":", ".")
-    await (message.edit_text if edit else message.answer)(
+    await send(message, edit)(
         summary, parse_mode="HTML", reply_markup=cancel_kb(step, choice_kb("run_go", [(GO, name)])))
 
 
@@ -320,6 +325,18 @@ async def read_text_document(message, max_size: int) -> str | None:
         return None
     data = await download(message, message.document)
     return None if data is None else data.decode("utf-8-sig", "replace")
+
+
+async def sent_lines(message, max_size: int, none: str = "ни одной строки") -> list[str] | None:
+    """The non-empty lines of a .txt the user sent; None after a reply (too big, not given, or `none` of them in it)."""
+    text = await read_text_document(message, max_size)
+    if text is None:
+        return None
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines:
+        await ask_again(message, f"В файле нет {none}. Пришлите ещё раз:")
+        return None
+    return lines
 
 
 async def list_text(message) -> str | None:

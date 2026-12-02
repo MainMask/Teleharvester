@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 
 from scraper.datafiles import clean_xml_text, format_duration, read_table, save_table
+from scraper.errors import ScrapeError
 
 
 @pytest.mark.parametrize("frame, cell, text", [
@@ -146,5 +147,5 @@ def test_resolve_inputs_rejects_folder_without_parquet(tmp_path):
     from scraper.datafiles import resolve_inputs
 
     (tmp_path / "x.xlsx").write_bytes(b"")
-    with pytest.raises(SystemExit, match="Нет .parquet-файлов"):
+    with pytest.raises(ScrapeError, match="Нет .parquet-файлов"):
         resolve_inputs(str(tmp_path))

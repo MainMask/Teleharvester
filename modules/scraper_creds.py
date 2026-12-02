@@ -106,7 +106,7 @@ def card_lines(storage, account: ScrapeAccount) -> list[str]:
             lines.append(f"🎂 Возраст: {esc(age)} ({esc(source)})")
         lines += _proxy_lines(storage.home, account.path, js.account.proxy, country)
     if not account.personal:
-        lines.append(esc(restricted_workers.classify(account.path, set(restricted_workers.load()),
+        lines.append(esc(restricted_workers.classify(account.path, restricted_workers.load(),
                                                      restricted_workers.load_status())[1]))
     lines.append(f"📄 {code(os.path.basename(account.path))}")  # its file; the folder is the project's
     return lines

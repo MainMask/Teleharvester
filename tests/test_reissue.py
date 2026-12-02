@@ -280,7 +280,9 @@ def test_the_old_key_is_logged_out_with_a_client_of_its_own(error, gone):
     assert storage.forgot == ([PATH] if gone else [])
 
 
-def test_the_button_marks_the_worker_by_its_user_id(monkeypatch):
+@pytest.mark.parametrize("ledger_fails", [False, True])
+def test_the_button_marks_the_worker_by_its_user_id(monkeypatch, ledger_fails):
+    """…and a ledger not written is told, not taken for a reissue failed: the new key is there all the same."""
     from functions.reissue_session import ReissueSessionFunc
 
     async def reissue_worker(storage, client, path):
@@ -309,9 +311,14 @@ def test_the_button_marks_the_worker_by_its_user_id(monkeypatch):
         reports.append(text)
 
     func.poll_me = poll_me
+    if ledger_fails:
+        monkeypatch.setattr(profile_done, "mark", lambda *args: (_ for _ in ()).throw(PermissionError("denied")))
     asyncio.run(func.run(report))
-    assert reports[-1] == "[Ann] новая сессия; старая, общая с продавцом, закрыта"
-    assert "ReissueSessionFunc" in profile_done.load()["done"]["7"]
+    if ledger_fails:
+        assert reports[-1] == "[Ann] новая сессия; старая, общая с продавцом, закрыта — ⚠️ но не сохранено: denied"
+    else:
+        assert reports[-1] == "[Ann] новая сессия; старая, общая с продавцом, закрыта"
+        assert "ReissueSessionFunc" in profile_done.load()["done"]["7"]
 
 
 IMPOSSIBLE = dict(api_id=6, api_hash="h", device_name="Samsung GT-I5510M", sdk="11 R? (30)",

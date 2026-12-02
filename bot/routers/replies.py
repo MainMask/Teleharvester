@@ -10,7 +10,7 @@ import os
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
 from bot.callbacks import ChoiceCB, InboxCB, LeadCB, PayCB, RefuseCB, ReplyCB, StopCB
 from bot.keyboards.common import button, cancel_kb, choice_kb
@@ -20,6 +20,7 @@ from bot.routers.inbox import worker_label
 from bot.services.admins import tell
 from bot.services.autoreply import ANSWER, DIALOGS_LIMIT, PAID, heat, log_dialog, refuse_button, stop_button
 from bot.services.delegation import WorkerPool, borrow
+from bot.services import screens
 from bot.services.screens import head
 from bot.services.workspaces import Workspace
 from bot.states import ManualReply, Payment
@@ -83,7 +84,7 @@ async def ask_reply(callback: CallbackQuery, state: FSMContext, pool: WorkerPool
     whom = await asyncio.to_thread(lambda: outreach.who({
         "username": outreach.usernames(pool.storage.home).get((worker, user)), "user": user}))
     back = InlineKeyboardMarkup(inline_keyboard=[[card_button(lead)]]) if lead else None
-    send = callback.message.edit_text if edit or lead else callback.message.answer
+    send = screens.send(callback.message, bool(edit or lead))
     await send(f"{head(ANSWER)} — {html.escape(whom)} от {html.escape(found[2])}: пришлите текст одним сообщением:",
                parse_mode="HTML", reply_markup=cancel_kb(ManualReply.text, back))
 
@@ -110,14 +111,9 @@ async def reply_send(message: Message, state: FSMContext, pool: WorkerPool, work
 
     try:
         await borrow(pool, client, path, send, SEND_TIMEOUT)
-    except (Exception, asyncio.CancelledError) as err:  # blocked, privacy, a flood limit, a dead proxy: the step
-        # stays for another try
-        if isinstance(err, asyncio.CancelledError):
-            if asyncio.current_task().cancelling():  # the bot is stopping
-                raise
-            reason = "соединение прервано"  # a job's end released the worker mid-send, as 🔑 Код входа's
-        else:
-            reason = rich_message.refusal_reason(err) or str(err) or type(err).__name__
+    except Exception as err:  # blocked, privacy, a flood limit, a dead proxy, a release mid-send: the step stays for
+        # another try
+        reason = rich_message.refusal_reason(err) or str(err) or type(err).__name__
         await ask_again(message, f"⚠️ Не отправлено от {label}: {reason}. Пришлите текст ещё раз или нажмите ✖️ Отмена.")
         return
     await state.clear()
@@ -242,7 +238,7 @@ async def claim(callback: CallbackQuery, callback_data: InboxCB, pool: WorkerPoo
     await asyncio.to_thread(inbox.claim, home, worker, user, me.id, name)
     queue = await asyncio.to_thread(inbox.queue, home)
     entry = next((e for e in queue if (e["worker"], e["user"]) == (worker, user)), {"user": user})
-    taken = InlineKeyboardButton(text=f"🙋 {name[:12]}", callback_data=callback_data.pack())
+    taken = button(f"🙋 {name[:12]}", callback_data)
     await _swap_button(callback, InboxCB, taken)
     await tell(callback.bot, set(admins) - {me.id}, f"🙋 {html.escape(name)} отвечает: "
                                                     f"{html.escape(outreach.who(entry))}", parse_mode="HTML",

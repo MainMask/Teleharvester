@@ -40,3 +40,12 @@ def daily_due(path: str, at: datetime.time, now: datetime.datetime) -> bool:
 
 def daily_done(path: str, now: datetime.datetime):
     json_file.save(path, {"day": now.date().isoformat()})
+
+
+def told(path: str) -> set[str]:
+    """The problems a daily check last told the admins of (`path` keeps them: tell_done): only a new one is told."""
+    return set(json_file.load_or(path, []))
+
+
+def tell_done(path: str, problems: set[str]):
+    json_file.save(path, sorted(problems))

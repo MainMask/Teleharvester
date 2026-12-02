@@ -9,11 +9,10 @@ from telethon.errors import FreshResetAuthorisationForbiddenError, UserAlreadyPa
 from functions import changename, changeusername, hide_last_seen, inviting
 from functions.base import TelethonFunction
 from functions.base.base import AccountLimited, pick_seconds
-from functions.set_personal_channel import (ChannelStepError, SetPersonalChannelFunc, bio_limit, bio_with,
-                                            bio_without, channel_in_bio, cut_note)
+from functions.set_personal_channel import (ChannelStepError, SetPersonalChannelFunc, bio_keeping, bio_limit,
+                                            bio_without, channel_in_bio)
 from functions import reissue_session, reserve_session  # modules, not their *Func: discover() takes those once
 from modules import content, login, profile_done, projects, tdata_import, two_step, warmup
-from scraper.channels import channel_slug
 from modules.types.account import full_name
 
 READ_POSTS = (5, 20)  # a channel's latest posts viewed
@@ -66,8 +65,8 @@ class WarmupFunc(TelethonFunction):
                 try:
                     await self.warm(session, run, report)
                 except Exception as err:  # one account's trouble must not end the others'
-                    self.progress_failed()
-                    await report(f"[{projects.account_label(self.storage.get_session_path(session))}] ⚠️ {err}")
+                    label = projects.account_label(self.storage.get_session_path(session))
+                    await self.report_failed(report, f"[{label}] ⚠️ {err}")
                 self.progress_step()
 
         await asyncio.gather(*(one(session) for session in due))
@@ -217,10 +216,10 @@ class WarmupFunc(TelethonFunction):
         self._keep(run, "bio", bio_without(profile.full_user.about, username))
         bio = profile_done.pick_fresh(self._pool(run, "bios"), run.bios)
         run.bios.append(bio)
-        text = bio_with(bio, username, None, bio_limit(me)) if username else bio
+        text, note = bio_keeping(bio, username, bio_limit(me))
         await self.call(session, functions.account.UpdateProfileRequest(about=text))
         self.mark_done(session, bio, classname="ChangeBioFunc")
-        return f"bio: {bio}" + (cut_note(bio, username, bio_limit(me)) if username else "")
+        return f"bio: {bio}" + note
 
     async def _music(self, session, me, full, run):
         self._keep(run, "music", full and full.saved_music)
@@ -264,7 +263,7 @@ class WarmupFunc(TelethonFunction):
         if not (password := two_step.warmup_password()):  # failed, not skipped: tried again once it is set
             raise ValueError("нет WARMUP_2FA_PASSWORD в .env — пароль 2FA не поставлен")
         state = await self.call(session, functions.account.GetPasswordRequest())
-        json_session = self.storage.jsessions_paths.get(self.storage.get_session_path(session))
+        json_session = self.json_session(session)
         known = json_session.account.password if json_session else None
         if state.has_password:
             if known is None:
@@ -273,14 +272,18 @@ class WarmupFunc(TelethonFunction):
             if known == password and not state.has_recovery:
                 raise Skipped("пароль 2FA прогрева уже стоит")  # its value never in the chat
         email_left = await two_step.set_password(session, known, password, state.has_password)
-        tdata_import.remember_password(self.storage, session, password)
+        saved = ""
+        try:  # Telegram has it already: a write failed is told, not taken for the step's (tried again with the old one)
+            tdata_import.remember_password(self.storage, session, password)
+        except Exception as err:
+            saved = f" — ⚠️ но не сохранён: {err}"
         self.mark_done(session, classname="SetPasswordFunc")
         if email_left:
-            raise ValueError("пароль 2FA прогрева поставлен, но почта восстановления осталась")
-        return "пароль 2FA прогрева поставлен" + (", старый и почта сняты" if state.has_password else "")
+            raise ValueError("пароль 2FA прогрева поставлен, но почта восстановления осталась" + saved)
+        return "пароль 2FA прогрева поставлен" + (", старый и почта сняты" if state.has_password else "") + saved
 
     async def _terminate(self, session, me, full, run):
-        json_session = self.storage.jsessions_paths.get(self.storage.get_session_path(session))
+        json_session = self.json_session(session)
         reserve = json_session.account.reserve_hash if json_session is not None else None
         try:
             if reserve is None:
@@ -312,9 +315,8 @@ class WarmupFunc(TelethonFunction):
     async def _channels(self, session, me, full, run):
         joined = []
         for link in self._join_picks(run):
-            slug = channel_slug(link)  # as 🚪 Вступить в чат parses it: @name, t.me/name, an invite's +hash
-            request = (functions.messages.ImportChatInviteRequest(slug[1:]) if slug.startswith("+")
-                       else functions.channels.JoinChannelRequest("@" + slug))
+            # as 🚪 Вступить в чат parses it: @name, t.me/name, an invite's +hash
+            request = inviting.InvitingFunc.join_request(link)
             try:  # the result wraps its Updates (InvitingFunc.joined_chat); none without its chat
                 if chat := inviting.InvitingFunc.joined_chat(await self.call(session, request)):
                     joined.append(chat)

@@ -34,21 +34,12 @@ class JobManager:
     def __init__(self):
         self.key = next(self._keys)  # what its 📊 and ⏹ buttons name it by (/status lists every project's)
         self.project_id = 0          # its project's (Workspace): a job's ⬅️ leads back into it
-        self._active = False
-        self._label = ""
-        self._kind = None            # "task" | "interactive"
-        self._task = None
-        self._stop_sessions = []
-        self._on_abort = None
-        self._cancelable = True
         self._timeout_task = None
-        self._cancel_requested = False
-        self._soft_stop = None       # set by stop() on a locked job that stops by itself (soft_stop)
-        self.progress = None         # Progress of the active job, for the 📊 button
+        self._clear()
 
     @property
     def active(self) -> bool:
-        return self._active
+        return self._kind is not None
 
     @property
     def label(self) -> str:
@@ -57,7 +48,7 @@ class JobManager:
     @property
     def stoppable(self) -> bool:
         """⏹ would stop it now (stop()): a job not yet finishing, or a dialog that can be cancelled."""
-        return self._active and (self._cancelable or self._soft_stop is not None)
+        return self.active and (self._cancelable or self._soft_stop is not None)
 
     # --- coro jobs ---------------------------------------------------------
 
@@ -66,14 +57,13 @@ class JobManager:
         """`cleanup` (e.g. a captured broadcast's temp files): called once, when the job is over or when it
         doesn't start at all (False)."""
         # Take the slot synchronously (before any await) to avoid a race between tasks.
-        if self._active:
+        if self.active:
             if cleanup is not None:
                 cleanup()
             await bot.send_message(chat_id, busy(self._label),
                                    reply_markup=back_kb(bot_function.category, self.project_id))
             return False
 
-        self._active = True
         self._label = bot_function.title  # as its button: in /status, in another job's busy()
         self._kind = "task"
         self._cancelable = True
@@ -140,10 +130,9 @@ class JobManager:
     # --- interactive / threaded jobs --------------------------------------
 
     def acquire(self, label, on_abort=None, cancelable=True, timeout=600) -> bool:
-        if self._active:
+        if self.active:
             return False
 
-        self._active = True
         self._label = label
         self._kind = "interactive"
         self._on_abort = on_abort
@@ -159,7 +148,7 @@ class JobManager:
             await asyncio.sleep(timeout)
         except asyncio.CancelledError:
             return
-        if self._active and self._kind == "interactive":
+        if self._kind == "interactive":
             await self.stop()
 
     def disarm_timeout(self):
@@ -197,7 +186,7 @@ class JobManager:
     # --- stop / cleanup ----------------------------------------------------
 
     async def stop(self) -> bool:
-        if not self._active:
+        if not self.active:
             return False
 
         if self._kind == "task":
@@ -229,14 +218,13 @@ class JobManager:
         # Don't cancel the timeout task if it's the one currently running _clear via stop().
         if self._timeout_task is not None and self._timeout_task is not asyncio.current_task():
             self._timeout_task.cancel()
-        self._active = False
         self._label = ""
-        self._kind = None
+        self._kind = None            # "task" | "interactive"; None: the slot is free
         self._task = None
         self._stop_sessions = []
         self._on_abort = None
         self._cancelable = True
         self._timeout_task = None
         self._cancel_requested = False
-        self._soft_stop = None
-        self.progress = None
+        self._soft_stop = None       # set by stop() on a locked job that stops by itself (soft_stop)
+        self.progress = None         # Progress of the active job, for the 📊 button

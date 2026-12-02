@@ -56,9 +56,8 @@ async def got_message(
     content = await build_content(message, album)
     if content is None:  # the step stays: another message is asked for
         return
-    if manager.active:  # no await from here to manager.run: the slot it saw free is the one taken
+    if await busy_step(message, manager, WRITE):  # taken while the message was read: the step stays
         content.cleanup()
-        await busy_step(message, manager, WRITE)
         return
     data = await state.get_data()
     await state.clear()

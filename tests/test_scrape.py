@@ -38,8 +38,9 @@ import scraper.channels as channels
 import scraper.scrape as scrape
 from scraper.channels import _channel_ref, channel_slug
 from scraper.config import Credentials
-from scraper.datafiles import read_table
-from scraper.scrape import ScrapeParams, _progress_bar, parse_date
+from scraper.datafiles import progress_bar, read_table
+from scraper.scrape import ScrapeParams, parse_date
+from scraper.errors import ScrapeError, ScrapeInterrupted
 
 _CHANNEL_PEER_ID = utils.get_peer_id(PeerChannel(888))
 
@@ -345,7 +346,7 @@ def test_summary_of_an_empty_posts_file_says_so(tmp_path):
     pd.DataFrame({"Group": pd.Series([], dtype=str), "Date": pd.Series([], dtype="datetime64[us]"),
                   "Comments": pd.Series([], dtype=int)}).to_parquet(path)
 
-    with pytest.raises(SystemExit, match="нет постов"):
+    with pytest.raises(ScrapeError, match="нет постов"):
         analysis.summary(str(path), str(tmp_path / "S"), "Date", "Group", "Comments")
 
 
@@ -491,7 +492,7 @@ def test_a_persistent_error_stops_with_resume_hint(monkeypatch, tmp_path, capsys
     monkeypatch.setattr(scrape, wait, 0)
     monkeypatch.setattr(scrape, attempts, 2)
 
-    with pytest.raises(SystemExit):
+    with pytest.raises(ScrapeInterrupted):
         scrape.run(Credentials(1, "h", ""), _params(tmp_path, with_reactors=True))
 
     out = capsys.readouterr().out
@@ -661,7 +662,7 @@ def test_scrape_gives_up_and_hints_resume(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(scrape, "RESUME_BASE_WAIT", 0)
     monkeypatch.setattr(scrape, "RESUME_MAX_ATTEMPTS", 2)
 
-    with pytest.raises(SystemExit):
+    with pytest.raises(ScrapeInterrupted):
         scrape.run(Credentials(1, "h", ""), _params(tmp_path))
 
     out = capsys.readouterr().out
@@ -675,7 +676,7 @@ def test_scrape_gives_up_and_hints_resume(monkeypatch, tmp_path, capsys):
 def test_a_stop_checkpoints_and_hints(monkeypatch, tmp_path, capsys, client):
     monkeypatch.setattr(scrape, "TelegramClient", client)
 
-    with pytest.raises(SystemExit):
+    with pytest.raises(ScrapeInterrupted):
         scrape.run(Credentials(1, "h", ""), _params(tmp_path))
 
     out = capsys.readouterr().out
@@ -703,7 +704,7 @@ def test_sigterm_checkpoints_and_hints(monkeypatch, tmp_path, capsys):
 
     # The process surviving this call at all proves _scrape installed the SIGTERM
     # handler (otherwise the os.kill above would terminate pytest).
-    with pytest.raises(SystemExit):
+    with pytest.raises(ScrapeInterrupted):
         scrape.run(Credentials(1, "h", ""), _params(tmp_path))
 
     out = capsys.readouterr().out
@@ -801,7 +802,7 @@ def test_resume_flag_param_mismatch(monkeypatch, tmp_path):
     monkeypatch.setattr(scrape, "TelegramClient", FakeClient)
     _seed_checkpoint(tmp_path, [_CK_ROW_30], _resume_meta(tmp_path, channels=["@old"]))
 
-    with pytest.raises(SystemExit, match="не совпадает"):
+    with pytest.raises(ScrapeError, match="не совпадает"):
         scrape.run(Credentials(1, "h", ""), _params(tmp_path, resume=True))
 
 
@@ -844,7 +845,7 @@ def test_resume_flag_missing_checkpoint_refuses(monkeypatch, tmp_path):
     d.mkdir(parents=True)
     (d / "resume.json").write_text(json.dumps(_resume_meta(tmp_path, t_index=500, last_id=42)))
 
-    with pytest.raises(SystemExit, match="missing"):
+    with pytest.raises(ScrapeError, match="missing"):
         scrape.run(Credentials(1, "h", ""), _params(tmp_path, resume=True))
 
 
@@ -1155,7 +1156,7 @@ def test_ctrl_c_during_channel_pause_keeps_advanced_cursor(fake_client, tmp_path
 
     monkeypatch.setattr(scrape, "CHANNEL_PAUSE", 60)
     monkeypatch.setattr(scrape.asyncio, "sleep", _sleep)
-    with pytest.raises(SystemExit):
+    with pytest.raises(ScrapeInterrupted):
         scrape.run(Credentials(1, "h", ""), _params(tmp_path, channels=["@a", "@b"]))
     meta = json.loads((_ckpt(tmp_path) / "resume.json").read_text())
     assert (meta["channel_index"], meta["last_id"]) == (1, 0)
@@ -1214,7 +1215,7 @@ def test_failed_channel_is_still_listed_after_resume(monkeypatch, tmp_path, caps
     monkeypatch.setattr(scrape, "TelegramClient", BadThenDeadClient)
     channels = ["@bad", "@a", "@b"]
     monkeypatch.setattr(BadThenDeadClient, "dead", {"@b"})
-    with pytest.raises(SystemExit):
+    with pytest.raises(ScrapeInterrupted):
         scrape.run(Credentials(1, "h", ""), _params(tmp_path, channels=channels,
                                                 with_participants=False))
     meta = json.loads((_ckpt(tmp_path) / "resume.json").read_text())
@@ -1241,7 +1242,7 @@ def test_ctrl_c_after_failed_channel_does_not_roll_back_to_it(monkeypatch, tmp_p
     monkeypatch.setattr(scrape.asyncio, "sleep", _sleep)
     monkeypatch.setattr(scrape, "TelegramClient", BadThenDeadClient)
     monkeypatch.setattr(BadThenDeadClient, "dead", set())
-    with pytest.raises(SystemExit):
+    with pytest.raises(ScrapeInterrupted):
         scrape.run(Credentials(1, "h", ""), _params(tmp_path, channels=["@a", "@bad", "@b"]))
     meta = json.loads((_ckpt(tmp_path) / "resume.json").read_text())
     assert (meta["channel_index"], meta["last_id"]) == (2, 0)
@@ -1434,7 +1435,7 @@ def _interrupt_after_service(monkeypatch):
 
 def test_checkpoint_cursor_moves_past_service_message(monkeypatch, tmp_path):
     _interrupt_after_service(monkeypatch)
-    with pytest.raises(SystemExit):
+    with pytest.raises(ScrapeInterrupted):
         scrape.run(Credentials(1, "h", ""), _params(tmp_path))
     meta = json.loads((_ckpt(tmp_path) / "resume.json").read_text())
     assert meta["last_id"] == 25
@@ -1638,7 +1639,7 @@ class LoggedOutClient(FakeClient):
 
 def test_a_logged_out_worker_is_a_clear_error_not_a_phone_prompt(monkeypatch, tmp_path):
     monkeypatch.setattr(scrape, "TelegramClient", LoggedOutClient)
-    with pytest.raises(SystemExit, match="больше не авторизована"):
+    with pytest.raises(ScrapeError, match="больше не авторизована"):
         scrape.run(Credentials(1, "h", ""), _params(tmp_path))
     assert LoggedOutClient.disconnected
 
@@ -1653,7 +1654,7 @@ def test_a_failed_get_me_disconnects_the_client(monkeypatch, tmp_path):
 
     NoMe.disconnected = False
     monkeypatch.setattr(scrape, "TelegramClient", NoMe)
-    with pytest.raises(SystemExit):
+    with pytest.raises(ScrapeInterrupted):
         scrape.run(Credentials(1, "h", ""), _params(tmp_path))
     assert NoMe.disconnected
 
@@ -1672,7 +1673,7 @@ def test_a_failed_authorization_check_disconnects_the_client(monkeypatch):
 
 def test_an_interrupted_scrape_is_continued_with_its_own_settings(monkeypatch, tmp_path):
     monkeypatch.setattr(scrape, "TelegramClient", CtrlCClient)
-    with pytest.raises(SystemExit):
+    with pytest.raises(ScrapeInterrupted):
         scrape.run(Credentials(1, "h", ""), _params(tmp_path, keyword="keep", with_comments=False,
                                                    with_participants=False, max_messages=50))
 
@@ -1732,7 +1733,7 @@ def test_the_entity_cache_keeps_entities_but_never_the_login(tmp_path):
 
 def test_the_cache_goes_with_a_clean_finish_and_stays_for_a_resume(monkeypatch, tmp_path):
     monkeypatch.setattr(scrape, "TelegramClient", CtrlCClient)
-    with pytest.raises(SystemExit):
+    with pytest.raises(ScrapeInterrupted):
         scrape.run(Credentials(1, "h", ""), _params(tmp_path))
     assert (_ckpt(tmp_path) / "entities.session").exists()  # interrupted: kept for the resume
 
@@ -1761,7 +1762,7 @@ def test_a_stop_from_another_thread_checkpoints_even_mid_wait(monkeypatch, tmp_p
     threading.Timer(0.3, stop.set).start()
     params = _params(tmp_path, stop=stop, account="personal_sessions/me.jsession")
 
-    with pytest.raises(SystemExit):
+    with pytest.raises(ScrapeInterrupted):
         scrape.run(Credentials(1, "h", ""), params)  # returns in ~1 s, not after the hour
 
     meta = scrape.pending_resume(tmp_path, "unit.test")
@@ -1844,7 +1845,7 @@ def test_stop_works_while_connecting(monkeypatch, tmp_path):
     stop = threading.Event()
     threading.Timer(0.1, stop.set).start()
     started = time.monotonic()
-    with pytest.raises(SystemExit):
+    with pytest.raises(ScrapeInterrupted):
         scrape.run(Credentials(1, "h", ""), _params(tmp_path, stop=stop))
     assert time.monotonic() - started < 10  # not after the connect gave up
 
@@ -1920,7 +1921,7 @@ def test_lookup_on_a_logged_out_account_says_so_before_any_chat():
         async def get_entity(self, ref):
             pytest.fail("a chat asked on a logged-out session")
 
-    with pytest.raises(SystemExit, match="не авторизована"):
+    with pytest.raises(ScrapeError, match="не авторизована"):
         asyncio.run(channels.lookup_on(LoggedOut(), ["@chan"]))
 
 
@@ -2000,7 +2001,7 @@ def test_the_channels_names_are_kept_in_the_checkpoint(monkeypatch, tmp_path):
     threading.Timer(0.3, stop.set).start()
     params = _params(tmp_path, stop=stop, chat_labels=["«Some» (t.me/SomeChannel)"])
 
-    with pytest.raises(SystemExit):
+    with pytest.raises(ScrapeInterrupted):
         scrape.run(Credentials(1, "h", ""), params)
 
     meta = scrape.pending_resume(tmp_path, "unit.test")
@@ -2085,7 +2086,7 @@ def test_a_top_up_on_another_account_stops_before_scraping(fake_client, tmp_path
     df = pd.read_parquet(first)
     df.attrs["owner_id"] = 999  # scraped by another account than the fake one (4242)
     df.to_parquet(first)
-    with pytest.raises(SystemExit, match="другой аккаунт \\(ID 999\\)"):
+    with pytest.raises(ScrapeError, match="другой аккаунт \\(ID 999\\)"):
         scrape.run(Credentials(1, "h", ""), _topup(tmp_path, first))
     assert first.exists() and not (tmp_path / "unit.test_previous").exists()
 
@@ -2096,7 +2097,7 @@ def test_a_top_up_with_another_keyword_stops_before_connecting(monkeypatch, tmp_
     df.attrs["keyword"] = "war"
     df.to_parquet(previous)
     monkeypatch.setattr(scrape, "TelegramClient", None)  # never reached
-    with pytest.raises(SystemExit, match="«war»"):
+    with pytest.raises(ScrapeError, match="«war»"):
         scrape.run(Credentials(1, "h", ""), _topup(tmp_path, previous))
 
 
@@ -2197,7 +2198,7 @@ def test_participants_take_a_reactors_file_without_names_or_hashes(tmp_path):
     assert (people.loc[9, "Comments"], people.loc[9, "Reactions"]) == (1, 1)
 
     pd.DataFrame({"Reactor ID": [9]}).to_parquet(reactors)
-    with pytest.raises(SystemExit, match="Reactor Username"):
+    with pytest.raises(ScrapeError, match="Reactor Username"):
         analysis.participants(str(_posts_with_a_comment(tmp_path)), str(tmp_path / "p"), str(reactors))
 
 
@@ -2231,12 +2232,12 @@ def test_parse_channels():
 
 
 def test_progress_bar():
-    assert _progress_bar(0) == "░" * 20
-    assert _progress_bar(1) == "█" * 20
-    assert _progress_bar(0.5).count("█") == 10
-    assert _progress_bar(-1) == "░" * 20        # clamps below 0
-    assert _progress_bar(2) == "█" * 20         # clamps above 1
-    assert len(_progress_bar(0.37)) == 20
+    assert progress_bar(0) == "░" * 20
+    assert progress_bar(1) == "█" * 20
+    assert progress_bar(0.5).count("█") == 10
+    assert progress_bar(-1) == "░" * 20        # clamps below 0
+    assert progress_bar(2) == "█" * 20         # clamps above 1
+    assert len(progress_bar(0.37)) == 20
 
 
 @pytest.mark.parametrize("value, end_of_day, expected", [
@@ -2256,7 +2257,7 @@ def test_parse_date(value, end_of_day, expected):
 
 
 def test_parse_date_rejects_garbage():
-    with pytest.raises(SystemExit):
+    with pytest.raises(ScrapeError):
         parse_date("not-a-date")
 
 

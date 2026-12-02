@@ -208,7 +208,7 @@ async def run_bot():
     shutil.rmtree(profile.PHOTO_TMP_DIR, ignore_errors=True)  # ...and the photo a profile job left
 
     settings = Settings()
-    project_list.load()  # an unreadable projects' file stops the start, not a job later
+    found = project_list.load()  # an unreadable projects' file stops the start, not a job later
     # every project runs these classes on its own workers
     classes = discover("functions")
 
@@ -227,7 +227,7 @@ async def run_bot():
         raise RuntimeError("modules/registry.py has buttons no handler takes: " + ", ".join(unhandled))
 
     workspaces = Workspaces(settings, classes)
-    for project in project_list.load():
+    for project in found:
         workspaces.add(project)
 
     bot = Bot(config.token)

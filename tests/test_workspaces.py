@@ -217,7 +217,7 @@ def test_workers_are_ticked_and_moved_to_another_project_with_their_restrictions
     assert callback.message.edits[0][0] == ("✅ Перенесено в проект «Blue»: 2 из 3.\n\nНе перенесены:\n"
                                             "• W (@w113) — занят задачей — перенесите после её окончания")
     new = os.path.join(projects.sessions_dir(blue), "111.jsession")
-    assert (source.pool.count(), target.pool.count()) == (1, 2) and restricted_workers.load() == [new]
+    assert (source.pool.count(), target.pool.count()) == (1, 2) and restricted_workers.load() == {new}
     # the people it answered stay answered: no second auto-reply from its new place
     assert autoreply.load_replied() == {f"{new}:42": "2026-01-01 10:00:00", "elsewhere:7": "2026-01-01 10:00:00"}
     assert state.state is None  # the flow is over: its buttons are stale now

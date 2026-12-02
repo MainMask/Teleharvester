@@ -73,7 +73,7 @@ def test_the_decision_is_reset_when_the_worker_is_clean_again(monkeypatch, tmp_p
 
     _scan(storage, [a])
 
-    assert restricted_workers.load() == [] and restricted_workers.load_released() == []
+    assert restricted_workers.load() == set() and restricted_workers.load_released() == set()
 
 
 # --- the bot: the message with the button, and the button --------------------------------------
@@ -108,7 +108,7 @@ def test_the_button_releases_the_contacts(tmp_path):
     workspaces = conftest.Workspaces(_pool("sessions/a.jsession", 7))
     ask = Callback()  # it can't be undone: asked first, in the button's place
     asyncio.run(spamblock.release(ask, ReleaseCB(user_id=7, people=3), workspaces))
-    assert restricted_workers.load_released() == []
+    assert restricted_workers.load_released() == set()
     assert [b.text for row in ask.message.markups[-1].inline_keyboard for b in row] == ["📤 Да, передать", "✖️ Отмена"]
     back = Callback()  # ✖️: the offer as it was
     asyncio.run(spamblock.release(back, ReleaseCB(user_id=7, people=3, step="no"), workspaces))
@@ -117,7 +117,7 @@ def test_the_button_releases_the_contacts(tmp_path):
     callback = Callback()
     asyncio.run(spamblock.release(callback, ReleaseCB(user_id=7, people=3, step="ok"), workspaces))
 
-    assert restricted_workers.load_released() == ["sessions/a.jsession"]
+    assert restricted_workers.load_released() == {"sessions/a.jsession"}
     (text, markup), = callback.message.edits
     assert text.startswith("✅ Контакты @a переданы")
     assert [b.text for row in markup.inline_keyboard for b in row] == ["⬅️ 📋 Все аккаунты"]  # never a dead end
@@ -132,7 +132,7 @@ def test_the_button_does_nothing_for_a_worker_no_longer_restricted(tmp_path):
     asyncio.run(spamblock.release(callback, ReleaseCB(user_id=7, step="ok"),
                                   conftest.Workspaces(_pool("sessions/a.jsession", 7))))
 
-    assert restricted_workers.load_released() == []
+    assert restricted_workers.load_released() == set()
     assert callback.message.edits[0][0] == "Воркер уже не ограничен бессрочно — передавать нечего."
 
 
@@ -209,14 +209,14 @@ def test_a_stale_button_releases_nothing(tmp_path):
     asyncio.run(spamblock.release(callback, ReleaseCB(user_id=7, step="ok"),
                                   conftest.Workspaces(_pool("sessions/a.jsession", 7))))
 
-    assert restricted_workers.load_released() == []
+    assert restricted_workers.load_released() == set()
     assert callback.message.edits == [] and "устарела" in callback.alert
 
     late = Callback()  # its «Да» asked an hour ago: asked again
     late.message.edit_date = int((now - datetime.timedelta(hours=1)).timestamp())
     asyncio.run(spamblock.release(late, ReleaseCB(user_id=7, step="ok"),
                                   conftest.Workspaces(_pool("sessions/a.jsession", 7))))
-    assert restricted_workers.load_released() == [] and "устарела" in late.alert
+    assert restricted_workers.load_released() == set() and "устарела" in late.alert
 
 
 def test_a_button_on_an_inaccessible_message_releases_nothing(tmp_path):
@@ -231,4 +231,4 @@ def test_a_button_on_an_inaccessible_message_releases_nothing(tmp_path):
     callback.message = InaccessibleMessage(chat={"id": 1, "type": "private"}, message_id=1, date=0)
     asyncio.run(spamblock.release(callback, ReleaseCB(user_id=7), conftest.Workspaces(_pool("sessions/a.jsession", 7))))
 
-    assert restricted_workers.load_released() == [] and "устарела" in callback.alert
+    assert restricted_workers.load_released() == set() and "устарела" in callback.alert

@@ -1,7 +1,7 @@
 import time
 from collections import deque
 
-from scraper.datafiles import format_duration
+from scraper.datafiles import format_duration, progress_bar
 
 BAR_WIDTH = 15
 WINDOW = 20  # the rate (ETA, /мин) is measured over the last this many steps
@@ -88,8 +88,7 @@ class Progress:
             state = "Подготовка…" if self.preparing else "Прогресс недоступен для этой задачи"
             return f"{label[:100]}\n{state}\n⏱ {format_duration(elapsed)}"
 
-        filled = round(min(max(frac, 0.0), 1.0) * BAR_WIDTH)
-        lines = [label[:100], f"{'█' * filled}{'░' * (BAR_WIDTH - filled)} {frac * 100:.0f}%"]
+        lines = [label[:100], f"{progress_bar(frac, BAR_WIDTH)} {frac * 100:.0f}%"]
         if count:
             lines.append(count)
         if frac >= 1:  # all counted, but the job is still running: saving files, final checks

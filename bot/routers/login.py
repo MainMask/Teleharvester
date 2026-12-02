@@ -19,7 +19,7 @@ from bot.routers._common import (NO_PROXY_ASK, TWO_FA, ask_again, batch_label, d
 from bot.routers.accounts.proxies import rebalance_now
 from bot.services import login as logins
 from bot.services.delegation import WorkerPool
-from bot.services.screens import fold, head
+from bot.services.screens import fold, head, send
 from bot.services.workspaces import Workspace
 from modules.registry import ADD, RESULTS, menu_path, title
 from bot.states import AddByPhone
@@ -109,7 +109,7 @@ async def _ask_phone(message: Message, state: FSMContext, batch: tuple[str, floa
     await state.set_state(AddByPhone.phone)
     await state.update_data(batch=list(batch) if batch else None)
     label = batch_label(*batch) if batch else ""
-    await (message.edit_text if edit else message.answer)(
+    await send(message, edit)(
         f"{head(title(MenuAction.BY_PHONE.value))}{label} {PHONE_ASK}", parse_mode="HTML",
         reply_markup=cancel_kb(AddByPhone.phone))
 

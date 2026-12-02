@@ -77,6 +77,7 @@ class SessionsStorage:
         self.full_sessions: Dict[str, Union[TelegramClient, JsonSession]] = {}
         self.jsessions_paths: Dict[str, JsonSession] = {}
         self.usernames: Dict[str, str] = {}  # path -> username: the pool's order
+        self._paths: Dict[int, str] = {}  # id(client) -> its path: get_session_path's, rebuilt once out of date
 
         # stable order (by phone), not filesystem order; a project without workers may have no folder yet
         for file in sorted(os.listdir(directory) if os.path.isdir(directory) else []):
@@ -312,10 +313,14 @@ class SessionsStorage:
         os.rename(path, new)
         return new
 
-    def get_session_path(self, session: TelegramClient | JsonSession) -> str:
-        for path, client in self.full_sessions.items():
-            if client == session:
-                return path
+    def get_session_path(self, session: TelegramClient | JsonSession) -> str | None:
+        """The client's session file path; None for one no longer here (replaced: new proxies, a new key; removed).
+        Asked per worker in loops over the pool: looked up, the index rebuilt only when a client changed since."""
+        path = self._paths.get(id(session))
+        if path is None or self.full_sessions.get(path) is not session:
+            self._paths = {id(client): path for path, client in self.full_sessions.items()}
+            path = self._paths.get(id(session))
+        return path
 
     def get_json_session_path(self, json_session_: TelegramClient | JsonSession) -> str:
         for path, json_session in self.jsessions_paths.items():
@@ -359,22 +364,22 @@ class SessionsStorage:
         account.first_name, account.last_name = first_name, last_name
         json_session.account.save(path)
 
-    def remember_password(self, session: TelegramClient, password: str):
-        """Note a worker's new 2FA password; a .jsession keeps it, so a later change knows the current one."""
+    def _remember(self, session: TelegramClient, field: str, value: str):
+        """Set a worker's .jsession `field` to `value` and save it (a .session worker has none to keep it)."""
         path = self.get_session_path(session)
         json_session = self.jsessions_paths.get(path)
         if json_session is not None:
-            json_session.account.password = password
+            setattr(json_session.account, field, value)
             json_session.account.save(path)
+
+    def remember_password(self, session: TelegramClient, password: str):
+        """Note a worker's new 2FA password; a .jsession keeps it, so a later change knows the current one."""
+        self._remember(session, "password", password)
 
     def remember_registration_month(self, session: TelegramClient, month: str):
         """Note a worker's registration month as Telegram told it (modules/account_age.ask_month); a .jsession keeps
         it."""
-        path = self.get_session_path(session)
-        json_session = self.jsessions_paths.get(path)
-        if json_session is not None:
-            json_session.account.registration_month = month
-            json_session.account.save(path)
+        self._remember(session, "registration_month", month)
 
     async def fetch_me(self, client: TelegramClient, timeout: float = 20):
         """Live get_me(), or None if the worker can't be polled within `timeout` (it covers

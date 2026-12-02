@@ -58,6 +58,13 @@ def cut_note(bio: str | None, username: str, limit: int) -> str:
     return f" — обрезано до {room} симв.: в конце ссылка @{username}" if len(bio_without(bio, username)) > room else ""
 
 
+def bio_keeping(bio: str | None, username: str | None, limit: int) -> tuple[str | None, str]:
+    """`bio` with the channel's @username (if any) kept at its end, and cut_note's note for the report."""
+    if not username:
+        return bio, ""
+    return bio_with(bio, username, None, limit), cut_note(bio, username, limit)
+
+
 def bio_limit(user) -> int:
     return 140 if getattr(user, "premium", False) else 70  # Telegram's bio limits
 
@@ -246,11 +253,9 @@ class SetPersonalChannelFunc(TelethonFunction):
             try:
                 channel, outcome = await self.put(session, link, **fields)
             except ChannelStepError as err:
-                self.progress_failed()
-                await report(f"[{me.first_name}] канал не установлен ({err.step}): {err.err}")
+                await self.report_failed(report, f"[{me.first_name}] канал не установлен ({err.step}): {err.err}")
                 return
-            self.progress_ok()
-            await report(f"[{me.first_name}] канал @{channel.username} {outcome}")
+            await self.report_ok(report, f"[{me.first_name}] канал @{channel.username} {outcome}")
 
     async def post_problem(self, session, link) -> str | None:
         """Why no worker could forward the post — it is gone, or its channel forbids forwarding —, asked once before
@@ -271,8 +276,7 @@ class SetPersonalChannelFunc(TelethonFunction):
         """None: as the post's channel has it; about="": no description; a title or about list: one each; bio:
         the channel's @username in the bio."""
         if self.sessions and (problem := await self.post_problem(self.sessions[0], link)):
-            self.progress_failed()
-            await report(f"Каналы не установлены: {problem} ({link})")
+            await self.report_failed(report, f"Каналы не установлены: {problem} ({link})")
             return
         await self.run_sequential(
             lambda session, report: self.set_channel(session, report, link, title=title, about=about, base=base,

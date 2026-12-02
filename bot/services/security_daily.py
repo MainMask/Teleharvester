@@ -27,7 +27,7 @@ from bot.services import periodic
 from bot.services.admins import tell
 from bot.services.delegation import borrow
 from bot.services.screens import fold, head, listed, project_label
-from modules import json_file, login, projects
+from modules import login, projects
 from modules.registry import menu_path
 
 log = logging.getLogger(__name__)
@@ -105,10 +105,6 @@ async def check_project(pool, pause=PAUSE) -> tuple[dict, list[str], set[str]]:
     return found, resets, unchecked
 
 
-def _told(home: str) -> set[str]:
-    return set(json_file.load_or(os.path.join(home, ALERTED_NAME), []))
-
-
 def message(project_id: int, directory: str, found: dict, resets: list[str]) -> str:
     """The admins' message (HTML): the resets declined, then every problem there is now."""
     lines = [f"🛡 {head(project_label(project_id))}: безопасность воркеров"]
@@ -147,14 +143,14 @@ async def run_due(bot, workspaces, admins, now: datetime.datetime, pause=PAUSE):
         pool = workspace.pool
         home = pool.storage.home
         found, resets, unchecked = await check_project(pool, pause)
-        told = _told(home)
+        told = periodic.told(os.path.join(home, ALERTED_NAME))
         now_wrong = {f"{kind}:{name}" for kind, names in found.items() for name in names}
         now_wrong |= told & {f"{kind}:{name}" for kind in PASSWORD_KINDS for name in unchecked}  # not new tomorrow
         if resets or now_wrong - told:
             if not await tell(bot, admins, message(workspace.project_id, pool.storage.directory, found, resets),
                               parse_mode="HTML", reply_markup=markup(workspace.project_id, found)):
                 continue  # told no one: still new tomorrow
-        json_file.save(os.path.join(home, ALERTED_NAME), sorted(now_wrong))
+        periodic.tell_done(os.path.join(home, ALERTED_NAME), now_wrong)
     periodic.daily_done(DONE_PATH, now)
 
 

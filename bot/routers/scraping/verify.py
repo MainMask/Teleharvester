@@ -16,10 +16,11 @@ from bot.services.delegation import WorkerPool
 from bot.services.jobs import JobManager
 from bot.services.screens import head
 from bot.states import Verify
-from modules import projects, scraped_files
+from modules import outreach, projects, scraped_files
 from modules.registry import title
 from modules.scraper_creds import build_credentials
 from scraper.channels import bad_channels, bad_channels_text, chat_block, started
+from scraper.errors import ScrapeError, ScrapeInterrupted
 from scraper.scrape import parse_date
 from scraper.verify import VerifyParams
 
@@ -52,11 +53,6 @@ async def _ask_posts_file(message: Message, state: FSMContext, deps: dict):
         )
 
 
-def _ddmmyyyy(iso_date: str) -> str:
-    year, month, day = iso_date.split("-")
-    return f"{day}.{month}.{year}"
-
-
 async def _ask_channel(message: Message, state: FSMContext, pool: WorkerPool, personal, input_: str):
     """Offer the posts file's channels as buttons (named by their titles); with the scrape's
     window known, a button runs the verify at once."""
@@ -77,7 +73,7 @@ async def _ask_channel(message: Message, state: FSMContext, pool: WorkerPool, pe
     # a channel that can't be read now: still a button (the operator decides), marked, with why
     bad = [info.problem is not None for info in infos] if infos else [False] * len(channels)
     if window:
-        span = f"{_ddmmyyyy(window[0])}–{_ddmmyyyy(window[1])}"
+        span = f"{outreach.shown_time(window[0], with_time=False)}–{outreach.shown_time(window[1], with_time=False)}"
         text = (f"Каналы из файла — кнопка сразу запустит проверку за период парсинга ({span}).\n"
                 "Другой канал или другие даты — пришлите канал текстом:")
         labels = [f"{'⚠️' if b else '▶️'} {name} · {span}" for name, b in zip(names, bad)]
@@ -198,7 +194,7 @@ async def _run_verify(message: Message, scrapes: JobManager, pool: WorkerPool, a
             date_max=parse_date(date_max, end_of_day=True),
             output=output,
         )
-    except (Exception, SystemExit) as err:  # parse_date raises SystemExit on a bad date
+    except Exception as err:  # a bad date among them (ScrapeError)
         await common.to_collect(message, f"⚠️ Неверные параметры: {err}", scrapes)
         return
 
@@ -225,15 +221,10 @@ async def _run_verify(message: Message, scrapes: JobManager, pool: WorkerPool, a
             os.remove(output)
 
         await scraping.do_verify(build_credentials(account.client), params)
-    except SystemExit as err:
-        # verify.run raises SystemExit(1) (int code) both when it FOUND missed posts
-        # (after writing the results file) and when the run was interrupted (no file).
-        # A str code is a user-input error (unknown channel / no posts file / no rows
-        # for the group) carrying the real message — surface it instead of "прервана".
-        if isinstance(err.code, str) and err.code:
-            bad_input = err.code
-        else:
-            interrupted = True
+    except ScrapeInterrupted:
+        interrupted = True
+    except ScrapeError as err:  # an unknown channel, no posts file, no rows for the group: its real message
+        bad_input = str(err)
     except Exception as err:
         await common.to_collect(message, f"⚠️ Ошибка: {err}", scrapes)
         return
@@ -250,11 +241,10 @@ async def _run_verify(message: Message, scrapes: JobManager, pool: WorkerPool, a
     if wrote:
         await common.send_files(message.bot, message.chat.id, [output])
         await common.to_collect(message, "✅ Поиск пропусков завершён: пропущенные посты — в файле выше.", scrapes)
-    elif interrupted and stop.is_set() and not common.shutting_down:
-        await common.to_collect(message, "⏹ Поиск пропусков остановлен.", scrapes)
     elif interrupted:
         if not common.shutting_down:  # else the bot is going down: nothing to tell
-            await common.to_collect(message, "⚠️ Поиск пропусков прерван, повторите.", scrapes)
+            await common.to_collect(message, "⏹ Поиск пропусков остановлен." if stop.is_set()  # the operator's ⏹
+                                    else "⚠️ Поиск пропусков прерван, повторите.", scrapes)
     else:
         await common.to_collect(message, "✅ Поиск пропусков завершён: пропущенных постов не найдено.", scrapes)
 

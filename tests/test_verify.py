@@ -21,6 +21,7 @@ from bot.services.delegation import WorkerPool
 from bot.services.jobs import JobManager
 from scraper.config import Credentials
 from scraper.verify import VerifyParams
+from scraper.errors import ScrapeError, ScrapeInterrupted
 
 from fakes import Message, State
 
@@ -109,9 +110,7 @@ def _params(tmp_path, ids, **kw):
 
 def test_verify_detects_missed_post(tmp_path, capsys):
     out = tmp_path / "missed.parquet"
-    with pytest.raises(SystemExit):
-        verify.run(Credentials(1, "h", ""),
-                   _params(tmp_path, [88, 90, 100], output=str(out)))
+    assert verify.run(Credentials(1, "h", ""), _params(tmp_path, [88, 90, 100], output=str(out)))
     log = capsys.readouterr().out
     assert "1 REAL POSTS MISSED" in log and "missed id 98" in log
     flagged = pd.read_parquet(out)
@@ -134,8 +133,7 @@ def _monotonic_channel(monkeypatch):
 
 def test_verify_detects_short_scrape(tmp_path, capsys, monkeypatch):
     _monotonic_channel(monkeypatch)
-    with pytest.raises(SystemExit):
-        verify.run(Credentials(1, "h", ""), _params(tmp_path, [90, 98, 100]))
+    assert verify.run(Credentials(1, "h", ""), _params(tmp_path, [90, 98, 100]))
     assert "window starts at id 88" in capsys.readouterr().out
 
 
@@ -144,8 +142,7 @@ def test_verify_detects_scrape_cut_short_at_the_bottom(tmp_path, capsys, monkeyp
     # the channel (from id 88) is older than the window, so its oldest message is out of it
     p = _params(tmp_path, [98, 100], output=str(tmp_path / "missed.parquet"))
     p.date_min = datetime(2024, 1, 2, tzinfo=timezone.utc)
-    with pytest.raises(SystemExit):
-        verify.run(Credentials(1, "h", ""), p)
+    assert verify.run(Credentials(1, "h", ""), p)
     flagged = pd.read_parquet(p.output)
     assert flagged["Message ID"].tolist() == [90]
     assert flagged["Reason"].tolist() == ["before-first-saved"]
@@ -155,8 +152,7 @@ def test_verify_detects_scrape_cut_short_at_the_top(tmp_path, capsys):
     # the channel's newest message (id 100, Jan 5) is past the window
     p = _params(tmp_path, [88, 90], output=str(tmp_path / "missed.parquet"))
     p.date_max = datetime(2024, 1, 4, 23, 59, 59, tzinfo=timezone.utc)
-    with pytest.raises(SystemExit):
-        verify.run(Credentials(1, "h", ""), p)
+    assert verify.run(Credentials(1, "h", ""), p)
     flagged = pd.read_parquet(p.output)
     assert flagged["Message ID"].tolist() == [98]
     assert flagged["Reason"].tolist() == ["after-last-saved"]
@@ -165,7 +161,7 @@ def test_verify_detects_scrape_cut_short_at_the_top(tmp_path, capsys):
 def test_verify_rejects_reactors_file(tmp_path):
     p = tmp_path / "r.parquet"
     pd.DataFrame({"Message ID": [1], "Reactor ID": [99]}).to_parquet(p, index=False)
-    with pytest.raises(SystemExit, match="_reactors"):
+    with pytest.raises(ScrapeError, match="_reactors"):
         verify.run(Credentials(1, "h", ""), VerifyParams(
             input=str(p), channel="-100123",
             date_min=datetime(2024, 1, 1, tzinfo=timezone.utc),
@@ -178,12 +174,11 @@ def test_verify_refuses_a_keyword_scrape(tmp_path):
     df = pd.DataFrame({"Message ID": [88, 100]})
     df.attrs["keyword"] = "крипта"
     df.to_parquet(p, index=False)
-    with pytest.raises(SystemExit, match="фильтром по слову «крипта»") as exc:
+    with pytest.raises(ScrapeError, match="фильтром по слову «крипта»"):  # the bot shows it as the reason
         verify.run(Credentials(1, "h", ""), VerifyParams(
             input=str(p), channel="-100123",
             date_min=datetime(2024, 1, 1, tzinfo=timezone.utc),
             date_max=datetime(2024, 12, 31, tzinfo=timezone.utc)))
-    assert isinstance(exc.value.code, str)  # the bot shows a str code as the reason
 
 
 def test_verify_folder_skips_reactors_file(tmp_path, capsys):
@@ -221,7 +216,7 @@ def test_verify_folder_with_missed_file_lists_groups(tmp_path):
     # a previous verify's _missed file has no Group column
     pd.DataFrame({"Message ID": [100], "Group": "@a"}).to_parquet(tmp_path / "T_posts.parquet")
     pd.DataFrame({"Message ID": [98], "Reason": ["missed"]}).to_parquet(tmp_path / "T_missed.parquet")
-    with pytest.raises(SystemExit, match=r"@zzz.*\['@a'\]"):
+    with pytest.raises(ScrapeError, match=r"@zzz.*\['@a'\]"):
         verify.run(Credentials(1, "h", ""), VerifyParams(
             input=str(tmp_path), channel="@zzz",
             date_min=datetime(2024, 1, 1, tzinfo=timezone.utc),
@@ -230,7 +225,7 @@ def test_verify_folder_with_missed_file_lists_groups(tmp_path):
 
 def test_verify_handles_flood(tmp_path, capsys, monkeypatch):
     monkeypatch.setattr(scrape, "TelegramClient", FloodVerifyClient)
-    with pytest.raises(SystemExit):
+    with pytest.raises(ScrapeInterrupted):
         verify.run(Credentials(1, "h", ""), _params(tmp_path, REAL_IN_WINDOW))
     out = capsys.readouterr().out
     assert "Verification interrupted" in out and "FloodWaitError" in out
@@ -255,13 +250,12 @@ def _multi_channel_params(tmp_path, channel):
 
 
 def test_verify_uses_only_the_checked_channels_rows(tmp_path, capsys):
-    with pytest.raises(SystemExit):
-        verify.run(Credentials(1, "h", ""), _multi_channel_params(tmp_path, "https://t.me/A"))
+    assert verify.run(Credentials(1, "h", ""), _multi_channel_params(tmp_path, "https://t.me/A"))
     assert "missed id 98" in capsys.readouterr().out
 
 
 def test_verify_unknown_channel_lists_groups(tmp_path):
-    with pytest.raises(SystemExit, match=r"@zzz.*'@a', '@b'"):
+    with pytest.raises(ScrapeError, match=r"@zzz.*'@a', '@b'"):
         verify.run(Credentials(1, "h", ""), _multi_channel_params(tmp_path, "@zzz"))
 
 
@@ -271,7 +265,7 @@ def test_verify_unresolvable_channel_exits_cleanly(tmp_path, monkeypatch):
             raise ValueError("Cannot find any entity corresponding to x")
 
     monkeypatch.setattr(scrape, "TelegramClient", UnknownChannelClient)
-    with pytest.raises(SystemExit, match="-100123: Cannot find any entity"):
+    with pytest.raises(ScrapeError, match="-100123: Cannot find any entity"):
         verify.run(Credentials(1, "h", ""), _params(tmp_path, REAL_IN_WINDOW))
 
 
@@ -281,7 +275,7 @@ def test_verify_private_channel_exits_cleanly(tmp_path, monkeypatch):
             raise ChannelPrivateError(request=None)
 
     monkeypatch.setattr(scrape, "TelegramClient", PrivateChannelClient)
-    with pytest.raises(SystemExit, match="-100123: "):
+    with pytest.raises(ScrapeError, match="-100123: "):
         verify.run(Credentials(1, "h", ""), _params(tmp_path, REAL_IN_WINDOW))
 
 
@@ -303,9 +297,8 @@ def test_a_stop_ends_the_verify_as_interrupted_without_leaking_the_cancel(tmp_pa
     monkeypatch.setattr(verify, "_classify_absent", endless)
     stop = threading.Event()
     threading.Timer(0.3, stop.set).start()
-    with pytest.raises(SystemExit) as exc:  # not CancelledError: that would escape the bot's thread
+    with pytest.raises(ScrapeInterrupted):  # not CancelledError: that would escape the bot's thread
         verify.run(Credentials(1, "h", ""), _params(tmp_path, [88, 90, 100], stop=stop))
-    assert exc.value.code == 1
 
 
 def test_verify_topic_ignores_other_topics(tmp_path, capsys, monkeypatch):
@@ -328,14 +321,13 @@ def test_verify_topic_ignores_other_topics(tmp_path, capsys, monkeypatch):
     monkeypatch.setattr(scrape, "TelegramClient", ForumVerifyClient)
     params = _params(tmp_path, [10, 12], cols={"Group": ["@forum-topic42"] * 2})
     params.channel = "https://t.me/forum/42"
-    verify.run(Credentials(1, "h", ""), params)  # 11 and 13 are another topic's: no SystemExit
+    assert verify.run(Credentials(1, "h", ""), params) == 0  # 11 and 13 are another topic's
     out = capsys.readouterr().out
     assert "1 other topics, 0 REAL POSTS MISSED" in out and "RESULT: 0 posts missed" in out
 
     params = _params(tmp_path, [10], cols={"Group": ["@forum-topic42"]})
     params.channel = "https://t.me/forum/42"
-    with pytest.raises(SystemExit):  # 12 is the topic's own: missed
-        verify.run(Credentials(1, "h", ""), params)
+    assert verify.run(Credentials(1, "h", ""), params) == 1  # 12 is the topic's own: missed
     assert "missed" in capsys.readouterr().out
 
 
@@ -351,7 +343,7 @@ def test_verify_stop_works_while_connecting(tmp_path, capsys, monkeypatch):
     stop = threading.Event()
     threading.Timer(0.1, stop.set).start()
     started = time.monotonic()
-    with pytest.raises(SystemExit):
+    with pytest.raises(ScrapeInterrupted):
         verify.run(Credentials(1, "h", ""), _params(tmp_path, REAL_IN_WINDOW, stop=stop))
     assert time.monotonic() - started < 10  # not after the connect gave up
     assert "Verification interrupted" in capsys.readouterr().out
@@ -362,8 +354,8 @@ class TestVerifyBadInputReported:
         from bot.routers import scraping
         from bot.services import scraping as svc
 
-        async def _boom(creds, params):  # verify.run raises SystemExit(str) on bad input
-            raise SystemExit("@x: channel not found")
+        async def _boom(creds, params):  # verify.run's on bad input
+            raise ScrapeError("@x: channel not found")
 
         client = TelegramClient(StringSession(), 1, "x")
         m = Message("02.01.2024")

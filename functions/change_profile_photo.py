@@ -13,22 +13,17 @@ class ChangeProfilePhotoFunc(TelethonFunction):
     async def set_profile_photo(self, session: TelegramClient, pick, report):
         """pick(): the photo's path, called once the worker is polled (a worker skipped takes no photo from the
         others)."""
-        async with self.storage.ainitialize_session(session):
-            me = await self.poll_me(session, report)
-            if me is None:
-                return
-
+        async def act(me) -> str:
             photo_path = pick()
+            result = await self.call(session, functions.photos.UploadProfilePhotoRequest(
+                file=await session.upload_file(photo_path),
+            ))
+            # marked here, not in each_worker's keep: a ⏹ while the old ones are deleted must not lose it
+            kept = ""
             try:
-                result = await self.call(session, functions.photos.UploadProfilePhotoRequest(
-                    file=await session.upload_file(photo_path),
-                ))
+                self.mark_done(session, os.path.basename(photo_path))
             except Exception as err:
-                self.progress_failed()
-                await report(f"[{me.first_name}] ошибка: {err}")
-                return
-            self.mark_done(session, os.path.basename(photo_path))
-
+                kept = f" — ⚠️ но не сохранено: {err}"
             # the new one first, then the old ones: the account is never left without an avatar
             try:
                 old = [p for p in await session.get_profile_photos("me") if p.id != result.photo.id]
@@ -36,11 +31,10 @@ class ChangeProfilePhotoFunc(TelethonFunction):
                     await self.call(session, functions.photos.DeletePhotosRequest(
                         id=[utils.get_input_photo(p) for p in old]))
             except Exception as err:
-                self.progress_ok()
-                await report(f"[{me.first_name}] фото загружено ({photo_path}), старые не удалены: {err}")
-            else:
-                self.progress_ok()
-                await report(f"[{me.first_name}] фото загружено ({photo_path}), старых удалено: {len(old)}")
+                return f"фото загружено ({photo_path}), старые не удалены: {err}{kept}"
+            return f"фото загружено ({photo_path}), старых удалено: {len(old)}{kept}"
+
+        await self.each_worker(session, report, act, "фото не загружено")
 
     async def run(self, report, photo_path=None):
         if photo_path is not None:  # one photo for every account (sent through the bot)
@@ -56,8 +50,7 @@ class ChangeProfilePhotoFunc(TelethonFunction):
         photos = [os.path.basename(photo) for photo in content.files(region, "photos")]
 
         if not photos:
-            self.progress_failed()
-            await report(f"Нет фото в {path}")
+            await self.report_failed(report, f"Нет фото в {path}")
             return
 
         taken = profile_done.used(type(self).__name__)

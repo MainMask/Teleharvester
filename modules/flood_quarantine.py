@@ -32,10 +32,15 @@ def rest(path: str, seconds: int, now: float | None = None) -> bool:
 
 def resting(path: str, now: float | None = None) -> float | None:
     """When the worker's rest or quarantine ends; None if it is on neither."""
+    return rest_ends(now).get(path)
+
+
+def rest_ends(now: float | None = None) -> dict[str, float]:
+    """{session path: when its rest or quarantine ends} of the workers on either now: the file read once."""
     now = time.time() if now is None else now
-    entry = json_file.load_or(PATH, {}).get(path, {})
-    end = max(entry.get("rest", 0), entry.get("until", 0))
-    return end if end > now else None
+    ends = {path: max(entry.get("rest", 0), entry.get("until", 0))
+            for path, entry in json_file.load_or(PATH, {}).items()}
+    return {path: end for path, end in ends.items() if end > now}
 
 
 def record(path: str, now: float | None = None) -> float | None:

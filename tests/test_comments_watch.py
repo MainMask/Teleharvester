@@ -8,7 +8,7 @@ from types import SimpleNamespace as ns
 
 from telethon.tl.types import MessageActionPinMessage, MessageService, PeerChannel
 
-from functions import broadcast_comments, broadcast_watch
+from functions import broadcast, broadcast_comments, broadcast_watch
 from functions.base.base import AccountLimited
 from functions.broadcast_comments import CommentsBroadcastFunc
 from functions.broadcast_watch import CommentsWatchFunc
@@ -276,7 +276,7 @@ def test_a_channel_is_looked_up_once_a_worker_not_every_round(monkeypatch):
 def test_the_entities_its_chats_updates_bring_are_dropped_past_the_listener_s_limit(monkeypatch):
     """Connected for the whole watch, a worker gets the updates of all its chats: Telethon keeps every user and chat
     they name, as for 🔔's listener."""
-    monkeypatch.setattr(broadcast_watch, "LISTENER_ENTITY_LIMIT", 2)
+    monkeypatch.setattr(broadcast, "LISTENER_ENTITY_LIMIT", 2)
     feed, sent = {"@ch": []}, []
     worker = _Session("a", feed)
     function = _watch(monkeypatch, [worker], sent)

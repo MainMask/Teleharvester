@@ -53,8 +53,7 @@ class CommentsBroadcastFunc(TelethonFunction):
             try:
                 channel = await self.resolve_chat(session, channel)
             except Exception as err:
-                self.progress_failed()
-                await report(f"[{me.first_name}] канал не найден: {err}")
+                await self.report_failed(report, f"[{me.first_name}] канал не найден: {err}")
                 self.progress_drop(self.messages_count)
                 return
 
@@ -73,12 +72,10 @@ class CommentsBroadcastFunc(TelethonFunction):
                         report=report, comment_to=post_id,
                     )
                 except AccountLimited as err:
-                    self.progress_failed()
-                    await report(f"[{me.first_name}] лимит, остановка. {err}")
+                    await self.report_failed(report, f"[{me.first_name}] лимит, остановка. {err}")
                     break
                 except Exception as err:
-                    self.progress_failed()
-                    await report(f"[{me.first_name}] не отправлено: {err}")
+                    await self.report_failed(report, f"[{me.first_name}] не отправлено: {err}")
 
                     errors += 1
 
@@ -90,8 +87,7 @@ class CommentsBroadcastFunc(TelethonFunction):
                     errors = 0
                     count += 1
                     self.progress_step()
-                    self.progress_ok()
-                    await report(f"[{me.first_name}] отправлено, всего: {count}")
+                    await self.report_ok(report, f"[{me.first_name}] отправлено, всего: {count}")
 
                 # a pause between sends only; a break (limit / 5 errors) skips it, as does the last send
                 if not (self.messages_count and count >= self.messages_count):

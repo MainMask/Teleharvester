@@ -7,20 +7,21 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import pyarrow as pa
 import pyarrow.parquet as pq
 from tqdm import tqdm
 
-from scraper.datafiles import _EXCEL_MAX_ROWS, read_attrs, read_table, resolve_inputs, save_table
+from scraper.errors import ScrapeError
+from scraper.channels import TME_PREFIX
+from scraper.datafiles import (_EXCEL_MAX_ROWS, INT64_NULLABLE, TIME_FORMAT, read_attrs, read_table,
+                               resolve_inputs, save_table)
 
 _URL_RE = re.compile(r"http\S+|www\S+")
 # the scheme is often omitted; telegram.me (the pre-2017 domain) and telegram.dog are t.me aliases.
 # Only this prefix ignores case (Telegram.me/…): invite hashes after it are case-sensitive
-_TME_PREFIX = r"(?i:(?:https?://)?(?:www\.)?(?:t\.me|telegram\.(?:me|dog)))"
-_TME_RE = re.compile(rf"(?<![\w.])({_TME_PREFIX}/[^\s]+)")
+_TME_RE = re.compile(rf"(?<![\w.])({TME_PREFIX}/[^\s]+)")
 # t.me/s/<name> (web preview) and boost/<name> point at <name>; c/<id>, joinchat/<hash>
 # (counted as +<hash>) and addlist/<hash> keep their key part
-_TME_BASE_RE = re.compile(rf"{_TME_PREFIX}/(?:s/|boost/)?(c/\d+|joinchat/[\w-]+|addlist/[\w-]+|\+[\w-]+|\w+)")
+_TME_BASE_RE = re.compile(rf"{TME_PREFIX}/(?:s/|boost/)?(c/\d+|joinchat/[\w-]+|addlist/[\w-]+|\+[\w-]+|\w+)")
 # t.me paths that are Telegram features, not channels or groups
 _TME_SERVICE = {"share", "addstickers", "addemoji", "addtheme", "iv", "proxy", "socks",
                 "setlanguage", "boost"}
@@ -29,7 +30,7 @@ _TME_SERVICE = {"share", "addstickers", "addemoji", "addtheme", "iv", "proxy", "
 def _require_columns(df: pd.DataFrame, columns, source: str) -> None:
     missing = [c for c in columns if c not in df.columns]
     if missing:
-        raise SystemExit(
+        raise ScrapeError(
             f"{source}: нет столбцов {missing}. Есть: {list(df.columns)}"
         )
 
@@ -110,7 +111,7 @@ def combine(inputs: str | list[str], output: str, dedup_cols: list[str]) -> Path
             continue
         frames.append(df)
     if not frames:
-        raise SystemExit(f"Не найдено непустых файлов постов: {inputs}")
+        raise ScrapeError(f"Не найдено непустых файлов постов: {inputs}")
     combined = normalize_posts(pd.concat(frames, ignore_index=True), dedup_cols, source=inputs)
 
     n_comments = int(combined["Comments"].sum())
@@ -177,7 +178,7 @@ def explode_comments(input_path: str, output: str, fmt: str = "parquet") -> Path
             "Comment Url": c.get("Comment Url", ""),
         })
     if not rows:
-        raise SystemExit(f"{input_path}: в 'Comments List' нет комментариев.")
+        raise ScrapeError(f"{input_path}: в 'Comments List' нет комментариев.")
     out = pd.DataFrame(rows)
     # int64 + None would become float64 and corrupt the hash; rebuild from the raw values
     out["Comment Author Access Hash"] = pd.array(
@@ -223,7 +224,6 @@ REACTOR_BATCH_ROWS = 200_000  # reactor rows read at a time: a giant scrape's re
 POSTS_BATCH_ROWS = 500  # posts read at a time: a post carries its comments' JSON (GreenBase: ~20 KB each)
 REACTOR_COLUMNS = ["Reactor ID", "Reactor Username", "Reactor Access Hash", "Reactor Name", "Date", "Group",
                    "Reactor Premium"]
-TIME_FORMAT = "%Y-%m-%d %H:%M:%S"  # a person's Last Active: as the scrape writes its dates, so they compare as text
 
 
 def _moment(value) -> str | None:
@@ -250,7 +250,7 @@ def _reactor_batches(path: Path):
     columns = [c for c in REACTOR_COLUMNS if c in present]
     for batch in file.iter_batches(batch_size=REACTOR_BATCH_ROWS, columns=columns):
         # nullable Int64, not float64: a 64-bit access hash must not be rounded
-        yield batch.to_pandas(types_mapper={pa.int64(): pd.Int64Dtype()}.get)
+        yield batch.to_pandas(types_mapper=INT64_NULLABLE.get)
 
 
 def participants(input_path: str, output: str, reactors: str | None = None,
@@ -278,7 +278,7 @@ def participants(input_path: str, output: str, reactors: str | None = None,
         present = [c for c in columns if c in posts.schema_arrow.names]
         file_attrs = read_attrs(input_path)
         # nullable Int64, not float64: a 64-bit access hash must not be rounded
-        batches = (batch.to_pandas(types_mapper={pa.int64(): pd.Int64Dtype()}.get)
+        batches = (batch.to_pandas(types_mapper=INT64_NULLABLE.get)
                    for batch in posts.iter_batches(batch_size=POSTS_BATCH_ROWS, columns=present))
     else:
         df = read_table(input_path)
@@ -316,18 +316,20 @@ def participants(input_path: str, output: str, reactors: str | None = None,
             person[6] = at
             person[7] = group if isinstance(group, str) and group else person[7]
 
+    def col(frame, name, default=None):
+        """A column, or a filler for a file scraped before it was kept."""
+        return frame[name] if name in frame.columns else [default] * len(frame)
+
     for df in batches:
         for post, c in _comment_pairs(df):
             add(c.get("Comment Author ID"), c.get("Comment Author Username"),
                 c.get("Comment Author Access Hash"), c.get("Comment Author Name"), 3,
                 c.get("Comment Date"), post.get("Group"), c.get("Comment Author Premium"))
         if "Author Access Hash" in df.columns:  # a file scraped before authors were kept has none
-            dates = df["Date"] if "Date" in df.columns else [None] * len(df)
-            groups = df["Group"] if "Group" in df.columns else [None] * len(df)
-            premiums = df["Author Premium"] if "Author Premium" in df.columns else [None] * len(df)
             for aid, au, ah, an, at, group, premium in zip(df["Author ID"], df["Author Username"],
-                                                           df["Author Access Hash"], df["Author Name"], dates,
-                                                           groups, premiums):
+                                                           df["Author Access Hash"], df["Author Name"],
+                                                           col(df, "Date"), col(df, "Group"),
+                                                           col(df, "Author Premium")):
                 # a user's message only: a channel's own posts (or an anonymous admin's) carry no hash
                 if not pd.isna(ah):
                     add(aid, au, ah, an, 5, at, group, premium)
@@ -340,14 +342,10 @@ def participants(input_path: str, output: str, reactors: str | None = None,
         reactor_files = []
     for rf in reactor_files:
         for rdf in _reactor_batches(rf):
-            names = rdf["Reactor Name"] if "Reactor Name" in rdf.columns else [""] * len(rdf)
-            hashes = (rdf["Reactor Access Hash"] if "Reactor Access Hash" in rdf.columns
-                      else [None] * len(rdf))
-            dates = rdf["Date"] if "Date" in rdf.columns else [None] * len(rdf)
-            groups = rdf["Group"] if "Group" in rdf.columns else [None] * len(rdf)
-            premiums = rdf["Reactor Premium"] if "Reactor Premium" in rdf.columns else [None] * len(rdf)
-            for rid, ru, rh, rn, at, group, premium in zip(rdf["Reactor ID"], rdf["Reactor Username"], hashes,
-                                                           names, dates, groups, premiums):
+            for rid, ru, rh, rn, at, group, premium in zip(rdf["Reactor ID"], rdf["Reactor Username"],
+                                                           col(rdf, "Reactor Access Hash"),
+                                                           col(rdf, "Reactor Name", ""), col(rdf, "Date"),
+                                                           col(rdf, "Group"), col(rdf, "Reactor Premium")):
                 add(rid, ru, rh, rn, 4, at, group, premium)
         print(f"  + reactors from {rf.name}")
 
@@ -363,7 +361,7 @@ def participants(input_path: str, output: str, reactors: str | None = None,
     })
     agg = agg[agg["Access Hash"].notna()]  # no access_hash -> skip the user
     if agg.empty:  # an empty base would still be offered for the mailing
-        raise SystemExit(f"{input_path}: не найдено ни авторов, ни комментаторов, ни реакций с access hash.")
+        raise ScrapeError(f"{input_path}: не найдено ни авторов, ни комментаторов, ни реакций с access hash.")
     agg["Total"] = agg["Comments"] + agg["Reactions"] + agg["Messages"]
     agg["Last Active"] = pd.array([people[int(i)][6] for i in agg["ID"]], dtype="string")
     agg["Group"] = pd.array([people[int(i)][7] for i in agg["ID"]], dtype="string")
@@ -384,7 +382,7 @@ def summary(input_path: str, output_base: str, date_col: str, group_col: str, co
     df = read_table(input_path, columns=[date_col, group_col, comments_col])  # not a big scrape's texts
     _require_columns(df, [date_col, group_col, comments_col], input_path)
     if df.empty:  # a scrape that found nothing still writes its _posts file: no months to span
-        raise SystemExit(f"{input_path}: нет постов.")
+        raise ScrapeError(f"{input_path}: нет постов.")
     df[date_col] = pd.to_datetime(df[date_col])
     df["MonthYear"] = df[date_col].dt.to_period("M")
 
@@ -427,11 +425,11 @@ def sample(input_path: str, output: str, text_col: str, category_col: str, sampl
     _require_columns(df, [text_col, category_col], input_path)
     df = df[df[text_col].str.len() > min_length].copy()
     if df.empty:
-        raise SystemExit(f"{input_path}: нет строк, где '{text_col}' длиннее {min_length} символов.")
+        raise ScrapeError(f"{input_path}: нет строк, где '{text_col}' длиннее {min_length} символов.")
     df[text_col] = df[text_col].apply(lambda t: _URL_RE.sub("", str(t)))
-    if "Comments List" in df.columns:
-        df["Comments List"] = df["Comments List"].apply(_parse_comments_list)
     sampled = _sample_proportionally(df, text_col, category_col, sample_size)
+    if "Comments List" in sampled.columns:  # only the rows kept: a thread's re-dump is the costly part
+        sampled["Comments List"] = sampled["Comments List"].apply(_parse_comments_list)
     path = save_table(sampled, output, 'excel')
     print(f"Saved: {path} ({len(sampled)} rows)")
     return path
@@ -451,7 +449,7 @@ def filter_keywords(input_path: str, output: str, content_col: str, keywords: li
         df["Comments List"] = df["Comments List"].apply(_parse_comments_list)
     clash = [k for k in keywords if k in df.columns or k == "Keyword_Count"]
     if clash:
-        raise SystemExit(f"слова {clash} совпадают с названиями столбцов файла — замените или уберите их")
+        raise ScrapeError(f"слова {clash} совпадают с названиями столбцов файла — замените или уберите их")
     # any case, as the scrape's own keyword filter: «крипта» must find «Крипта растёт»
     content = df[content_col].fillna("").astype(str).str.lower()
     for kw in tqdm(keywords, desc="Keyword columns"):

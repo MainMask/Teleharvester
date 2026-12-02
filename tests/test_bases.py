@@ -525,7 +525,7 @@ def test_preflight_holds_a_worker_restricted_until_a_date(monkeypatch, tmp_path)
     assert b.sent == [] and len(a.sent) == 1  # 11 from a; 10 waits for b
     assert "Пропущено воркеров, ограниченных до даты: 1" in msgs
     assert "1 получателей ждут своего воркера: он не участвует в этом запуске." in msgs
-    assert restricted_workers.load() == []  # checked again next run
+    assert restricted_workers.load() == set()  # checked again next run
 
 
 def test_preflight_moves_a_dead_worker_out(monkeypatch, tmp_path):
@@ -550,7 +550,7 @@ def test_preflight_brings_a_clean_worker_back(monkeypatch, tmp_path):
     msgs, _ = _mailing([a, b], rows, monkeypatch, tmp_path, storage)
 
     assert b.sent and a.sent == []
-    assert restricted_workers.load() == []
+    assert restricted_workers.load() == set()
     assert not any("Пропущено бессрочно" in m for m in msgs)
 
 
@@ -1036,7 +1036,7 @@ def test_worker_gone_asks_spambot(monkeypatch, tmp_path):
         msgs.append(text)
 
     assert asyncio.run(fn.worker_gone(forever, report)) is False  # its people wait for the admin
-    assert restricted_workers.load() == [forever.path]
+    assert restricted_workers.load() == {forever.path}
     assert asyncio.run(fn.worker_gone(dead, report)) is True
     assert (tmp_path / "sessions" / "inactive" / "w2.jsession").exists()
     assert asyncio.run(fn.worker_gone(clean, report)) is False

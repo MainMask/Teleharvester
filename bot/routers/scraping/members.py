@@ -85,7 +85,7 @@ async def _members_go(message: Message, state: FSMContext, name: str, pool: Work
         status = await message.answer(started(head(title("members")), html.escape(account.label)),
                                       parse_mode="HTML", reply_markup=stop_kb(scrapes.key, "scrape_stop"))
         path, problems = await scraping.do_members(build_credentials(account.client), params)
-    except (Exception, SystemExit) as err:  # connect() raises SystemExit on a logged-out session
+    except Exception as err:  # a logged-out session among them (ScrapeError)
         await common.to_collect(message, f"⚠️ Ошибка: {err}", scrapes)
         return
     finally:

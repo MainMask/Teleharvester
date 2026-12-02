@@ -45,34 +45,22 @@ class ChangeUsernameFunc(TelethonFunction):
         return await first_free(session, candidates(base), used)
 
     async def change(self, session, report, username=None, base=None, used=None):
-        async with self.storage.ainitialize_session(session):
-            me = await self.poll_me(session, report)
-            if me is None:
-                return
-
+        async def act(me) -> str:
+            nonlocal username
             if base is not None:
-                try:
-                    username = await self.generate_username(session, base, used)
-                except Exception as err:
-                    self.progress_failed()
-                    await report(f"[{me.first_name}] не удалось подобрать username: {err}")
-                    return
-
+                username = await self.generate_username(session, base, used)
                 if not username:
-                    self.progress_failed()
-                    await report(f"[{me.first_name}] не удалось найти свободный username")
-                    return
+                    raise LookupError("свободный не найден")
+            await self.call(session, UpdateUsernameRequest(username))
+            return f"username установлен: @{username}"
 
+        def keep():
             try:
-                await self.call(session, UpdateUsernameRequest(username))
-            except Exception as err:
-                self.progress_failed()
-                await report(f"[{me.first_name}] username не изменён: {err}")
-            else:
                 self.storage.remember_username(session, username)  # orders the pool
+            finally:  # the mark even if the username is not kept
                 self.mark_done(session)
-                self.progress_ok()
-                await report(f"[{me.first_name}] username установлен: @{username}")
+
+        await self.each_worker(session, report, act, "username не изменён", keep)
 
     async def run(self, report, usernames=None, base=None):
         if usernames is not None:

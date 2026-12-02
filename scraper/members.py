@@ -19,15 +19,12 @@ from telethon.tl.types import (InputPeerUser, UserStatusLastMonth, UserStatusLas
                                UserStatusOnline, UserStatusRecently)
 
 from scraper.config import Credentials
-from scraper.datafiles import save_table
+from scraper.datafiles import TIME_FORMAT, save_table
 from scraper.channels import _channel_ref, chat_problem, _entity_name, _warm_channel
 from scraper.scrape import connect, StopSignal, _premium, _user_access_hash, watch_stop
 
 # name searches that reach the members a plain listing leaves out
 SEARCH_CHARS = string.ascii_lowercase + "абвгдеёжзийклмнопрстуфхцчшщэюя" + string.digits
-
-
-TIME_FORMAT = "%Y-%m-%d %H:%M:%S"  # in UTC, as the participants' Last Active (scraper/analysis.py)
 
 
 def last_active(user, now: datetime | None = None) -> str | None:

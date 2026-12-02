@@ -200,7 +200,7 @@ def category(entry: dict | None) -> str:
 
 def categories(storage) -> dict[str, list[str]]:
     """The project's account files by category (CATEGORIES), dead ones from its sessions/inactive/."""
-    state, restricted = load_state(), set(restricted_workers.load())
+    state, restricted = load_state(), restricted_workers.load()
     found = {name: [] for name in CATEGORIES}
     for path in projects.account_files(storage.directory):
         found[RESTRICTED if path in restricted else category(state.get(key(storage, path)))].append(path)
@@ -234,7 +234,7 @@ def _proxyless(storage, path: str) -> bool:
 def due(storage, paths: list[str]) -> list[str]:
     """The ones to warm today: not warmed yet, not today already, not permanently restricted, not left without a
     proxy (_proxyless)."""
-    state, restricted, now = load_state(), set(restricted_workers.load()), today()
+    state, restricted, now = load_state(), restricted_workers.load(), today()
     return [path for path in paths if path not in restricted and not _proxyless(storage, path)
             and (entry := state.get(key(storage, path)) or {}).get("status") != WARMED and entry.get("last") != now]
 

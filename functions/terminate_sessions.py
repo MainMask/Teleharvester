@@ -14,11 +14,10 @@ class TerminateSessionsFunc(TelethonFunction):
             try:
                 authorizations = await self.call(session, GetAuthorizationsRequest())
             except Exception as error:
-                self.progress_failed()
-                await report(f"[!] не удалось получить список сессий: {error}")
+                await self.report_failed(report, f"[!] не удалось получить список сессий: {error}")
                 return
 
-            json_session = self.storage.jsessions_paths.get(self.storage.get_session_path(session))
+            json_session = self.json_session(session)
             reserve = json_session.account.reserve_hash if json_session is not None else None
             failed = False
             for authorization in authorizations.authorizations:
@@ -27,8 +26,7 @@ class TerminateSessionsFunc(TelethonFunction):
                         await self.call(session, ResetAuthorizationRequest(hash=authorization.hash))
                     except Exception as error:
                         failed = True
-                        self.progress_failed()
-                        await report(f"[!] ошибка: {error}")
+                        await self.report_failed(report, f"[!] ошибка: {error}")
                     else:
                         self.progress_ok()
                         await report(f"Сессия сброшена: {authorization.ip} "

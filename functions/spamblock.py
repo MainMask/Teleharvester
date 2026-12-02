@@ -78,7 +78,7 @@ def rehome(storage, dry_run: bool = False, busy=()) -> dict:
         except ValueError as err:
             raise ValueError(f"ошибка в {os.path.basename(path)}: {err}") from err
     main, spare = lists
-    return storage.rehome_restricted(set(restricted_workers.load()), main, spare, dry_run, busy)
+    return storage.rehome_restricted(restricted_workers.load(), main, spare, dry_run, busy)
 
 
 def rehome_report(moves: dict) -> str:
@@ -126,7 +126,7 @@ def _context(home: str):
     """What one status check reads once for all its workers (see SpamBlockFunc.scan); `home`: their project's folder."""
     return SimpleNamespace(
         counts=Counter(contacts_ledger.load(home).values()),  # worker id -> its people
-        released=set(restricted_workers.load_released()),
+        released=restricted_workers.load_released(),
         replies={},  # id(session) -> (who, @SpamBot reply) of the permanently restricted
         causes={},  # id(session) -> death_cause() of the dead
         frozen={},  # id(session) -> the frozen one's deletion date ("" if none)
@@ -157,8 +157,7 @@ class SpamBlockFunc(TelethonFunction):
             except AuthKeyDuplicatedError:  # its key used from two IPs at once: Telegram dropped it for good
                 me, cause = None, restricted_workers.LOGGED_OUT
             except Exception as err:
-                self.progress_failed()
-                await report(f"⚠️ {name} — не удалось опросить: {err}")
+                await self.report_failed(report, f"⚠️ {name} — не удалось опросить: {err}")
                 return
 
             if me is None:  # get_me() swallows the auth error of a banned / logged-out account
@@ -177,8 +176,8 @@ class SpamBlockFunc(TelethonFunction):
                                      f"{str(err) or type(err).__name__} — {login.next_restore(path)}")
                         return
                     else:  # its new client is the pool's: it works from the next job on
-                        self.progress_ok()
-                        await report(f"♻️ {name} — сессию завершил Telegram, выпущена новая через запасную")
+                        await self.report_ok(report,
+                                             f"♻️ {name} — сессию завершил Telegram, выпущена новая через запасную")
                         return
                 self.progress_failed()
                 context.causes[id(session)] = cause
@@ -217,26 +216,22 @@ class SpamBlockFunc(TelethonFunction):
                     response = await conv.get_response()
             except YouBlockedUserError:
                 if unblocked:  # unblocked just now and still refused: one retry, not a loop
-                    self.progress_failed()
-                    await report(f"⚠️ {who} — @SpamBot всё ещё заблокирован")
+                    await self.report_failed(report, f"⚠️ {who} — @SpamBot всё ещё заблокирован")
                     return
                 try:
                     await session(UnblockRequest("spambot"))
                 except Exception as err:
-                    self.progress_failed()
-                    await report(f"⚠️ {who} — не удалось разблокировать @SpamBot: {err}")
+                    await self.report_failed(report, f"⚠️ {who} — не удалось разблокировать @SpamBot: {err}")
                     return
                 return await self.check(session, report, unblocked=True)
 
             except Exception as err:
-                self.progress_failed()
-                await report(f"⚠️ {who} — не удалось проверить: {err}")
+                await self.report_failed(report, f"⚠️ {who} — не удалось проверить: {err}")
                 return
 
             text = response.message
             if len(text.split("\n")) == 1:
-                self.progress_ok()
-                await report(f"✅ {who} — без ограничений")
+                await self.report_ok(report, f"✅ {who} — без ограничений")
                 return "active", session
 
             # a restricted worker is a problem the admin must see, as a dead one: «⚠️ Ошибок»
@@ -328,10 +323,10 @@ class SpamBlockFunc(TelethonFunction):
             if date != "active":
                 blocks.setdefault(date, []).append(session)
 
-        restricted_workers.save(sorted(excluded))
+        restricted_workers.save(excluded)
         restricted_workers.save_status(status)
         # a worker no longer permanently restricted: should it be again, the admin decides again
-        restricted_workers.save_released(sorted(released & excluded))
+        restricted_workers.save_released(released & excluded)
         return blocks
 
     def waiting(self) -> List[tuple]:
@@ -339,7 +334,7 @@ class SpamBlockFunc(TelethonFunction):
         contacts wait for the admin's decision."""
         context = _context(self.storage.home)
         result = []
-        for path in restricted_workers.load():
+        for path in sorted(restricted_workers.load()):  # as the file kept them
             if self.holds_people(path, context.counts, context.released):
                 user_id = self.storage.jsessions_paths[path].account.account.user_id
                 result.append((path, user_id, worker_name(self.storage, path), context.counts[user_id]))

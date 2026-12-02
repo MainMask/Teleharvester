@@ -30,7 +30,9 @@ from scraper.channels import (
     channel_slug,
 )
 from scraper.config import Credentials
-from scraper.datafiles import clean_xml_text, format_duration, read_attrs, save_table
+from scraper.errors import ScrapeError, ScrapeInterrupted
+from scraper.datafiles import (INT64_NULLABLE, TIME_FORMAT, clamp01, clean_xml_text, format_duration, progress_bar,
+                               read_attrs, save_table)
 
 SEP = "-" * 80
 
@@ -132,7 +134,7 @@ async def connect(creds: Credentials, entity_cache: Path | None = None) -> Teleg
         raise
     if not authorized:
         await client.disconnect()
-        raise SystemExit(NOT_AUTHORIZED)
+        raise ScrapeError(NOT_AUTHORIZED)
     return client
 
 
@@ -153,12 +155,6 @@ NET_ERRORS = (ConnectionError, OSError, asyncio.TimeoutError)
 # 400 (MSG_ID_INVALID on posts with no comments) and 403 (BROADCAST_FORBIDDEN on
 # channel-post reactors) are deliberately NOT here: those stay per-message skips.
 RETRYABLE_RPC = (ServerError, TimedOutError)
-
-
-def _progress_bar(frac: float, width: int = 20) -> str:
-    frac = min(max(frac, 0.0), 1.0)
-    filled = round(frac * width)
-    return "█" * filled + "░" * (width - filled)
 
 
 # How often (in scraped posts) to flush the in-memory buffer to a checkpoint shard.
@@ -197,9 +193,6 @@ _POSTS_FILE_SCHEMA = (_POST_SCHEMA
                       .set(_POST_SCHEMA.get_field_index("Date"), pa.field("Date", pa.timestamp("us")))
                       .set(_POST_SCHEMA.get_field_index("Message ID"), pa.field("Message ID", pa.string()))
                       .append(pa.field("Comments", pa.int64(), nullable=False)))
-
-
-_INT64_NULLABLE = {pa.int64(): pd.Int64Dtype()}  # to_pandas: int64 with nulls stays exact
 
 
 def _pandas_schema(schema: pa.Schema, attrs: dict | None = None) -> pa.Schema:
@@ -246,7 +239,7 @@ def _write_posts(ckpt_dir: Path, out_dir: Path, name: str, attrs: dict) -> tuple
     from scraper.analysis import normalize_keys, normalize_values
 
     # nullable Int64, not float64: a 64-bit access hash must not be rounded
-    frames = (normalize_keys(_post_table(p).to_pandas(types_mapper=_INT64_NULLABLE.get))
+    frames = (normalize_keys(_post_table(p).to_pandas(types_mapper=INT64_NULLABLE.get))
               for p in _shard_paths(ckpt_dir, "posts"))
     return _stream_posts(frames, out_dir, name, attrs, finish=normalize_values)
 
@@ -257,7 +250,7 @@ def _merge_posts(sources: list[Path], out_dir: Path, name: str, attrs: dict) -> 
     comments and reactions. Returns (path, rows, span), as _write_posts."""
     from scraper.analysis import normalize_keys
 
-    frames = (normalize_keys(batch.to_pandas(types_mapper=_INT64_NULLABLE.get))
+    frames = (normalize_keys(batch.to_pandas(types_mapper=INT64_NULLABLE.get))
               for src in sources
               for batch in pq.ParquetFile(src).iter_batches(batch_size=MERGE_BATCH_ROWS))
     return _stream_posts(frames, out_dir, name, attrs)
@@ -394,34 +387,36 @@ class ScrapeParams:
     on_progress: Callable[[float, float | None, int], None] | None = None
 
 
+def checkpoint_dir(out_dir: str | Path, name: str) -> Path:
+    """Where a scrape keeps its resume machinery: <out_dir>/<name>_partial/checkpoint."""
+    return Path(out_dir) / f"{name}_partial" / "checkpoint"
+
+
 def pending_resume(out_dir: str | Path, name: str) -> dict | None:
     """The interrupted scrape's resume.json under <out_dir>/<name>_partial, or None."""
-    rj = Path(out_dir) / f"{name}_partial" / "checkpoint" / "resume.json"
+    rj = checkpoint_dir(out_dir, name) / "resume.json"
     try:
         return json.loads(rj.read_text(encoding="utf-8"))
     except (OSError, ValueError):  # none, or a half-written / foreign file: nothing to continue
         return None
 
 
+# the run's settings a checkpoint's resume.json keeps as they are (beside its channels and dates), so a resume
+# continues it exactly (resume_params)
+RESUMED = ("name", "keyword", "account", "chat_labels", "extend", "max_messages", "with_comments", "with_reactors",
+           "with_participants")
+
+
 def resume_params(meta: dict, out_dir: str | Path) -> ScrapeParams:
     """ScrapeParams that continue the scrape `meta` (from pending_resume) as it was started.
     A checkpoint written before the settings were stored gets the defaults."""
-    defaults = ScrapeParams.__dataclass_fields__
     return ScrapeParams(
         channels=list(meta["channels"]),
         date_min=datetime.fromisoformat(meta["date_min"]),
         date_max=datetime.fromisoformat(meta["date_max"]),
-        name=meta["name"],
-        keyword=meta.get("keyword", ""),
-        max_messages=meta.get("max_messages", defaults["max_messages"].default),
         out_dir=Path(out_dir),
-        with_comments=meta.get("with_comments", True),
-        with_reactors=meta.get("with_reactors", True),
-        with_participants=meta.get("with_participants", True),
         resume=True,
-        account=meta.get("account", ""),
-        chat_labels=meta.get("chat_labels"),
-        extend=meta.get("extend", ""),
+        **{field: meta[field] for field in RESUMED if field in meta},
     )
 
 
@@ -446,7 +441,7 @@ def parse_date(value: str, *, end_of_day: bool = False) -> datetime:
         try:
             dt = datetime.fromisoformat(value)
         except ValueError:
-            raise SystemExit(f"Неверная дата {value!r}: нужен формат ДД.ММ.ГГГГ или ГГГГ-ММ-ДД")
+            raise ScrapeError(f"Неверная дата {value!r}: нужен формат ДД.ММ.ГГГГ или ГГГГ-ММ-ДД")
     return dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
@@ -549,7 +544,7 @@ async def _collect_reactors(client, peer, ref: _ChannelRef, post_id: int, msg, t
                         "Reactor Name": _entity_name(ent),
                         "Reactor Premium": _premium(ent),
                         "Reaction": _reaction_emoji(pr.reaction),
-                        "Date": pr.date.strftime("%Y-%m-%d %H:%M:%S") if pr.date else "",
+                        "Date": pr.date.strftime(TIME_FORMAT) if pr.date else "",
                     }
                 )
             if not res.next_offset:
@@ -590,7 +585,7 @@ async def _collect_comments(
                     "Comment Author Name": _sender_name(c),
                     "Comment Author Premium": _premium(getattr(c, "sender", None)),
                     "Comment Content": c.text or "",
-                    "Comment Date": c.date.strftime("%Y-%m-%d %H:%M:%S"),
+                    "Comment Date": c.date.strftime(TIME_FORMAT),
                     "Comment Message ID": c.id,
                     "Comment Author": c.post_author,
                     "Comment Views": c.views,
@@ -636,7 +631,7 @@ async def _collect_post(client, ref: _ChannelRef, message, params: ScrapeParams)
         "Author Access Hash": _sender_access_hash(message),
         "Author Name": _sender_name(message),
         "Content": clean_xml_text(message.text),
-        "Date": message.date.strftime("%Y-%m-%d %H:%M:%S"),
+        "Date": message.date.strftime(TIME_FORMAT),
         "Message ID": message.id,
         "Author": message.post_author,
         "Views": message.views,
@@ -659,8 +654,8 @@ class _Run:
         self.params = params
         # per-channel history snapshots go in partial_dir; the resume machinery goes one
         # level down in ckpt_dir, so combining <name>_partial (analysis) only sees the snapshots
-        self.partial_dir = params.out_dir / f"{params.name}_partial"
-        self.ckpt_dir = self.partial_dir / "checkpoint"
+        self.ckpt_dir = checkpoint_dir(params.out_dir, params.name)
+        self.partial_dir = self.ckpt_dir.parent
         self.data: list[dict] = []
         self.reactors: list[dict] = []
         self.failed: list[tuple[str, str]] = []  # (channel, error) of channels cut short by an error
@@ -678,24 +673,24 @@ class _Run:
         """A fresh run drops the previous one's files; a resume takes up its checkpoint. Returns the
         channel index and the message id to continue from."""
         params, ckpt_dir = self.params, self.ckpt_dir
-        resume_meta_ok = params.resume and (ckpt_dir / "resume.json").exists()
+        rj = ckpt_dir / "resume.json"
+        resume_meta_ok = params.resume and rj.exists()
         if params.resume and not resume_meta_ok:
-            print(f"  ! resume: {ckpt_dir / 'resume.json'} not found; starting a fresh run")
+            print(f"  ! resume: {rj} not found; starting a fresh run")
         if not resume_meta_ok:
             _clear_checkpoint(ckpt_dir)  # fresh run: never inherit a previous job's shards
             for p in self.partial_dir.glob("*_until_*"):  # ... or its per-channel snapshots
                 p.unlink()
             return 0, 0
-        rj = ckpt_dir / "resume.json"
         meta = json.loads(rj.read_text(encoding="utf-8"))
         if (meta.get("channels") != params.channels
                 or meta.get("keyword", "") != params.keyword
                 or meta.get("date_min") != params.date_min.isoformat()
                 or meta.get("date_max") != params.date_max.isoformat()):
-            raise SystemExit("продолжение: resume.json не совпадает с каналами / словом / датами "
+            raise ScrapeError("продолжение: resume.json не совпадает с каналами / словом / датами "
                              "прерванного парсинга.")
         if not _shard_paths(ckpt_dir, "posts") and int(meta.get("t_index", 0)) > 0:
-            raise SystemExit(f"продолжение: в {ckpt_dir} нет файлов чекпоинта, "
+            raise ScrapeError(f"продолжение: в {ckpt_dir} нет файлов чекпоинта, "
                              f"а resume.json сообщает о {meta['t_index']} собранных постах "
                              f"— продолжить безопасно нельзя.")
         self.shard_index = _next_shard_index(ckpt_dir)
@@ -722,40 +717,24 @@ class _Run:
         # so a checkpoint costs O(batch) regardless of run size. Always parquet:
         # lossless and format-stable for a resume.
         wrote = False
-        if self.data:
-            pdf = pd.DataFrame(self.data)
-            # int64 + None would become float64 and corrupt the hash; keep a stable type
-            pdf["Author Access Hash"] = pd.array(
-                [r["Author Access Hash"] for r in self.data], dtype="Int64")
-            pdf["Topic ID"] = pd.array([r["Topic ID"] for r in self.data], dtype="Int64")
+        for rows, kind, int_cols in ((self.data, "posts", ("Author Access Hash", "Topic ID")),
+                                     (self.reactors, "reactors", ("Reactor Access Hash",))):
+            if not rows:
+                continue
+            df = pd.DataFrame(rows)
+            for col in int_cols:  # int64 + None would become float64 and corrupt the hash; keep a stable type
+                df[col] = pd.array([r[col] for r in rows], dtype="Int64")
             # whole or not at all (save_table): an OOM-kill mid-write leaves no half-written shard
-            save_table(pdf, ckpt_dir / f"posts_part_{self.shard_index:05}.parquet", "parquet")
-            self.data.clear()
-            wrote = True
-        if self.reactors:
-            rdf = pd.DataFrame(self.reactors)
-            # int64 + None would become float64 and corrupt the hash; keep a stable type
-            rdf["Reactor Access Hash"] = pd.array(
-                [r["Reactor Access Hash"] for r in self.reactors], dtype="Int64")
-            save_table(rdf, ckpt_dir / f"reactors_part_{self.shard_index:05}.parquet", "parquet")
-            self.reactors.clear()
+            save_table(df, ckpt_dir / f"{kind}_part_{self.shard_index:05}.parquet", "parquet")
+            rows.clear()
             wrote = True
         if wrote:
             self.shard_index += 1
         atomic_file.write(ckpt_dir / "resume.json", json.dumps({
-            "name": params.name,
+            **{field: getattr(params, field) for field in RESUMED},
             "channels": params.channels,
-            "keyword": params.keyword,
             "date_min": params.date_min.isoformat(),
             "date_max": params.date_max.isoformat(),
-            # the run's settings too, so a resume continues it exactly (see resume_params)
-            "account": params.account,
-            "chat_labels": params.chat_labels,
-            "extend": params.extend,
-            "max_messages": params.max_messages,
-            "with_comments": params.with_comments,
-            "with_reactors": params.with_reactors,
-            "with_participants": params.with_participants,
             "channel_index": channel_index,
             "last_id": last_id,
             "t_index": self.t_index,
@@ -779,7 +758,7 @@ def _date_frac(params: ScrapeParams, msg_date) -> float:
     span = (params.date_max - params.date_min).total_seconds()
     if span <= 0:
         return 1.0
-    return min(max((params.date_max - msg_date).total_seconds() / span, 0.0), 1.0)
+    return clamp01((params.date_max - msg_date).total_seconds() / span)
 
 
 async def _resolve_channel(client, ref: _ChannelRef, channel: str) -> tuple[_ChannelRef, str]:
@@ -879,8 +858,7 @@ async def _scrape_channel(client, run: _Run, channel: str, loop_start: float) ->
         id_span = id_hi - id_lo
         sess_start_id = run.last_id or id_hi  # last_id = resume cursor, else 0
         if params.on_progress is not None:  # before the first post: one may take minutes (reactors)
-            cf = (min(max((id_hi - run.last_id) / id_span, 0.0), 1.0)
-                  if id_span > 0 and run.last_id else 0.0)
+            cf = clamp01((id_hi - run.last_id) / id_span) if id_span > 0 and run.last_id else 0.0
             params.on_progress((i + cf) / n_channels, None, run.t_index)
         while True:
             try:
@@ -913,7 +891,7 @@ async def _scrape_channel(client, run: _Run, channel: str, loop_start: float) ->
                     now = time.monotonic() - run.started
                     chan_elapsed = time.monotonic() - loop_start  # sess_ids is per channel too
                     if id_span > 0:                                # current channel fraction
-                        cf = min(max((id_hi - message.id) / id_span, 0.0), 1.0)
+                        cf = clamp01((id_hi - message.id) / id_span)
                     else:
                         cf = _date_frac(params, message.date)     # probe failed: fall back
                     overall = (i + cf) / n_channels
@@ -927,7 +905,7 @@ async def _scrape_channel(client, run: _Run, channel: str, loop_start: float) ->
                     if run.printed_at is None or now - run.printed_at >= PRINT_EVERY:
                         run.printed_at = now
                         print(
-                            f"|{_progress_bar(overall)}| {overall * 100:5.1f}%  "
+                            f"|{progress_bar(overall)}| {overall * 100:5.1f}%  "
                             f"ch {i + 1}/{n_channels} ({cf * 100:3.0f}%) "
                             f"| {c_index:05} here / {run.t_index:05} total | id {message.id} | {date_str} "
                             f"| elapsed {format_duration(now)} | ETA {eta}"
@@ -1015,7 +993,7 @@ async def _scrape(creds: Credentials, params: ScrapeParams) -> None:
         previous = _previous_posts(params)
         owner = read_attrs(previous).get("owner_id") if previous else None
         if owner is not None and owner != params.owner_id:  # before any request: nothing is scraped
-            raise SystemExit(f"дособор: базу собирал другой аккаунт (ID {owner}) — дособирать нужно им же: "
+            raise ScrapeError(f"дособор: базу собирал другой аккаунт (ID {owner}) — дособирать нужно им же: "
                              "access hash в базе действуют только для собравшего аккаунта.")
     except BaseException:  # a stop lands in run(), which reports it like any interruption
         if watcher is not None:
@@ -1106,8 +1084,8 @@ def _keep_previous(params: ScrapeParams, replaced: list[Path], merged: list[Path
 def run(creds: Credentials, params: ScrapeParams) -> Path:
     from scraper.analysis import participants
 
-    partial_dir = params.out_dir / f"{params.name}_partial"
-    ckpt_dir = partial_dir / "checkpoint"
+    ckpt_dir = checkpoint_dir(params.out_dir, params.name)
+    partial_dir = ckpt_dir.parent
     rj = ckpt_dir / "resume.json"
     previous = _previous_posts(params)
     if params.extend and previous is None:
@@ -1115,7 +1093,7 @@ def run(creds: Credentials, params: ScrapeParams) -> Path:
     previous_attrs = read_attrs(previous) if previous else {}
     # the merged file keeps one keyword: a top-up with another one would mix two selections
     if previous and previous_attrs.get("keyword", "") != params.keyword:
-        raise SystemExit(f"дособор: фильтр по слову должен быть тем же, что у прошлого парсинга "
+        raise ScrapeError(f"дособор: фильтр по слову должен быть тем же, что у прошлого парсинга "
                          f"(«{previous_attrs.get('keyword', '')}»).")
     try:
         asyncio.run(_scrape(creds, params))
@@ -1127,7 +1105,7 @@ def run(creds: Credentials, params: ScrapeParams) -> Path:
         if rj.exists():
             print(f"\nCheckpoint saved ({rj}): run the scrape again with the same name "
                   "to continue it.\n")
-        raise SystemExit(1)
+        raise ScrapeInterrupted() from None
     # the requested window, not the saved posts' span: `verify` must check the whole of it
     # (a top-up's starts where the previous run's did: the overlap leaves no gap)
     window = {"date_min": params.date_min.date().isoformat(), "date_max": params.date_max.date().isoformat()}
@@ -1172,7 +1150,7 @@ def run(creds: Credentials, params: ScrapeParams) -> Path:
             p_path = participants(str(path), str(p_out),
                                   reactors=str(r_path) if r_path else "", fmt="parquet",
                                   owner_id=params.owner_id)
-        except SystemExit as exc:  # nothing to build (no comments, no reactors, ...)
+        except ScrapeError as exc:  # nothing to build (no comments, no reactors, ...)
             print(f"Participants: skipped ({exc})")
 
     if previous:

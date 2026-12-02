@@ -9,29 +9,21 @@ class SetPasswordFunc(TelethonFunction):
     """Set two-step verification password to accounts"""
 
     async def edit_2fa(self, session: TelegramClient, password: str, report):
-        async with self.storage.ainitialize_session(session):
-            me = await self.poll_me(session, report)
-            if me is None:
-                return
-
-            json_session = self.storage.jsessions_paths.get(self.storage.get_session_path(session))
+        async def act(me) -> str:
+            json_session = self.json_session(session)
             current_password = json_session.account.password if json_session else None
+            has_password = (await self.call(session, functions.account.GetPasswordRequest())).has_password
+            email_left = await two_step.set_password(session, current_password, password, has_password)
+            return "пароль изменён" + (" — ⚠️ но почта восстановления осталась" if email_left else "")
 
+        def keep():
+            # first: a later change needs the current one, and a re-import of its tdata too; the mark even if it fails
             try:
-                has_password = (await self.call(session, functions.account.GetPasswordRequest())).has_password
-                email_left = await two_step.set_password(session, current_password, password, has_password)
-            except Exception as err:
-                self.progress_failed()
-                await report(f"[{me.first_name}] пароль не изменён: {err}")
-            else:
+                tdata_import.remember_password(self.storage, session, password)
+            finally:
                 self.mark_done(session)
-                self.progress_ok()
-                await report(f"[{me.first_name}] пароль изменён"
-                             + (" — ⚠️ но почта восстановления осталась" if email_left else ""))
-                try:  # so a later change knows the current one, and a re-import of its tdata too
-                    tdata_import.remember_password(self.storage, session, password)
-                except Exception as err:
-                    await report(f"[{me.first_name}] пароль не сохранён: {err}")
+
+        await self.each_worker(session, report, act, "пароль не изменён", keep)
 
     async def run(self, password: str, report):
         await self.run_sequential(

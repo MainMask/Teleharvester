@@ -87,18 +87,11 @@ class ReportFunc(TelethonFunction):
             await self.gap()
             if stop is not None and stop.is_set():  # checked after the wait: a ⏹ during it counts
                 return True
-            async with self.storage.ainitialize_session(session):
-                me = await self.poll_me(session, report)
-                if me is None:
-                    self.progress_step()
-                    continue
-                try:
-                    await self.replay(session, peer, ids, comment, selections)
-                except Exception as err:
-                    self.progress_failed()
-                    await report(f"[{me.first_name}] ошибка: {err}")
-                else:
-                    self.progress_ok()
-                    await report(f"[{me.first_name}] жалоба отправлена.")
-                self.progress_step()
+
+            async def act(me, session=session) -> str:
+                await self.replay(session, peer, ids, comment, selections)
+                return "жалоба отправлена."
+
+            await self.each_worker(session, report, act, "ошибка")
+            self.progress_step()
         return False

@@ -1,5 +1,4 @@
 import asyncio
-import os
 import random
 from python_socks import ProxyError
 from telethon import events, types
@@ -38,6 +37,14 @@ STICKERS = 4  # the mode that asks for a sticker set
 # entity set, which never shrinks; a trigger listener runs for days, so past this many it
 # is dropped (the trigger's own chat is in the client's bounded cache from the same update).
 LISTENER_ENTITY_LIMIT = 50_000
+
+
+def trim_entities(session):
+    """A listening worker's entity set dropped once past LISTENER_ENTITY_LIMIT (workers: StringSession)."""
+    if len(session.session._entities) > LISTENER_ENTITY_LIMIT:
+        session.session._entities.clear()
+
+
 # A listening worker that loses its connection (a network outage, a dead proxy: Telethon gives
 # up after a few quick retries) tries again after this many seconds; the campaign goes on.
 LISTENER_RECONNECT_DELAY = 30
@@ -123,6 +130,15 @@ class Broadcast(TelethonFunction):
         if sticker_set:
             self.sticker_set = sticker_set.replace("https://t.me/addstickers/", "")
 
+    @classmethod
+    def over(cls, func: TelethonFunction, choice, mention_all, mention_mode, sticker_set, content) -> "Broadcast":
+        """A configured Broadcast over `func`'s delegated workers (the bot's job), stepping the job's progress."""
+        broadcast = cls(func.storage, func.settings)
+        broadcast.configure(choice, mention_all, mention_mode, sticker_set, content)
+        broadcast.sessions = list(func.sessions)
+        broadcast.progress = func.progress
+        return broadcast
+
     async def broadcast(self, session, peer, report, reply_to=None):
         users_ids = []
         admin_ids = []
@@ -173,13 +189,11 @@ class Broadcast(TelethonFunction):
             try:
                 await self._send(session, peer, content, report, reply_to=reply_to)
             except AccountLimited as err:
-                self.progress_failed()
-                await report(f"[{me.first_name}] лимит, остановка. {err}")
+                await self.report_failed(report, f"[{me.first_name}] лимит, остановка. {err}")
                 break
             except _CHAT_ERRORS as err:
                 # the chat itself refuses this account: leave it, retrying is pointless
-                self.progress_failed()
-                await report(f"[{me.first_name}] не удалось писать в чат, выхожу из него. {err}")
+                await self.report_failed(report, f"[{me.first_name}] не удалось писать в чат, выхожу из него. {err}")
 
                 try:
                     await session.delete_dialog(peer)
@@ -188,8 +202,7 @@ class Broadcast(TelethonFunction):
 
                 break
             except Exception as err:
-                self.progress_failed()
-                await report(f"[{me.first_name}] не отправлено: {err}")
+                await self.report_failed(report, f"[{me.first_name}] не отправлено: {err}")
 
                 errors += 1
 
@@ -201,8 +214,7 @@ class Broadcast(TelethonFunction):
                 errors = 0
                 count += 1
                 self.progress_step()
-                self.progress_ok()
-                await report(f"[{me.first_name}] отправлено, всего: {count}")
+                await self.report_ok(report, f"[{me.first_name}] отправлено, всего: {count}")
 
             # a pause between sends only; a break (limit / 3 errors) skips it, as does the last send
             if not (self.messages_count and count >= self.messages_count):
@@ -217,11 +229,10 @@ class Broadcast(TelethonFunction):
         # repeated trigger there would start a second loop and double the rate; it is ignored
         active = set()
         trigger = self.settings.trigger  # this run's (see __init__)
-        label = os.path.basename(self.storage.get_session_path(session) or "") or "worker"
+        label = self.worker_file(session) or "worker"
 
         async def handler(message: types.Message):
-            if len(session.session._entities) > LISTENER_ENTITY_LIMIT:  # workers: StringSession
-                session.session._entities.clear()
+            trim_entities(session)
 
             # an empty trigger would match every media message without a caption
             if trigger and message.raw_text == trigger:

@@ -12,8 +12,8 @@ from bot.callbacks import ChoiceCB, FunctionCB
 from bot.keyboards.common import cancel_kb, choice_kb, yes_no_kb
 from bot.keyboards.menu import open_kb
 from bot.routers._common import (SEND_MESSAGE_PROMPT, STALE_STEP, ask_again, back_answer, build_content, busy_step,
-                                 left_flow, read_text_document, require_post_link, require_text, resolve, stale_tap,
-                                 start_form, typed_channels)
+                                 left_flow, require_post_link, require_text, resolve, stale_tap,
+                                 sent_lines, start_form, typed_channels)
 from bot.routers.projects import views
 from bot.services.delegation import WorkerPool
 from bot.services.jobs import JobManager
@@ -327,7 +327,8 @@ async def message_input(
 
     if flow in VARIANTS_FLOWS and (message.document is not None
                                    and (message.document.file_name or "").lower().endswith(".txt")):
-        contents = await _read_variants(message)
+        lines = await sent_lines(message, MAX_VARIANTS_FILE, "ни одного варианта")  # a comment each
+        contents = lines and [RichContent(text=line) for line in lines]
     else:
         content = await build_content(message, album)
         contents = content and [content]
@@ -352,18 +353,6 @@ async def message_input(
                                 cleanup=cleanup)
     if started and flow == "chat":
         await message.answer(f"Отправьте триггер «{settings.trigger}» в чат. Остановить — кнопкой ⏹ Стоп выше.")
-
-
-async def _read_variants(message: Message) -> list | None:
-    """The .txt's variants, a comment each: its non-empty lines; None after asking for another file."""
-    text = await read_text_document(message, MAX_VARIANTS_FILE)
-    if text is None:
-        return None
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
-    if not lines:
-        await ask_again(message, "В файле нет ни одного варианта. Пришлите ещё раз:")
-        return None
-    return [RichContent(text=line) for line in lines]
 
 
 # ================= 🆕: its run, kept on disk while it goes on (modules/watch_state.py) =================

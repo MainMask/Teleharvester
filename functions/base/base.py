@@ -1,5 +1,6 @@
 import asyncio
 import itertools
+import os
 import random
 import re
 from urllib.parse import parse_qs, urlparse
@@ -16,6 +17,7 @@ from telethon.errors import (
 
 from modules.registry import menu_path
 from modules import batches, flood_quarantine, profile_done, restricted_workers
+from scraper.channels import TME_PREFIX
 from modules.account_limits import AccountLimited, SpamLimited  # here too: the functions import them from this module
 
 
@@ -25,7 +27,7 @@ def pick_seconds(pause) -> int:
 
 
 POST_LINK_HINT = "Нужна ссылка на пост: t.me/name/123 или t.me/c/…/123."
-_TME_LINK = re.compile(r"(?i)(?:https?://)?(?:www\.)?(?:t\.me|telegram\.(?:me|dog))/")  # a post's link starts so
+_TME_LINK = re.compile(rf"{TME_PREFIX}/")  # a post's link starts so
 
 SKIPPED = object()  # returned by a rotation action that skipped an item without any request
 # a channel's setup (📺, the warmup's), whose FloodWait is its method's alone, as a profile's (_benches)
@@ -53,8 +55,6 @@ class BaseFunction:
     rate_wait_limit = 300  # seconds; a longer wait means the account is exhausted
     max_rate_retries = 5   # consecutive rate-limit waits on one call before giving up
     progress = None        # the bot's Progress for the running job (the 📊 button); None outside a job
-    on_hold = []           # workers the bot keeps out of this run for now (the one the scraper runs
-                           # on, see WorkerPool.delegate): not gone, their people wait for them
     turn_gap = "worker_gap"  # the settings' pause between one worker's actions in run_in_turn
     frozen_too = False  # handed the frozen workers too (WorkerPool.delegate): the status check's only
 
@@ -87,6 +87,16 @@ class BaseFunction:
     def progress_failed(self):
         if self.progress is not None:
             self.progress.failed += 1
+
+    async def report_ok(self, report, text: str):
+        """An outcome counted ok (progress_ok) and its line reported."""
+        self.progress_ok()
+        await report(text)
+
+    async def report_failed(self, report, text: str):
+        """An outcome counted failed (progress_failed) and its line reported."""
+        self.progress_failed()
+        await report(text)
 
     @staticmethod
     def parse_message_link(link):
@@ -303,9 +313,17 @@ class BaseFunction:
 
         return results
 
+    def worker_file(self, session) -> str:
+        """The worker's session file name: its key in the outreach logs; "" for one no longer here."""
+        return os.path.basename(self.storage.get_session_path(session) or "")
+
+    def json_session(self, session):
+        """The worker's .jsession; None for a .session worker or one no longer here."""
+        return self.storage.jsessions_paths.get(self.storage.get_session_path(session))
+
     def worker_id(self, session):
         """The worker's Telegram user id from its .jsession (no request); None if unknown."""
-        js = self.storage.jsessions_paths.get(self.storage.get_session_path(session))
+        js = self.json_session(session)
         return js.account.account.user_id if js is not None else None
 
     def drop_restricted(self) -> int:
@@ -313,10 +331,10 @@ class BaseFunction:
         restricted; returns how many were left out. Until the admin releases its contacts
         (stats/released.json) one goes on hold: its people wait. A released one is out for
         good, on hold too: its people go to the other workers."""
-        excluded = set(restricted_workers.load())
+        excluded = restricted_workers.load()
         if not excluded:
             return 0
-        released = set(restricted_workers.load_released())
+        released = restricted_workers.load_released()
         path = self.storage.get_session_path
         out = [s for s in self.sessions if path(s) in excluded]
         gone = [s for s in self.on_hold if path(s) in excluded and path(s) in released]
@@ -342,7 +360,7 @@ class BaseFunction:
         until = [s for date, sessions in blocks.items() if date not in FOR_GOOD for s in sessions]
         if until:
             self.sessions = [s for s in self.sessions if s not in until]
-            self.on_hold = self.on_hold + until  # a new list: on_hold defaults to a class attribute
+            self.on_hold += until
             await report(f"Пропущено воркеров, ограниченных до даты: {len(until)}")
 
         if dropped := self.drop_restricted():

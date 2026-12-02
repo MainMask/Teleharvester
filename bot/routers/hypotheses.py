@@ -133,14 +133,20 @@ def noted(note: str, text: str) -> str:
     return f"{html.escape(note)}\n\n{text}" if note else text
 
 
-async def _show(message: Message, edit: bool, pool: WorkerPool, project: int, note: str = ""):
+async def show_state(message: Message, edit: bool, screen: str, project: int, view, note: str = ""):
+    """A screen of the outreach state (`view()`: its (text, markup), read off the loop) under `note`; the state's file
+    edited by hand: said, never rewritten (its hypotheses would be lost)."""
     try:
-        text, markup = await asyncio.to_thread(_view, pool.storage.home, project)
-    except ValueError as err:  # edited by hand: said, never rewritten (its hypotheses would be lost)
-        text = (f"{screens.title_line(HYPOTHESES, screens.project_name(project))}\n\n⚠️ {outreach.STATE_NAME} не "
+        text, markup = await asyncio.to_thread(view)
+    except ValueError as err:
+        text = (f"{screens.title_line(screen, screens.project_name(project))}\n\n⚠️ {outreach.STATE_NAME} не "
                 f"читается ({html.escape(str(err))}) — исправьте или удалите его.")
-        markup = screen_kb(HYPOTHESES, project)
+        markup = screen_kb(screen, project)
     await screens.send(message, edit)(noted(note, text), parse_mode="HTML", reply_markup=markup)
+
+
+async def _show(message: Message, edit: bool, pool: WorkerPool, project: int, note: str = ""):
+    await show_state(message, edit, HYPOTHESES, project, lambda: _view(pool.storage.home, project), note)
 
 
 @screens.view(HYPOTHESES)

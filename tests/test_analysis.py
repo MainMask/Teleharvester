@@ -26,6 +26,7 @@ from scraper.analysis import (
     sample,
 )
 from scraper.datafiles import read_table, save_table
+from scraper.errors import ScrapeError
 
 from fakes import Callback, Message, State, button_texts
 
@@ -48,7 +49,7 @@ def test_combine_tolerates_truncated_comments_list(tmp_path):
 
 def test_combine_errors_on_empty_inputs(tmp_path):
     pd.DataFrame().to_parquet(tmp_path / "empty.parquet")
-    with pytest.raises(SystemExit):
+    with pytest.raises(ScrapeError):
         combine(str(tmp_path / "*.parquet"), str(tmp_path / "out.parquet"), ["Group", "Message ID"])
 
 
@@ -69,7 +70,7 @@ def test_combine_folder_skips_non_post_files(tmp_path, capsys):
 
 def test_combine_only_non_post_files_says_so(tmp_path):
     pd.DataFrame([{"ID": 8, "Total": 1}]).to_parquet(tmp_path / "T_participants.parquet")
-    with pytest.raises(SystemExit, match="Не найдено непустых файлов постов"):
+    with pytest.raises(ScrapeError, match="Не найдено непустых файлов постов"):
         combine(str(tmp_path / "T_participants.parquet"), str(tmp_path / "u.parquet"),
                 ["Group", "Message ID"])
 
@@ -133,7 +134,7 @@ def test_explode_comments_errors_when_empty(tmp_path):
     pd.DataFrame({"Group": ["@c1"], "Message ID": [10], "Comments List": ["[]"]}).to_parquet(
         tmp_path / "posts.parquet"
     )
-    with pytest.raises(SystemExit):
+    with pytest.raises(ScrapeError):
         explode_comments(str(tmp_path / "posts.parquet"), str(tmp_path / "out.parquet"))
 
 
@@ -179,7 +180,7 @@ def test_sibling_reactors_matches_dated_names(tmp_path):
 
 def test_participants_errors_when_nobody(tmp_path):
     pd.DataFrame({"Comments List": ["[]"]}).to_parquet(tmp_path / "posts.parquet")
-    with pytest.raises(SystemExit):
+    with pytest.raises(ScrapeError):
         participants(str(tmp_path / "posts.parquet"), str(tmp_path / "out.parquet"))
 
 
@@ -194,7 +195,7 @@ def test_participants_leaves_out_the_scraping_account(tmp_path):
 
 def test_participants_writes_no_empty_base(tmp_path):
     # the only commenter is the scraping account: nobody is left to mail
-    with pytest.raises(SystemExit, match="access hash"):
+    with pytest.raises(ScrapeError, match="access hash"):
         participants(str(_posts_with_comments(tmp_path)), str(tmp_path / "people"), owner_id=5)
     assert not list(tmp_path.glob("people*"))
 
@@ -295,7 +296,7 @@ def test_sample_larger_than_data_returns_all_rows(tmp_path, capsys):
 
 def test_sample_nothing_left_after_min_length(tmp_path):
     pd.DataFrame({"Content": ["short"], "Group": ["@a"]}).to_parquet(tmp_path / "in.parquet")
-    with pytest.raises(SystemExit, match="длиннее"):
+    with pytest.raises(ScrapeError, match="длиннее"):
         sample(str(tmp_path / "in.parquet"), str(tmp_path / "s"), "Content", "Group", 10, 20)
 
 
@@ -328,7 +329,7 @@ def test_sample_and_filter_keep_excel_truncated_comments_list(tmp_path):
 
 def test_filter_rejects_keyword_matching_a_column(tmp_path):
     pd.DataFrame({"Content": ["about Media"], "Media": [True]}).to_parquet(tmp_path / "in.parquet")
-    with pytest.raises(SystemExit, match="Media"):
+    with pytest.raises(ScrapeError, match="Media"):
         filter_keywords(str(tmp_path / "in.parquet"), str(tmp_path / "f"), "Content", ["Media"], 10)
 
 
@@ -505,7 +506,7 @@ class TestAnalysisBadInputReported:
         m = Message(missing)
         manager = JobManager()
         state = State({"tool": "combine", "only_project": "P"})
-        asyncio.run(scraping.analysis.analysis_file_text(m, state, manager))  # must not raise SystemExit
+        asyncio.run(scraping.analysis.analysis_file_text(m, state, manager))  # must not raise
 
         assert any("Ошибка" in r and "Нет файлов по шаблону" in r for r in m.texts)
         assert manager.active is False  # slot released on the error path

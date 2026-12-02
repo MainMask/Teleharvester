@@ -20,6 +20,9 @@ class TelethonFunction(BaseFunction):
         self.settings = settings
 
         self.sessions: List[TelegramClient] = storage.sessions
+        # workers the bot keeps out of this run for now (the one the scraper runs on, see WorkerPool.delegate): not
+        # gone, their people wait for them
+        self.on_hold: List[TelegramClient] = []
 
     def daily_limited(self, session, key, counter, what: str, warmed_only: bool = False) -> str | None:
         """Why the worker does no more of it today (`what`: "ЛС", "контактов", "инвайтов"), or None: its daily cap
@@ -81,8 +84,7 @@ class TelethonFunction(BaseFunction):
         try:
             return await self.get_me(session)
         except Exception as err:
-            self.progress_failed()
-            await report(f"не удалось опросить воркера: {err}")
+            await self.report_failed(report, f"не удалось опросить воркера: {err}")
             return None
 
     async def resolve_chat(self, session, peer):
@@ -110,9 +112,10 @@ class TelethonFunction(BaseFunction):
             raise ValueError("у канала нет чата обсуждения")
         return chat, comment
 
-    async def each_worker(self, session, report, act, failed: str) -> bool:
+    async def each_worker(self, session, report, act, failed: str, keep=None) -> bool:
         """await act(me) on one worker, once it is polled, reported under its name: the text act returns, or `failed:
-        <error>`; True if it went through."""
+        <error>`; True if it went through. keep(): what was done noted here (the .jsession, the ledger) — before the
+        report and the release, which a ⏹ may cut short; its error told with the rest, not taken for act's."""
         async with self.storage.ainitialize_session(session):
             me = await self.poll_me(session, report)
             if me is None:
@@ -121,14 +124,17 @@ class TelethonFunction(BaseFunction):
             try:
                 done = await act(me)
             except Exception as err:
-                self.progress_failed()
-                await report(f"[{me.first_name}] {failed}: {err}")
+                await self.report_failed(report, f"[{me.first_name}] {failed}: {err}")
                 return False
-            self.progress_ok()
-            await report(f"[{me.first_name}] {done}")
+            if keep is not None:
+                try:
+                    keep()
+                except Exception as err:
+                    done += f" — ⚠️ но не сохранено: {err}"
+            await self.report_ok(report, f"[{me.first_name}] {done}")
             return True
 
-    async def request_each(self, session, report, make_request, done: str, failed: str) -> bool:
+    async def request_each(self, session, report, make_request, done: str, failed: str, keep=None) -> bool:
         """One request on one worker (each_worker) — make_request(), called once the worker is polled (a worker
         skipped takes no value picked from a list; a coroutine function's is awaited: it may read the worker first)."""
         async def act(me) -> str:
@@ -136,7 +142,7 @@ class TelethonFunction(BaseFunction):
             await self.call(session, await request if inspect.isawaitable(request) else request)
             return done
 
-        return await self.each_worker(session, report, act, failed)
+        return await self.each_worker(session, report, act, failed, keep)
 
     def mark_done(self, session, value=None, classname=None, path=None):
         """Note that this function — or `classname`'s, done by another (the warmup) — has changed the worker (to

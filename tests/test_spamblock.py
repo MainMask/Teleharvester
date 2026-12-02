@@ -211,7 +211,7 @@ class TestSpamBlockUnusableWorkers:
 
         self._run(self._storage(tmp_path, [s]))
 
-        assert restricted_workers.load() == []
+        assert restricted_workers.load() == set()
         assert restricted_workers.load_status() == {"sessions/a.jsession": "active"}
 
     def test_dead_session_moves_to_inactive(self, monkeypatch, tmp_path):
@@ -290,18 +290,18 @@ class TestSpamBlockUnusableWorkers:
         storage = self._storage(tmp_path, [s])
 
         msgs = self._run(storage)
-        assert restricted_workers.load() == ["sessions/a.jsession"]
+        assert restricted_workers.load() == {"sessions/a.jsession"}
         assert storage.sessions == [s]  # stays in sessions/
         assert "restricted" in batches._load()["accounts"]["42"]  # the day it was, for its batch's numbers
         assert "⛔ @C1 — ограничен бессрочно, его контакты (2) переданы другим воркерам" in msgs  # no .jsession: shared
 
         s.me = RuntimeError("network")  # a failed check keeps the entry
         self._run(storage)
-        assert restricted_workers.load() == ["sessions/a.jsession"]
+        assert restricted_workers.load() == {"sessions/a.jsession"}
 
         s.me, s.reply = True, "Good news, no limits are currently applied."
         self._run(storage)
-        assert restricted_workers.load() == []
+        assert restricted_workers.load() == set()
 
     def test_report_is_grouped_working_first(self, monkeypatch, tmp_path):
         monkeypatch.chdir(tmp_path)
@@ -407,7 +407,7 @@ def test_a_frozen_worker_is_told_with_its_dates_and_kept_as_permanently_restrict
     _, msgs, blocks = _frozen_scan(monkeypatch, tmp_path, [worker])
 
     assert msgs == [FROZEN_LINE] and blocks == {"frozen": [worker]}
-    assert restricted_workers.load() == [worker.path]  # out of the work, its proxy for the restricted list's
+    assert restricted_workers.load() == {worker.path}  # out of the work, its proxy for the restricted list's
     status = restricted_workers.load_status()
     assert status == {worker.path: "frozen:20.12.2026"}
     assert restricted_workers.classify(worker.path, {worker.path}, status) == (2, "🥶 заморожен, удаление 20.12.2026")
@@ -465,7 +465,7 @@ def test_a_worker_unfrozen_is_back_in_the_work_and_ramped(monkeypatch, tmp_path)
 
     worker.reply, worker.frozen = "Good news, no limits are currently applied.", {}
     asyncio.run(fn.run(collect()[1]))
-    assert restricted_workers.load() == [] and restricted_workers.load_status() == {worker.path: "active"}
+    assert restricted_workers.load() == set() and restricted_workers.load_status() == {worker.path: "active"}
     assert restarted == ["1"]
 
 
@@ -489,7 +489,7 @@ def test_a_frozen_worker_whose_config_is_not_read_stays_frozen(monkeypatch, tmp_
     msgs, report = collect()
     asyncio.run(fn.run(report))
     assert msgs == ["✅ @w2 — без ограничений", "⚠️ @w1 — заморожен, проверить не удалось: config timed out"]
-    assert restricted_workers.load() == [frozen.path]  # never found frozen: read by its reply, as before
+    assert restricted_workers.load() == {frozen.path}  # never found frozen: read by its reply, as before
     assert restricted_workers.load_status() == {frozen.path: "frozen:20.12.2026", clean.path: "active"}
     assert restarted == []
 
@@ -561,7 +561,7 @@ def test_a_worker_a_job_finds_frozen_is_out_of_every_job_at_once(monkeypatch, tm
 
     with pytest.raises(SpamLimited, match="заморожен"):
         asyncio.run(fn.safe_call(join, worker))
-    assert restricted_workers.load() == [worker.path]
+    assert restricted_workers.load() == {worker.path}
     assert restricted_workers.load_status() == {worker.path: "frozen:20.12.2026"}
     assert "frozen" in json.load(open(batches.PATH, encoding="utf-8"))["accounts"]["1"]
 

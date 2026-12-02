@@ -6,11 +6,10 @@ import os
 from datetime import datetime, timedelta, timezone
 
 from modules import parquet_db, profile_done, scraped_files, stop_list
-from scraper.datafiles import FORMULA_START
+from scraper.datafiles import TIME_FORMAT, as_text
 
 WHOLE = "whole"  # the mailing's and the contacts' choice of it, in place of a file's path
 EXPORT_COLUMNS = ("user_id", "access_hash", "owner_id", "username", "name", "phone", "premium")
-TIME_FORMAT = "%Y-%m-%d %H:%M:%S"  # a base's Last Active, in UTC (scraper/members.py, scraper/analysis.py)
 
 
 def sources(name: str) -> list[tuple[str, str]]:
@@ -133,8 +132,7 @@ def export(name: str, path: str) -> int:
             if isinstance(person, dict):
                 row = {column: "" if person.get(column) is None else person[column] for column in EXPORT_COLUMNS}
                 # a name is anyone's own, typed in Telegram: «=HYPERLINK(…)» must open as text, not run (CSV injection)
-                if str(row["name"]).startswith(FORMULA_START):
-                    row["name"] = f"'{row['name']}"
+                row["name"] = as_text(row["name"])
                 writer.writerow(row)
             elif stop_list.username_key(person):
                 writer.writerow({"username": person})

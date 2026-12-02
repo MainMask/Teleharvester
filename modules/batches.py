@@ -58,10 +58,17 @@ def add_batch(name: str, price: float | None):
 
 def tag(user_id, batch: str):
     """The account is the batch's; a death or a restriction kept for it before (an account added again) is dropped."""
-    if user_id is None:
+    tag_all([user_id], batch)
+
+
+def tag_all(user_ids, batch: str):
+    """tag's, of several accounts: the file written once."""
+    keys = [str(user_id) for user_id in user_ids if user_id is not None]
+    if not keys:
         return
     data = _load()
-    data["accounts"][str(user_id)] = {"batch": batch}
+    for key in keys:
+        data["accounts"][key] = {"batch": batch}
     json_file.save(PATH, data)
 
 
@@ -142,7 +149,7 @@ def report(now: datetime | None = None) -> list[dict]:
     live workers on a pause of the mailing, `spans`: {days: (working then, of those added that long ago)}), the most
     recently added first."""
     now = now or datetime.now()
-    data, forever, sends, paused = _load(), set(restricted_workers.load()), _sends_by_worker(now), _paused()
+    data, forever, sends, paused = _load(), restricted_workers.load(), _sends_by_worker(now), _paused()
     frozen = restricted_workers.frozen_paths()
     groups = defaultdict(list)
     for account in _accounts():

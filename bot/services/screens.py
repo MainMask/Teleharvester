@@ -39,7 +39,7 @@ def send(message, edit: bool):
     return message.edit_text if edit else message.answer
 
 
-def _project(matches) -> projects.Project | None:
+def find_project(matches) -> projects.Project | None:
     """The first project `matches(project)`; None if there is none or its file can't be read."""
     try:
         return next((project for project in projects.load() if matches(project)), None)
@@ -49,20 +49,20 @@ def _project(matches) -> projects.Project | None:
 
 def project_name(project_id: int) -> str:
     """The project's name; "" if it is gone or its file can't be read (the screen then goes without it)."""
-    project = _project(lambda p: p.id == project_id)
+    project = find_project(lambda p: p.id == project_id)
     return project.name if project else ""
 
 
 def project_label(project_id: int) -> str:
     """The project as notifications name it, its icon and its name — "🦊 GreenBase" —; "📁 <its id>" if it is gone or
     its file can't be read."""
-    project = _project(lambda p: p.id == project_id)
+    project = find_project(lambda p: p.id == project_id)
     return f"{project.icon} {project.name}" if project else f"{projects.DEFAULT_ICON} {project_id}"
 
 
 def _icon(name: str) -> str:
     """The icon of the project named so; 📁 if it is gone or its file can't be read."""
-    project = _project(lambda p: p.name == name)
+    project = find_project(lambda p: p.name == name)
     return project.icon if project else projects.DEFAULT_ICON
 
 

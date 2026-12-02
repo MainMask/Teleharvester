@@ -3,12 +3,11 @@ import asyncio
 
 from telethon import events, types
 from telethon.errors import UserAlreadyParticipantError
-from telethon.tl.functions.messages import ImportChatInviteRequest
-from telethon.tl.functions.channels import JoinChannelRequest
-from telethon.tl.functions.channels import GetFullChannelRequest
+from telethon.tl.functions.channels import GetFullChannelRequest, JoinChannelRequest
 
 from functions.base import TelethonFunction
 from functions.base.base import AccountLimited
+from functions import inviting  # the module, not its *Func: discover() takes those once
 from scraper.channels import channel_slug
 
 CAPTCHA_WAIT = 30  # seconds a worker waits for a captcha after joining
@@ -19,31 +18,15 @@ class JoinerFunc(TelethonFunction):
 
     async def join(self, session, link, index, mode, report) -> bool:
         """True if the worker is in the chat now (`mode` "2": the channel's comments group); else reports why."""
-        # channel_slug: the scraper's parser, which drops a trailing "/", a ?query and a post id
-        slug = channel_slug(link)
-
-        if mode == "1":
-            try:
-                if not slug.startswith("+"):  # an invite's slug is "+<hash>"
-                    updates = await self.call(session, JoinChannelRequest("@" + slug))
-                else:
-                    updates = await self.call(session, ImportChatInviteRequest(slug[1:]))
-            except UserAlreadyParticipantError:  # only an invite raises it: the worker is in the chat already
-                return True
-            except AccountLimited as error:
-                await report(f"[!] [воркер {index + 1}] лимит: {error}")
-                return False
-            except Exception as error:
-                await report(f"[!] [воркер {index + 1}] {error}")
-                return False
-            if isinstance(updates, types.messages.ChatInviteJoinResultWebView):
-                await report(f"[!] [воркер {index + 1}] чат требует подтверждения вступления в web-app бота")
-                return False
-            return True
-
-        elif mode == "2":
-            try:
-                full = await self.call(session, GetFullChannelRequest("@" + slug))
+        try:
+            if mode == "1":
+                updates = await self.call(session, inviting.InvitingFunc.join_request(link))
+                if isinstance(updates, types.messages.ChatInviteJoinResultWebView):
+                    await report(f"[!] [воркер {index + 1}] чат требует подтверждения вступления в web-app бота")
+                    return False
+            else:  # "2"
+                # channel_slug: the scraper's parser, which drops a trailing "/", a ?query and a post id
+                full = await self.call(session, GetFullChannelRequest("@" + channel_slug(link)))
                 linked_id = full.full_chat.linked_chat_id
 
                 if not linked_id:
@@ -57,13 +40,15 @@ class JoinerFunc(TelethonFunction):
                     return False
 
                 await self.call(session, JoinChannelRequest(chat))
-            except AccountLimited as error:
-                await report(f"[!] [воркер {index + 1}] лимит: {error}")
-                return False
-            except Exception as error:
-                await report(f"[!] [воркер {index + 1}] {error}")
-                return False
+        except UserAlreadyParticipantError:  # only an invite raises it: the worker is in the chat already
             return True
+        except AccountLimited as error:
+            await report(f"[!] [воркер {index + 1}] лимит: {error}")
+            return False
+        except Exception as error:
+            await report(f"[!] [воркер {index + 1}] {error}")
+            return False
+        return True
 
     async def join_with_captcha(self, session, link, index, mode, report):
         """Join, then wait up to CAPTCHA_WAIT for a captcha and click it."""

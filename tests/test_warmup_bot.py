@@ -135,7 +135,7 @@ def test_deleting_skips_the_busy_and_drops_the_state_of_the_rest():
     assert len(deleted) == 1 and [why for _, why in failed] == [
         "занят задачей или незавершённым парсингом — удалите после их окончания"]
     assert not os.path.exists(a) and os.path.exists(b) and storage.forgotten == [a]
-    assert restricted_workers.load() == [b] and warmup.load_state() == {}
+    assert restricted_workers.load() == {b} and warmup.load_state() == {}
 
 
 def test_deleting_a_dead_account_drops_its_warmup_kept_by_its_user_id():

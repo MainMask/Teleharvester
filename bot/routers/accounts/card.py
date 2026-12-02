@@ -17,7 +17,7 @@ from bot.routers._common import PERSONAL_BUSY, confirm_late
 from bot.services import login as logins
 from bot.services import lists, screens
 from bot.services.screens import head
-from bot.services.delegation import WorkerPool, borrow
+from bot.services.delegation import Interrupted, WorkerPool, borrow
 from modules import (account_age, account_limits, flood_quarantine, login as sign_in, outreach, paused_workers,
                      profile_done, restricted_workers, scraped_files)
 from modules.registry import ACCOUNT_LIST, menu_path
@@ -130,21 +130,18 @@ async def _codes(pool: WorkerPool, account, key: str) -> tuple[str, object]:
         return f"⏳ {html.escape(account.label)} занят парсингом — коды после его окончания.", keyboard
     try:
         codes = await logins.fetch_codes(pool, account.client, account.path)
+    except Interrupted:  # a job's end released this account mid-read
+        return f"⚠️ {html.escape(account.label)}: соединение прервано — нажмите 🔄.", keyboard
     except Exception as err:  # a dead proxy, a logged-out session: a timeout has no text
         why = html.escape(str(err) or type(err).__name__)
         return f"⚠️ {html.escape(account.label)}: не удалось подключиться ({why}).", keyboard
-    except asyncio.CancelledError:
-        if asyncio.current_task().cancelling():  # the bot is stopping
-            raise
-        # a job's end released this account mid-read: Telethon cancels a disconnected client's requests
-        return f"⚠️ {html.escape(account.label)}: соединение прервано — нажмите 🔄.", keyboard
     return _codes_text(account, codes, datetime.now(timezone.utc)), keyboard
 
 
 def _receivers(pool: WorkerPool, path: str) -> list:
     """The workers that may get the age check's message: free (no job, auto-reply, code read or scrape uses them),
     working by the last @SpamBot check, not the account checked."""
-    forever, status = set(restricted_workers.load()), restricted_workers.load_status()
+    forever, status = restricted_workers.load(), restricted_workers.load_status()
     return [client for client in pool.workers if (other := pool.storage.get_session_path(client)) != path
             and not pool.busy(other) and not pool.scraped(other)
             and restricted_workers.classify(other, forever, status)[0] == 0]
@@ -157,6 +154,8 @@ async def _ask_month(pool: WorkerPool, account, user_id: int) -> str | None:
         path = pool.storage.get_session_path(receiver)
         try:
             me = await borrow(pool, receiver, path, receiver.get_me, sign_in.FETCH_TIMEOUT)  # one dead: the next soon
+        except Interrupted:  # a job's end released it: the check is cut, as the account's own release
+            raise
         except Exception:  # a dead proxy, a dropped key: the next one
             continue
         if me is None:  # banned or logged out (Telethon's None)
@@ -177,13 +176,11 @@ async def _age(pool: WorkerPool, account, key: str) -> tuple[str, object]:
         month = await _ask_month(pool, account, pool.storage.jsessions_paths[account.path].account.account.user_id)
     except LookupError as err:
         return str(err), keyboard
+    except Interrupted:
+        return f"⚠️ {label}: соединение прервано — попробуйте ещё раз.", keyboard
     except Exception as err:  # a dead proxy, a restricted sender (PEER_FLOOD): a timeout has no text
         why = html.escape(str(err) or type(err).__name__)
         return f"⚠️ {label}: не удалось узнать возраст ({why}).", keyboard
-    except asyncio.CancelledError:
-        if asyncio.current_task().cancelling():  # the bot is stopping
-            raise
-        return f"⚠️ {label}: соединение прервано — попробуйте ещё раз.", keyboard
     if account_age.month_date(month) is None:
         return f"⚠️ {label}: Telegram не показал месяц регистрации.", keyboard
     pool.storage.remember_registration_month(account.client, month)

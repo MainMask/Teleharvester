@@ -17,6 +17,7 @@ from bot.keyboards.menu import screen_kb
 from bot.services import screens
 from bot.services.delegation import WorkerPool
 from bot.services.workspaces import Workspace
+from functions.spamblock import worker_name
 from modules import inbox, outreach
 from modules.registry import FUNNEL, INBOX
 
@@ -32,8 +33,7 @@ OWN_BUTTONS = (("✍️ N", "ответить от воркера, которо�
 
 
 def worker_label(pool: WorkerPool, worker: str) -> str:
-    username = pool.storage.usernames.get(os.path.join(pool.storage.directory, worker))
-    return f"@{username}" if username else worker
+    return worker_name(pool.storage, os.path.join(pool.storage.directory, worker))
 
 
 def _view(pool: WorkerPool, project: int, queue: list[dict]) -> tuple[str, InlineKeyboardMarkup]:

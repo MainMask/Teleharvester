@@ -8,7 +8,7 @@ import pytest
 
 from bot.callbacks import ChoiceCB, FunctionCB
 from bot.keyboards.common import cancel_kb
-from bot.routers import chat_broadcasts as broadcasts
+from bot.routers import _common, chat_broadcasts as broadcasts
 from bot.states import ChatPost
 from modules import projects, watch_state
 from modules.rich_message import RichContent
@@ -214,7 +214,7 @@ def test_a_txt_on_the_message_step_is_the_comments_variants(monkeypatch):
 
     async def read(message, max_size):
         return message.document.text
-    monkeypatch.setattr(broadcasts, "read_text_document", read)
+    monkeypatch.setattr(_common, "read_text_document", read)  # sent_lines' read
 
     state = State({"flow": "comments", "link": "https://t.me/c/1/2", "messages_count": 1})
     empty = Message(document=ns(file_name="v.TXT", text=" \n\n"))

@@ -176,7 +176,7 @@ async def _run_analysis(message: Message, analyses: JobManager, tool: str, path,
             await message.answer(text, parse_mode="HTML")
             await common.to_collect(message, f"✅ Готово: {label}", analyses)
             return
-    except (Exception, SystemExit) as err:  # scraper.analysis raises SystemExit on bad input
+    except Exception as err:  # bad input among them (ScrapeError)
         await common.to_collect(message, f"⚠️ Ошибка: {err}", analyses)
         return
     finally:

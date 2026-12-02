@@ -3,7 +3,7 @@ from telethon.tl.functions.users import GetFullUserRequest
 from telethon.tl.types import InputUserSelf
 from modules import profile_done
 from functions.base import TelethonFunction
-from functions.set_personal_channel import bio_limit, bio_with, channel_in_bio, cut_note
+from functions.set_personal_channel import bio_keeping, bio_limit, channel_in_bio
 
 
 class ChangeBioFunc(TelethonFunction):
@@ -21,13 +21,11 @@ class ChangeBioFunc(TelethonFunction):
             if bios is not None:  # picked once it is read: a worker skipped takes no bio from the others
                 bio = profile_done.pick_fresh(bios, taken)  # one no other worker has, while there is one
                 taken.append(bio)
-            username, limit = channel_in_bio(profile), bio_limit(profile.users[0])
-            await self.call(session, UpdateProfileRequest(about=bio_with(bio, username, None, limit) if username
-                                                          else bio))
-            return "bio изменено" + (cut_note(bio, username, limit) if username else "")
+            text, note = bio_keeping(bio, channel_in_bio(profile), bio_limit(profile.users[0]))
+            await self.call(session, UpdateProfileRequest(about=text))
+            return "bio изменено" + note
 
-        if await self.each_worker(session, report, act, "bio не изменено"):
-            self.mark_done(session, bio)
+        await self.each_worker(session, report, act, "bio не изменено", lambda: self.mark_done(session, bio))
 
     async def run(self, report, bio=None, bios=None):
         taken = profile_done.used(type(self).__name__)

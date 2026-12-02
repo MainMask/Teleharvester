@@ -21,7 +21,7 @@ from bot.routers._common import (MAX_MESSAGE, NO_PROXY_ASK, TWO_FA, ask_again, b
                                  delete_quietly, download, fit_lines, no_proxy_kb, start_form, typed_batch)
 from bot.routers.accounts.proxies import rebalance_now
 from bot.services.delegation import WorkerPool
-from bot.services.screens import fold, head
+from bot.services.screens import fold, head, send
 from bot.services.jobs import JobManager, busy
 from bot.states import ImportFiles
 from modules import batches, login, profile_done, projects, session_import, tdata_import
@@ -76,7 +76,7 @@ async def _ask_files(message: Message, state: FSMContext, batch: str | None, pri
     """The files asked; `edit`: in the batch's question's place (its ⏭), else a new message."""
     await state.set_state(ImportFiles.files)
     await state.update_data(batch=batch)
-    await (message.edit_text if edit else message.answer)(
+    await send(message, edit)(
         f"{head(title('files'))}{batch_label(batch, price) if batch else ''} {FILES_ASK}",
         parse_mode="HTML", reply_markup=cancel_kb(ImportFiles.files))
 
@@ -104,11 +104,10 @@ def _tag(pool: WorkerPool, batch: str | None, paths: list[str]):
     """The new workers `paths` are the batch's (modules/batches.py); a failure there never fails the import."""
     if not batch:
         return
-    for path in paths:
-        try:
-            batches.tag(profile_done.worker_key(pool.storage, path), batch)
-        except OSError:
-            pass
+    try:
+        batches.tag_all([profile_done.worker_key(pool.storage, path) for path in paths], batch)
+    except OSError:
+        pass
 
 
 async def _received(message: Message, album) -> dict[str, bytes]:

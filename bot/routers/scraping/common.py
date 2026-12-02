@@ -3,7 +3,6 @@ verify (verify.py): the account a job runs on (a worker or a personal account, p
 never a worker), with its own client, in its own job slot (`scrapes`), so it never drives the worker
 pool nor holds up the other tasks; the check of the typed chats' names on that account; the slot with
 its ⏹; the result files sent back. The analysis of the files (analysis.py) has a slot of its own."""
-import asyncio
 import html
 import os
 
@@ -14,7 +13,8 @@ from aiogram.types import CallbackQuery, FSInputFile, Message
 from bot.callbacks import ChoiceCB
 from bot.keyboards.common import cancel_kb, choice_kb, page_of, paged_kb
 from bot.keyboards.menu import back_kb
-from bot.routers._common import PERSONAL_BUSY, ask_again, pick_from, require_text, send_chunked, stale_tap
+from bot.routers._common import (PERSONAL_BUSY, ask_again, delete_quietly, pick_from, require_text, send_chunked,
+                                 stale_tap)
 from bot.services import scraping
 from bot.services.delegation import WorkerPool, borrow
 from bot.services.jobs import JobManager, busy
@@ -24,6 +24,7 @@ from modules import projects, scraped_files
 from modules.registry import ADD, COLLECT, menu_path, title
 from modules.scraper_creds import find_account, scrape_accounts
 from scraper.channels import CHAT_LOOKUP_TIMEOUT, LONG, chat_block, chat_label, finished, lookup_on
+from scraper.errors import ScrapeError
 from scraper.scrape import parse_date
 
 router = Router()
@@ -192,21 +193,13 @@ async def lookup(message: Message, pool: WorkerPool, personal, path: str, chats:
     try:
         infos = await borrow(pool, account.client, path, lambda: lookup_on(account.client, chats),
                              CHAT_LOOKUP_TIMEOUT)
-    except (Exception, SystemExit, asyncio.CancelledError) as err:  # SystemExit: a logged-out session
-        if isinstance(err, asyncio.CancelledError) and asyncio.current_task().cancelling():
-            raise  # the bot is stopping
-        # a CancelledError else: a job's end released the account mid-check (Telethon cancels a
-        # disconnected client's requests)
-        reason = "соединение прервано" if isinstance(err, asyncio.CancelledError) else str(err)
+    except Exception as err:
         try:  # the 🔎 becomes the reason
-            await status.edit_text(f"ℹ️ Названия не проверены: {reason or 'Telegram не ответил вовремя'}")
+            await status.edit_text(f"ℹ️ Названия не проверены: {str(err) or 'Telegram не ответил вовремя'}")
         except Exception:
             pass
         return None
-    try:  # the names come next, in its place
-        await status.delete()
-    except Exception:
-        pass
+    await delete_quietly(status)  # the names come next, in its place
     return infos
 
 
@@ -273,7 +266,7 @@ async def date_or_ask(message: Message, raw: str | None, end_of_day: bool = Fals
         return False
     try:
         parse_date(raw, end_of_day=end_of_day)
-    except SystemExit as err:
+    except ScrapeError as err:
         await ask_again(message, f"{err} Пришлите дату ещё раз:")
         return False
     return True

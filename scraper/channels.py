@@ -14,6 +14,8 @@ from telethon.errors import (
 from telethon.tl.functions.messages import CheckChatInviteRequest, GetForumTopicsByIDRequest
 from telethon.tl.types import ChatInvite, ChatInvitePeek, ForumTopic, PeerChat
 
+from scraper.errors import ScrapeError
+
 NOT_AUTHORIZED = "сессия аккаунта больше не авторизована — добавьте аккаунт заново"
 
 
@@ -279,7 +281,7 @@ async def lookup_on(client, chats: list[str]) -> list[ChatInfo]:
     connected client: the bot's own one of the account, so its key is never used from a second
     connection (no timeout here: the caller's)."""
     if not await client.is_user_authorized():
-        raise SystemExit(NOT_AUTHORIZED)
+        raise ScrapeError(NOT_AUTHORIZED)
     refs = [_channel_ref(raw) for raw in chats]  # parsing only: never raises
     await _find_in_dialogs(client, [ref.arg for ref in refs if isinstance(ref.arg, int)])
     infos = []

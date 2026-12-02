@@ -35,6 +35,12 @@ def wants_out(text: str) -> bool:
     return bool(_STOP.search(text or ""))
 
 
+def asked(entry: dict) -> bool:
+    """The person is on the list by asking — themselves or by 🚫 —, not by a list sent to the bot (that says nothing of
+    the worker), nor as a chat found closed (no one asked)."""
+    return entry.get("reason") not in (LIST, CLOSED)
+
+
 def load() -> dict:
     return json_file.load_or(PATH, {})  # a broken file: no one stopped rather than no mailing at all
 

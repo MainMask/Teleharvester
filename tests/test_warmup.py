@@ -387,6 +387,18 @@ def test_a_recovery_email_still_there_fails_the_step_for_another_try(monkeypatch
     assert "2fa" not in warmup.load_state()["1"]["done"]  # failed: tried again with the next day's steps
 
 
+def test_a_password_set_but_not_saved_is_told_and_not_tried_again(monkeypatch):
+    def fails(self, session, password):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(_Storage, "remember_password", fails)
+    client, storage, reports = _first_day({"has_password": True}, known="seller")
+    assert ("edit_2fa", None, "2401") in client.requests
+    assert any("пароль 2FA прогрева поставлен" in line and "не сохранён: denied" in line for line in reports)
+    # done: tried again, it would give Telegram "seller" for the current one, which "2401" is now
+    assert "2fa" in warmup.load_state()["1"]["done"]
+
+
 def test_kept_fields_stay_and_a_fresh_session_s_reset_is_left_for_the_next_day():
     _content()
     _settings(days=2, music_chance=0, steps={**warmup.DEFAULTS["steps"], "bio": warmup.KEEP})

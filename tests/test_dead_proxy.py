@@ -177,4 +177,4 @@ class TestDeadWorkerSkipped:
         msgs, report = collect()
         asyncio.run(fn.run(report, first_name="Ivan", last_name=None))  # must not raise
         assert any("не удалось опросить воркера" in m for m in msgs)
-        assert any("Имя изменено" in m for m in msgs)
+        assert any("имя изменено" in m for m in msgs)

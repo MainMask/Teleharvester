@@ -168,7 +168,7 @@ async def proxy_apply(message: Message, state: FSMContext, pool: WorkerPool, man
         return
 
     try:
-        summary = pool.storage.apply_proxies(proxies, spare, set(restricted_workers.load()))
+        summary = pool.storage.apply_proxies(proxies, spare, restricted_workers.load())
     except ValueError as err:
         await ask_again(message, f"⚠️ {err}. Пришлите больше прокси:")
         return

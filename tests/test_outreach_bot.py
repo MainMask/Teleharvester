@@ -8,6 +8,7 @@ import pytest
 
 from bot.callbacks import ChoiceCB, HypothesisCB, PayCB, ReplyCB, ResultsCB
 from bot.routers import hypotheses, mailing, replies, results
+from bot.services.delegation import Interrupted
 from bot.states import Hypotheses, ManualReply, Payment, PmMailing
 from modules import outreach
 
@@ -349,7 +350,7 @@ def test_a_worker_gone_scraping_or_refused_is_said(monkeypatch):
     assert "Не отправлено от @worker1" in message.shown[1][0] and state.state == ManualReply.text
 
     # a job's end released the worker mid-send: Telethon cancels its pending request — said, the step stays
-    client.fail = asyncio.CancelledError()
+    client.fail = Interrupted()  # borrow's, for the cancelled request
     asyncio.run(replies.reply_send(message, state, _reply_pool(client), ns(project_id=1)))
     assert "соединение прервано" in message.shown[2][0] and state.state == ManualReply.text
 

@@ -25,7 +25,6 @@ class FollowupFunc(pmmailing.PmMailingFunc):
     (followup_per_account_daily): the rest of a worker's day is the new people's."""
 
     _who = outreach.FOLLOW_ALL
-    _chats: dict = {}
 
     async def run(self, recipients, content, report, run_id=None, assigned=None, who=outreach.FOLLOW_ALL):
         """`assigned`: {"<user_id>": the session file's name of the worker that mailed them}; `who`:
@@ -45,7 +44,7 @@ class FollowupFunc(pmmailing.PmMailingFunc):
         """Each person in the queue of the worker that mailed them, by its session file (a .session worker has no
         user id to go by); no shared queue: no other worker writes to them, one whose worker is gone is not written
         to."""
-        by_name = {os.path.basename(self.storage.get_session_path(s) or ""): s for s in self.sessions + self.on_hold}
+        by_name = {self.worker_file(s): s for s in self.sessions + self.on_hold}
         own = {}
         for row in rows:
             worker = by_name.get((assigned or {}).get(str(row["user_id"])))
@@ -89,7 +88,8 @@ class FollowupFunc(pmmailing.PmMailingFunc):
         dialog = (await self._dialogs(session)).get(recipient["user_id"])
         reason = self._why_not(dialog)
         if reason == NO_CHAT:  # deleted, or they blocked the worker: no worker of any project writes to them again
-            stop_list.add(recipient["user_id"], recipient.get("username"), stop_list.CLOSED)
+            # off the loop: the whole file is rewritten, and the skipped rows come back to back
+            await asyncio.to_thread(stop_list.add, recipient["user_id"], recipient.get("username"), stop_list.CLOSED)
             reason += " — в 🚫 стоп-листе"
         if reason:
             await self._report(f"[{name}] пропущено: {self.recipient_label(recipient)} — {reason}")
@@ -109,5 +109,4 @@ class FollowupFunc(pmmailing.PmMailingFunc):
         await self._log_send(session, recipient, None, sent)
         self._limits.bump(account_key)
         self._own.bump(account_key)
-        self.progress_ok()
-        await self._report(f"[{name}] дожим отправлен: {self.recipient_label(recipient)}")
+        await self.report_ok(self._report, f"[{name}] дожим отправлен: {self.recipient_label(recipient)}")

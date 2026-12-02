@@ -205,10 +205,10 @@ async def followup_run(message: Message, state: FSMContext, album, pool: WorkerP
         return
 
     content = await build_content(message, album)
-    if content is None or manager.active:  # the step stays: the message is read again with the next one
-        if content is not None:
-            content.cleanup()
-            await busy_step(message, manager, MAILING)
+    if content is None:  # the step stays: the message is read again with the next one
+        return
+    if await busy_step(message, manager, MAILING):  # another job took the slot while the message was being read
+        content.cleanup()
         return
     await state.clear()
     source = message_source(message, album)

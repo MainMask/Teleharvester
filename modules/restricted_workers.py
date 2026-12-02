@@ -38,12 +38,12 @@ CAUSE_TEXTS = {BANNED: "аккаунт забанен",  # in a report
                LOGGED_OUT: "вылет: сессия завершена — войдите заново; не выйдет — аккаунт забанен"}
 
 
-def load() -> list:
-    return json_file.load(RESTRICTED_PATH, [])
+def load() -> set:
+    return set(json_file.load(RESTRICTED_PATH, []))
 
 
-def save(paths: list):
-    json_file.save(RESTRICTED_PATH, paths)
+def save(paths):
+    json_file.save(RESTRICTED_PATH, sorted(paths))
 
 
 def load_status() -> dict:
@@ -54,12 +54,12 @@ def save_status(status: dict):
     json_file.save(STATUS_PATH, status)
 
 
-def load_released() -> list:
-    return json_file.load(RELEASED_PATH, [])
+def load_released() -> set:
+    return set(json_file.load(RELEASED_PATH, []))
 
 
-def save_released(paths: list):
-    json_file.save(RELEASED_PATH, paths)
+def save_released(paths):
+    json_file.save(RELEASED_PATH, sorted(paths))
 
 
 def load_dead() -> dict:
@@ -98,8 +98,8 @@ def classify(path, forever: set, status: dict) -> tuple[int, str]:
 
 def _replace(old: str, new: str | None):
     """A worker's file `old` now at `new` (None: gone) in every store: its state goes with it."""
-    def moved(paths: list) -> list:
-        return sorted(new if path == old else path for path in paths if new is not None or path != old)
+    def moved(paths: set) -> set:
+        return {new if path == old else path for path in paths if new is not None or path != old}
 
     if old in (restricted := load()):
         save(moved(restricted))
@@ -127,7 +127,7 @@ def mark_frozen(path: str, deleted: str = ""):
     """A job found the worker frozen (FROZEN_METHOD_INVALID): out of every job from now on, as the status check would
     leave it (`deleted`: Telegram's deletion date, if known) — its next check finds it unfrozen."""
     if path not in (restricted := load()):
-        save(sorted(restricted + [path]))
+        save(restricted | {path})
     status = load_status()
     status[path] = FROZEN + deleted
     save_status(status)
@@ -137,4 +137,4 @@ def release(path: str):
     """The admin's decision: the worker's people go to the other workers from the next run."""
     released = load_released()
     if path not in released:
-        save_released(sorted(released + [path]))
+        save_released(released | {path})

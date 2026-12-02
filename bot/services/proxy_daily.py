@@ -12,7 +12,7 @@ import os
 from bot.services import periodic
 from bot.services.admins import tell
 from bot.services.screens import fold, head, project_label
-from modules import json_file, proxy6, proxy_geo, proxy_status
+from modules import proxy6, proxy_geo, proxy_status
 from modules.registry import menu_path
 
 ROUND = 3600  # seconds between checks for a project due
@@ -58,24 +58,23 @@ def due(home: str, proxies: list, now: datetime.datetime) -> bool:
 def problems(home: str, proxies: list, today: datetime.date, note: str) -> set[str]:
     """What is wrong now, each proxy's by its name: "dead:…", "no_tg:…", "ending:…"; "proxy6" for its terms not got
     (`note`, refresh's)."""
+    known, terms = proxy_status.statuses(home), proxy_status.expiry(home)  # read once for all the proxies
     found = {f"{state}:{proxy_status.name(proxy)}" for proxy in proxies
-             if (state := proxy_status.status(home, proxy).get("state")) in (proxy_status.DEAD, proxy_status.NO_TG)}
+             if (state := proxy_status.status(home, proxy, known).get("state")) in (proxy_status.DEAD,
+                                                                                    proxy_status.NO_TG)}
     found |= {f"ending:{proxy_status.name(proxy)}" for proxy in proxies
-              if proxy_status.ending(proxy_status.until(home, proxy)[0], today)}
+              if proxy_status.ending(proxy_status.until(home, proxy, terms)[0], today)}
     return found | ({"proxy6"} if note else set())
-
-
-def _told(home: str) -> set[str]:
-    return set(json_file.load_or(os.path.join(home, ALERTED_NAME), []))
 
 
 def alert(home: str, proxies: list, today: datetime.date) -> str:
     """What is wrong with the proxies (HTML), "" if nothing."""
-    states = [proxy_status.status(home, proxy).get("state") for proxy in proxies]
+    known, terms = proxy_status.statuses(home), proxy_status.expiry(home)  # read once for all the proxies
+    states = [proxy_status.status(home, proxy, known).get("state") for proxy in proxies]
     parts = [f"{proxy_status.ICONS[state]} {what}: {states.count(state)}"
              for state, what in ((proxy_status.DEAD, "не отвечают"), (proxy_status.NO_TG, "без доступа к Telegram"))
              if state in states]
-    if ending := sum(proxy_status.ending(proxy_status.until(home, proxy)[0], today) for proxy in proxies):
+    if ending := sum(proxy_status.ending(proxy_status.until(home, proxy, terms)[0], today) for proxy in proxies):
         parts.append(f"⏳ истекают за ≤{proxy_status.SOON} дн. или истекли: {ending}")
     return " · ".join(parts)
 
@@ -97,13 +96,13 @@ async def run_due(bot, workspaces, admins, now: datetime.datetime):
         geo = await rebalance_now(workspace.pool)
         moved = geo not in ("", proxy_geo.ALL_MATCH)
         now_wrong = problems(home, proxies, now.date(), note)
-        if now_wrong - _told(home) or moved:
+        if now_wrong - periodic.told(os.path.join(home, ALERTED_NAME)) or moved:
             text = alert(home, proxies, now.date()) or "✅ все в порядке"
             message = (f"🌐 {head(project_label(workspace.project_id))}: прокси — {text}"
                        + "".join(f"\n{html.escape(part)}" for part in (note, geo if moved else "") if part)
                        + "\n\n" + fold(f"Подробнее: {html.escape(menu_path('proxycheck'))}"))
             await tell(bot, admins, message, parse_mode="HTML")
-        json_file.save(os.path.join(home, ALERTED_NAME), sorted(now_wrong))
+        periodic.tell_done(os.path.join(home, ALERTED_NAME), now_wrong)
 
 
 _loop = periodic.Periodic("daily proxy check", ROUND)

@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace as ns
 
 from bot.callbacks import NavCB
+from bot.routers._common import MAX_MESSAGE
 from bot.services import digest
 from modules import autopilot, batches, costs, outreach
 from modules.registry import CARD
@@ -91,7 +92,7 @@ def test_a_long_summary_is_split_between_messages(monkeypatch):
     monkeypatch.setattr(digest, "project_lines", lambda home, directory, now: ["x" * 300])
     messages, told = digest.text_blocks(Many(), NOW)
     assert told == [1] * 40  # each told of: its card's › under the last message
-    assert len(messages) > 1 and all(len(m) <= digest.MAX_MESSAGE for m in messages)
+    assert len(messages) > 1 and all(len(m) <= MAX_MESSAGE for m in messages)
     assert sum(m.count("x" * 300) for m in messages) == 40
 
 

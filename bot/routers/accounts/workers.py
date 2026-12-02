@@ -88,7 +88,7 @@ async def accounts(message: Message, pool: WorkerPool, manager: JobManager):
         pool.in_job = []
         manager.release()
 
-    forever, status = set(restricted_workers.load()), restricted_workers.load_status()
+    forever, status = restricted_workers.load(), restricted_workers.load_status()
     # the last @SpamBot check: (group, label); restricted ones go last
     checks = {id(client): restricted_workers.classify(pool.storage.get_session_path(client), forever, status)
               for client in workers}

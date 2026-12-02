@@ -60,10 +60,6 @@ def _on(storage) -> dict:
     return found
 
 
-def _flag(code: str | None) -> str:
-    return phone_countries.flag(code) if code else "❔"
-
-
 class _Known:
     """The project's proxies' checks, terms and countries, each file read once: a screen asks them of every proxy."""
 
@@ -85,8 +81,8 @@ class _Known:
 def _line(known: _Known, proxy, on: int, spare: bool, today: datetime.date) -> str:
     """A proxy in the list: "🇷🇺 ✅ socks5 1.2.3.4:1080 · 85 мс · ⏳ 12 дн. · 👥 2/5"."""
     state = known.status(proxy)
-    parts = [f"{_flag(known.country(proxy))} {proxy_status.ICONS[state.get('state')]} {proxy.proxy_type} "
-             f"{html.escape(proxy.ip)}:{proxy.port}"]
+    parts = [f"{phone_countries.flag(known.country(proxy))} {proxy_status.ICONS[state.get('state')]} "
+             f"{proxy.proxy_type} {html.escape(proxy.ip)}:{proxy.port}"]
     if state.get("ping") is not None:
         parts.append(f"{state['ping']} мс")
     if term := proxy_status.term(known.until(proxy), today):
@@ -109,7 +105,7 @@ def _summary(storage, pool: list, spare: list, today: datetime.date, known: _Kno
              + f" · с прокси {with_proxy} из {len(storage.jsessions_paths)} воркеров"]
 
     # the pool's countries: the accounts on it (the restricted ones have their own) against its proxies
-    aside = set(restricted_workers.load()) if spare else set()
+    aside = restricted_workers.load() if spare else set()
     need = Counter(code for path, js in storage.jsessions_paths.items()
                    if path not in aside and (code := _number_country(js)))
     # the live ones count (a dead one carries no account), the dead ones told beside them
@@ -178,7 +174,7 @@ async def _show(message: Message, edit: bool, storage, project: int, page: int =
     # at its index now; kept out of the FSM (bot/services/lists.py): a form started meanwhile leaves it be
     token = secrets.token_hex(4)
     lists.keep(message.chat.id, "pxy", names=[proxy_status.name(proxy) for proxy, _ in every], token=token)
-    options = [(f"{_flag(known.country(proxy))} "
+    options = [(f"{phone_countries.flag(known.country(proxy))} "
                 f"{proxy_status.ICONS[known.status(proxy).get('state')]} {proxy.ip}:{proxy.port}"
                 f" · {len(on[proxy.key()])}" + ("🔒" if aside else f"/{ACCOUNTS_PER_PROXY}"), f"{i}.{token}")
                for i, (proxy, aside) in enumerate(every)]
@@ -214,7 +210,7 @@ def _card(storage, proxy, spare: bool, today: datetime.date) -> str:
     lines.append(f"\n👥 Воркеры: {len(paths)}" + ("" if spare else f"/{ACCOUNTS_PER_PROXY}"))
     for path in sorted(paths):
         number = _number_country(storage.jsessions_paths[path])
-        line = f"• {_flag(number)} {esc(projects.account_label(path))}"
+        line = f"• {phone_countries.flag(number)} {esc(projects.account_label(path))}"
         if number and exit_ and number != exit_:
             line += f" ⚠️ номер {phone_countries.flag(number)}, прокси {phone_countries.flag(exit_)}"
         lines.append(line)

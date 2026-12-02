@@ -60,8 +60,7 @@ class AddContactsFunc(TelethonFunction):
         except AccountLimited:
             raise
         except Exception as err:
-            self.progress_failed()
-            await self._report(f"пропуск 🆔 {row.get('user_id')}: {err}")
+            await self.report_failed(self._report, f"пропуск 🆔 {row.get('user_id')}: {err}")
             return
 
         self.added += 1
@@ -70,8 +69,7 @@ class AddContactsFunc(TelethonFunction):
         self._unsaved += 1
         if self._unsaved >= LEDGER_SAVE_EVERY:
             self.flush_ledger()
-        self.progress_ok()
-        await self._report(f"добавлен 🆔 {row['user_id']}, всего: {self.added}")
+        await self.report_ok(self._report, f"добавлен 🆔 {row['user_id']}, всего: {self.added}")
 
     def flush_ledger(self):
         if self._unsaved:
@@ -95,13 +93,11 @@ class AddContactsFunc(TelethonFunction):
             # DB would otherwise stall the bot's polling loop for its whole duration
             rows = source if isinstance(source, list) else await asyncio.to_thread(parquet_db.load, source)
         except Exception as err:
-            self.progress_failed()
-            await report(str(err))
+            await self.report_failed(report, str(err))
             return
 
         if not rows:
-            self.progress_failed()
-            await report("База пуста!")
+            await self.report_failed(report, "База пуста!")
             return
         rows, stopped = stop_list.drop(rows, stop_list.load())  # who asked not to be written to: not added either
         if stopped:

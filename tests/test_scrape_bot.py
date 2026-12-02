@@ -9,8 +9,10 @@ import pytest
 
 from bot.callbacks import ChoiceCB
 from bot.routers import menu
+from bot.services.delegation import Interrupted
 from bot.services.jobs import JobManager
 from modules import projects
+from scraper.errors import ScrapeInterrupted
 
 import conftest
 from fakes import WORKER_PATH, Bot, Callback, Message, State, borrow_offline, button_texts, record_scrapes, worker_pool
@@ -230,7 +232,7 @@ def test_an_interrupted_scrape_keeps_its_marker_and_says_how_to_continue(monkeyp
     from bot.services.jobs import JobManager
 
     def interrupted(params):
-        raise SystemExit(1)
+        raise ScrapeInterrupted()
 
     record_scrapes(monkeypatch, interrupted)
     bot = Bot()
@@ -251,7 +253,7 @@ def test_the_stop_button_stops_and_drops_the_marker(monkeypatch):
         await menu.stop_job(Callback(), ChoiceCB(scope="scrape_stop", value=str(scrapes.key)),
                                conftest.Workspaces(scrapes=scrapes))
         assert params.stop.is_set()
-        raise SystemExit(1)  # the scrape checkpoints and exits
+        raise ScrapeInterrupted()  # the scrape checkpoints and exits
 
     record_scrapes(monkeypatch, press_stop)
     bot = Bot()
@@ -268,7 +270,7 @@ def test_a_bot_shutdown_checkpoints_silently_and_keeps_the_marker(monkeypatch):
     async def checkpoints_on_stop(params):
         while not params.stop.is_set():
             await asyncio.sleep(0.01)
-        raise SystemExit(1)
+        raise ScrapeInterrupted()
 
     record_scrapes(monkeypatch, checkpoints_on_stop)
     bot = Bot()
@@ -475,7 +477,7 @@ def test_the_verify_stop_says_stopped(monkeypatch, tmp_path):
     async def stopped(creds, params):
         await menu.stop_job(Callback(), ChoiceCB(scope="scrape_stop", value=str(scrapes.key)),
                                conftest.Workspaces(scrapes=scrapes))
-        raise SystemExit(1)  # verify ends as interrupted
+        raise ScrapeInterrupted()  # verify ends as interrupted
 
     monkeypatch.setattr(scraping, "do_verify", stopped)
     monkeypatch.setattr(router.verify, "build_credentials", lambda client: None)
@@ -892,7 +894,7 @@ def test_a_check_cut_by_a_job_s_end_goes_on_with_the_input_as_typed(monkeypatch)
     from bot.routers import scraping as router
     from bot.states import Scrape
 
-    _named_chats(monkeypatch, {}, error=asyncio.CancelledError())
+    _named_chats(monkeypatch, {}, error=Interrupted())  # borrow's, for the cancelled request
     state, msg, pool = State({**_SCRAPE, "channels": None}), Message(text="@a"), worker_pool()
     asyncio.run(router.scrape.scrape_channels(msg, state, pool, None))
     assert [text for text, _ in msg.sent[0].edits] == ["ℹ️ Названия не проверены: соединение прервано"]

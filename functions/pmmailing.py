@@ -73,7 +73,15 @@ class PmMailingFunc(TelethonFunction):
     _run_id = None  # the outreach run its sends are logged under (run)
     stopped = None  # what _stop_all said: the run stopped by its workers' restrictions (the launch tells every admin)
     _night = False  # the run stopped for the night (_stop_night): its rest unsent, said there
-    _variants = {}  # recipient key -> its variant in an A/B run (_assign: replaced, never changed in place)
+
+    @property
+    def _halted(self) -> bool:
+        """The run stopped short — by its workers' restrictions or for the night —, said where it stopped."""
+        return bool(self.stopped or self._night)
+
+    def __init__(self, storage, settings):
+        super().__init__(storage, settings)
+        self._variants = {}  # recipient key -> its variant in an A/B run (_assign)
 
     def load_stats(self):
         self.stats = json_file.load(os.path.join(self.storage.home, STATS_NAME), {})
@@ -263,7 +271,7 @@ class PmMailingFunc(TelethonFunction):
             # in turn, pm_gap apart, as the run's first pass: never one Premium worker's burst of PMs
             done = await self.run_in_turn([[candidates, recipients, 0]], self.send_premium, on_out)
         # a stopped run said what went unsent
-        if (left := len(recipients) - done) and not (self.stopped or self._night):
+        if (left := len(recipients) - done) and not self._halted:
             self._premium_only += left
             if candidates:
                 self.progress_drop(left)
@@ -326,7 +334,7 @@ class PmMailingFunc(TelethonFunction):
             return
         try:
             outreach.log_block(self.storage.home, self._run_id,
-                               os.path.basename(self.storage.get_session_path(worker) or ""))
+                               self.worker_file(worker))
         except Exception as err:
             await self._report(f"аналитика: ограничение воркера не записано: {err}")
 
@@ -369,7 +377,7 @@ class PmMailingFunc(TelethonFunction):
     async def rest_today(self, session):
         """The worker out for today (its people wait for it) if a person it wrote to asked today not to be written to
         (outreach.resting), as for its daily cap."""
-        worker = os.path.basename(self.storage.get_session_path(session) or "")
+        worker = self.worker_file(session)
         if why := await asyncio.to_thread(outreach.resting, self.storage.home, worker):
             self._capped.add(id(session))
             raise AccountLimited(why)
@@ -439,7 +447,8 @@ class PmMailingFunc(TelethonFunction):
             elif isinstance(err, UserIsBlockedError):  # only a send raises it: the peer is resolved
                 user = recipient["user_id"] if isinstance(recipient, dict) else getattr(peer, "id", None)
                 if user is not None:  # a list's @name: no id to keep them by
-                    stop_list.add(user, stop_list.username_key(self.recipient_label(recipient)), stop_list.CLOSED)
+                    await asyncio.to_thread(stop_list.add, user,  # off the loop: the whole file is rewritten
+                                            stop_list.username_key(self.recipient_label(recipient)), stop_list.CLOSED)
                     reason = CLOSED
             self.progress_failed()
             await self._report(f"[{name}] не отправлено: {self.recipient_label(recipient)} "
@@ -473,7 +482,7 @@ class PmMailingFunc(TelethonFunction):
             else:  # a list's @name or number: the id the send resolved, from the session's cache
                 user = await session.get_peer_id(peer)
                 username = None if self._is_phone(recipient) else recipient.lstrip("@")
-            worker = os.path.basename(self.storage.get_session_path(session) or "")
+            worker = self.worker_file(session)
             ids = [getattr(m, "id", None) for m in (sent if isinstance(sent, list) else [sent])]
             msg = max((i for i in ids if isinstance(i, int)), default=None)
             outreach.log_send(self.storage.home, self._run_id, worker, user, username,
@@ -509,10 +518,10 @@ class PmMailingFunc(TelethonFunction):
         paused = paused_workers.paused(home)
         if not paused:
             return
-        out = [s for s in self.sessions if os.path.basename(self.storage.get_session_path(s) or "") in paused]
+        out = [s for s in self.sessions if self.worker_file(s) in paused]
         if out:
             self.sessions = [s for s in self.sessions if s not in out]
-            self.on_hold = self.on_hold + out  # a new list: on_hold defaults to a class attribute
+            self.on_hold += out
             await report(f"⏸ Пропущено воркеров на паузе рассылки: {len(out)} — их получатели ждут их.")
 
     def drop_gone(self, recipients) -> list:
@@ -602,7 +611,7 @@ class PmMailingFunc(TelethonFunction):
             self._own_ids = {id(row) for _, queue in active for row in queue}
             done, waited = await self._interleaved(active, shared, shared_sessions, report)
             processed, waiting = done, waiting + waited
-            if self._for_premium and not (self.stopped or self._night):
+            if self._for_premium and not self._halted:
                 await self.premium_pass(report)
         except asyncio.CancelledError:  # ⏹: the run marked so in the report — not as stopped, which brakes the guard
             if self._run_id is not None:
@@ -622,7 +631,7 @@ class PmMailingFunc(TelethonFunction):
                          f"платные — {self._paid}")
 
         if processed + waiting < len(recipients):
-            if not (self.stopped or self._night):  # a stopped run said why, and how many went unsent (_stop_*)
+            if not self._halted:  # a stopped run said why, and how many went unsent (_stop_*)
                 await report(
                     f"Внимание: обработано {processed}/{len(recipients)} — воркеры исчерпали лимиты, "
                     "остаток не отправлен."

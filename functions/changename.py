@@ -39,34 +39,21 @@ class ChangeNameFunc(TelethonFunction):
         last_name: Optional[str] = None,
         taken: Optional[List[str]] = None,
     ):
-        async with self.storage.ainitialize_session(session):
-            me = await self.poll_me(session, report)
-            if me is None:
-                return
-
+        async def act(me) -> str:
+            nonlocal first_name, last_name
             if names is not None:  # picked once it is polled: a worker skipped takes no name from the others
                 first_name, last_name = self.get_random_name(names, taken)
                 taken.append(full_name(first_name, last_name))
+            await self.call(session, UpdateProfileRequest(first_name=first_name, last_name=last_name or ""))
+            return f"имя изменено: {full_name(me.first_name, me.last_name)} → {full_name(first_name, last_name)}"
 
-            old_name = full_name(me.first_name, me.last_name)
-
+        def keep():
             try:
-                await self.call(
-                    session,
-                    UpdateProfileRequest(
-                        first_name=first_name,
-                        last_name=last_name or ""
-                    )
-                )
-            except Exception as error:
-                self.progress_failed()
-                await report(f"[!] {error}")
-            else:
                 self.storage.remember_name(session, first_name, last_name or None)
+            finally:  # the mark even if the name is not kept
                 self.mark_done(session)
-                new_name = full_name(first_name, last_name)
-                self.progress_ok()
-                await report(f"Имя изменено: {old_name} → {new_name}")
+
+        await self.each_worker(session, report, act, "имя не изменено", keep)
 
     async def run(self, report, names=None, first_name=None, last_name=None):
         taken = self.current_names(self.storage) if names is not None else []

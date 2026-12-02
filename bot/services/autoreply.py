@@ -35,7 +35,9 @@ from telethon import types
 from bot.callbacks import InboxCB, LeadCB, PayCB, RefuseCB, ReplyCB, StopCB
 from bot.keyboards.common import button
 from functions.base.base import pick_seconds
+from functions.spamblock import worker_name
 from modules import json_file, outreach, rich_message, stop_list
+from modules.login import SERVICE_ID  # Telegram's service account: login codes, never answered
 from modules.projects import MAILING_STATS
 from modules.storages.sessions_storage import connect_client, release_client
 from modules.types.account import full_name
@@ -47,7 +49,6 @@ log = logging.getLogger(__name__)
 
 REPLIED_PATH = os.path.join("stats", "auto_replies.json")
 SETTINGS_NAME = "autoreply.json"  # a project's own on/off and text, in its folder
-SERVICE_ID = 777000      # Telegram's service account: login codes, never answered
 DIALOGS_LIMIT = 100      # one GetDialogs request; fresh replies sit at the top
 WORKER_TIMEOUT = 120     # a dead proxy must not stall the whole round
 TICK = 60                # at most between the loop's looks: a project turned on, a worker added is seen within it
@@ -173,14 +174,19 @@ def _incoming(texts: list[str], unread: int) -> str:
     return _escaped("\n".join(more + texts), NOTIFY_TEXT_LIMIT)
 
 
-def log_dialog(home: str, path: str, user_id: int, text: str, out: bool = False, auto: bool = False,
-               at: datetime | None = None):
-    """A message of the dialog in the project's outreach log (outreach.log_message): a failure there is logged, the
-    reply still handled."""
+def _log_outreach(write, home: str, path: str, *args):
+    """An entry of the project's outreach log (`write`: outreach.log_message, log_refusal, log_read): a failure there
+    is logged, the reply still handled."""
     try:
-        outreach.log_message(home, os.path.basename(path), user_id, text, out, auto, at)
+        write(home, os.path.basename(path), *args)
     except OSError as err:
         log.warning("autoreply: outreach log: %s", err)
+
+
+def log_dialog(home: str, path: str, user_id: int, text: str, out: bool = False, auto: bool = False,
+               at: datetime | None = None):
+    """A message of the dialog in the project's outreach log (outreach.log_message)."""
+    _log_outreach(outreach.log_message, home, path, user_id, text, out, auto, at)
 
 
 async def _handle_dialog(client, dialog, path: str, label: str, text: str | None, replied: dict, notify,
@@ -230,10 +236,7 @@ async def _handle_dialog(client, dialog, path: str, label: str, text: str | None
         header, text = f"{header}\n{LISTED}", None
     if refused:
         text = None
-        try:
-            outreach.log_refusal(home, os.path.basename(path), dialog.entity.id)
-        except OSError as err:
-            log.warning("autoreply: outreach log: %s", err)
+        _log_outreach(outreach.log_refusal, home, path, dialog.entity.id)
     if first and text:
         try:
             await client.send_message(dialog.entity, text, parse_mode=None)  # as typed: no markdown
@@ -275,10 +278,7 @@ def _note_read(dialog, path: str, home: str):
     if len(_reads_seen) >= NOT_MAILING_LIMIT:  # bounded over weeks: a dropped one is logged once more
         _reads_seen.clear()
     _reads_seen.add(key)
-    try:
-        outreach.log_read(home, os.path.basename(path), dialog.entity.id, max_id)
-    except OSError as err:
-        log.warning("autoreply: outreach log: %s", err)
+    _log_outreach(outreach.log_read, home, path, dialog.entity.id, max_id)
 
 
 async def poll_worker(client, path: str, label: str, text: str | None, replied: dict, notify, home: str,
@@ -310,8 +310,7 @@ async def poll_once(pool, text: str | None, replied: dict, notify, project: int,
         if pool.scraping is not None and pool.scraping.path == path:
             continue  # the scraper drives this account from its own client
 
-        username = pool.storage.usernames.get(path)  # @-prefixed, as the 📬 Автоответ screen names it
-        label = f"@{username}" if username else os.path.basename(path or "")
+        label = worker_name(pool.storage, path)  # as the 📬 Автоответ screen names it
         pool.polling = path  # before any await: a scrape must not start on it meanwhile
         async def connect_and_poll():
             await connect_client(client)  # a no-op if a job already has it connected

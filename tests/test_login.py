@@ -16,6 +16,7 @@ from bot.routers import accounts
 from bot.routers import login as router
 from bot.routers._common import STALE_BUTTON
 from bot.services import login as logins
+from bot.services.delegation import Interrupted
 from bot.states import AddByPhone
 from modules import login as sign_in
 from modules.generators.windows import WindowsAPI
@@ -125,10 +126,23 @@ def test_a_double_refresh_keeps_the_account_connected_until_the_last_read():
     assert not worker.connected and not pool.busy(path) and path not in pool.borrowed
 
 
+def test_a_borrowed_read_cut_by_a_release_is_an_exception_the_button_takes():
+    """A job's end cancels the borrowed client's request: Interrupted, not a CancelledError that would end the
+    handler's task — the account is freed all the same."""
+    class _Cut(_Worker):
+        async def get_messages(self, entity, limit):
+            raise asyncio.CancelledError
+
+    pool, worker = _pool(), _Cut()
+    with pytest.raises(Interrupted):
+        asyncio.run(logins.fetch_codes(pool, worker, "sessions/w.jsession"))
+    assert not pool.borrowed and not worker.connected
+
+
 def test_a_read_cut_by_a_release_says_so(monkeypatch):
     """A job's end disconnects the account mid-read: Telethon cancels the request; the button answers."""
     async def cut(pool, client, path):
-        raise asyncio.CancelledError
+        raise Interrupted()
     monkeypatch.setattr(logins, "fetch_codes", cut)
     account = ns(path="sessions/w.jsession", label="W", client=_Worker())
     text, markup = asyncio.run(accounts.card._codes(_pool(), account, 0))

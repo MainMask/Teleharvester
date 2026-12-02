@@ -40,7 +40,7 @@ def test_a_moved_account_takes_its_restrictions_along(tmp_path):
 
     assert new == os.path.join(projects.sessions_dir(blue), "111.jsession") and os.path.exists(new)
     assert not os.path.exists(old)
-    assert restricted_workers.load() == [new] and restricted_workers.load_released() == [new]
+    assert restricted_workers.load() == {new} and restricted_workers.load_released() == {new}
     assert restricted_workers.load_status() == {new: "12 Nov 2026"}
     assert projects.account_files(projects.sessions_dir(blue)) == [new]
     assert projects.place(new) == "в проекте «Blue»"

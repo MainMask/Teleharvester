@@ -15,6 +15,7 @@ from bot.services.runner import TelegramReporter
 from bot.services.screens import head
 from bot.states import ReportMessage, ReportUser
 from functions.report import ReportFunc
+from functions.report_user import ReportUserFunc
 from modules.storages.sessions_storage import connect_client, release_client
 
 router = Router()
@@ -37,15 +38,14 @@ async def ru_start(callback: CallbackQuery, state: FSMContext, pool: WorkerPool)
 
 
 @router.message(ReportUser.username)
-async def ru_username(message: Message, state: FSMContext, functions: dict):
+async def ru_username(message: Message, state: FSMContext):
     username = await require_text(message)
     if username is None:
         return
     await state.update_data(username=username)
 
-    instance, _ = resolve(functions, "reportuser")
     await message.answer("Причина жалобы:", reply_markup=cancel_kb(ReportUser.username, choice_kb(
-        "reason", [(label, str(index)) for index, (label, _reason) in enumerate(instance.reasons)])))
+        "reason", [(label, str(index)) for index, (label, _reason) in enumerate(ReportUserFunc.reasons)])))
 
 
 @router.callback_query(ChoiceCB.filter(F.scope == "reason"))
@@ -70,14 +70,20 @@ async def _typed_comment(message: Message) -> str | None:
     return "" if message.text.strip() == "-" else message.text
 
 
-@router.message(ReportUser.comment)
-async def ru_run(message: Message, state: FSMContext, pool: WorkerPool, functions: dict, manager: JobManager):
+async def _commented(run, message: Message, state: FSMContext, pool: WorkerPool, functions: dict,
+                     manager: JobManager):
+    """A typed comment: the report (`run`) goes on with it, once the slot is free."""
     comment = await _typed_comment(message)
     if comment is None:
         return
     if await busy_step(message, manager, REPORTS, "пришлите комментарий ещё раз"):
         return
-    await _report_user(message, state, pool, functions, manager, comment)
+    await run(message, state, pool, functions, manager, comment)
+
+
+@router.message(ReportUser.comment)
+async def ru_run(message: Message, state: FSMContext, pool: WorkerPool, functions: dict, manager: JobManager):
+    await _commented(_report_user, message, state, pool, functions, manager)
 
 
 async def _report_user(message: Message, state: FSMContext, pool: WorkerPool, functions: dict, manager: JobManager,
@@ -176,12 +182,7 @@ async def _ask_comment(say, state: FSMContext, ids: list[int]):
 
 @router.message(ReportMessage.comment)
 async def rm_begin(message: Message, state: FSMContext, pool: WorkerPool, functions: dict, manager: JobManager):
-    comment = await _typed_comment(message)
-    if comment is None:
-        return
-    if await busy_step(message, manager, REPORTS, "пришлите комментарий ещё раз"):
-        return
-    await _report_posts(message, state, pool, functions, manager, comment)
+    await _commented(_report_posts, message, state, pool, functions, manager)
 
 
 @router.callback_query(ChoiceCB.filter(F.scope == "rpt_nocomment"))

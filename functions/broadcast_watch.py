@@ -2,7 +2,6 @@
 apart, until ⏹."""
 import asyncio
 import contextlib
-import os
 from datetime import date, datetime, timedelta, timezone
 
 from telethon import utils
@@ -10,7 +9,7 @@ from telethon.tl.types import MessageService
 
 from functions.base import TelethonFunction
 from functions.base.base import AccountLimited, pick_seconds
-from functions.broadcast import LISTENER_ENTITY_LIMIT
+from functions.broadcast import trim_entities
 from functions.broadcast_comments import comments_cap, variants, worker_key
 from modules import rich_message
 from modules.storages.sessions_storage import connect_client
@@ -69,8 +68,7 @@ class CommentsWatchFunc(TelethonFunction):
                     await asyncio.sleep(POLL_SECONDS)
                     self._limits = comments_cap(self.settings)  # a cap changed in ⚙️ applies from this round
                     for session in self._workers:  # connected all along, each gets its chats' updates: Telethon
-                        if len(session.session._entities) > LISTENER_ENTITY_LIMIT:  # keeps them all, as for 🔔
-                            session.session._entities.clear()
+                        trim_entities(session)  # Telethon keeps them all, as for 🔔
                     for channel in seen:
                         if not self._live():  # all out by a limit: none to read with
                             break
@@ -111,9 +109,6 @@ class CommentsWatchFunc(TelethonFunction):
         self._turns[kind] += 1
         turn = self._workers[start % len(self._workers):] + self._workers[:start % len(self._workers)]
         return [session for session in turn if id(session) not in self._out]
-
-    def _name(self, session) -> str:
-        return os.path.basename(self.storage.get_session_path(session) or "") or "worker"
 
     async def _read(self, channel, report, **kwargs):
         """The channel's posts (get_messages' `kwargs`) as the first worker that can read it has them; None if none
@@ -164,7 +159,7 @@ class CommentsWatchFunc(TelethonFunction):
             return False
         if self._capped.get(id(session)) != (today := date.today()):
             self._capped[id(session)] = today
-            await report(f"[{self._name(session)}] дневной лимит комментариев — до завтра")
+            await report(f"[{self.worker_file(session) or 'worker'}] дневной лимит комментариев — до завтра")
         return True
 
     async def _comment(self, channel, post_id, where, per_post, gap, texts, report):
@@ -179,7 +174,7 @@ class CommentsWatchFunc(TelethonFunction):
             await asyncio.sleep(pick_seconds(gap))
             if id(session) in self._out or await self._capped_today(session, report):  # meanwhile, under another post
                 continue
-            name = self._name(session)
+            name = self.worker_file(session) or "worker"
             try:
                 await connect_client(session)
                 peer = await self._peer(session, channel)
@@ -187,16 +182,13 @@ class CommentsWatchFunc(TelethonFunction):
                                         comment_to=post_id)
             except AccountLimited as err:
                 self._out.add(id(session))
-                self.progress_failed()
-                await report(f"[{name}] лимит — больше не комментирует. {err}")
+                await self.report_failed(report, f"[{name}] лимит — больше не комментирует. {err}")
             except Exception as err:
-                self.progress_failed()
-                await report(f"[{name}] {where}: не отправлено — {err}")
+                await self.report_failed(report, f"[{name}] {where}: не отправлено — {err}")
             else:
                 self._limits.bump(worker_key(self.storage, session, self._limits))
                 done += 1
                 self.progress_step()
-                self.progress_ok()
-                await report(f"[{name}] {where}: комментарий {done}/{per_post}")
+                await self.report_ok(report, f"[{name}] {where}: комментарий {done}/{per_post}")
         if not done:
             await report(f"{where}: ни одного комментария — воркеры на лимитах или с ошибками (выше)")

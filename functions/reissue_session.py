@@ -11,19 +11,11 @@ class SessionStep(TelethonFunction):
 
     async def one(self, session: TelegramClient, report):
         path = self.storage.get_session_path(session)  # before: the storage then holds the new client, not `session`
-        async with self.storage.ainitialize_session(session):
-            me = await self.poll_me(session, report)
-            if me is None:
-                return
-            try:
-                done = await getattr(login, self.step)(self.storage, session, path)
-            except Exception as err:
-                self.progress_failed()
-                await report(f"[{me.first_name}] {self.failed}: {err}")
-            else:
-                self.mark_done(session, path=path)
-                self.progress_ok()
-                await report(f"[{me.first_name}] {done}")
+
+        async def act(me) -> str:
+            return await getattr(login, self.step)(self.storage, session, path)
+
+        await self.each_worker(session, report, act, self.failed, lambda: self.mark_done(session, path=path))
 
     async def run(self, report):
         await self.run_sequential(self.one, report)

@@ -12,10 +12,7 @@ class InstantBroadcastFunc(TelethonFunction):
             await broadcast.broadcast(session, link, report)
 
     async def run(self, choice, mention_all, mention_mode, sticker_set, content, link, report):
-        broadcast = Broadcast(self.storage, self.settings)
-        broadcast.configure(choice, mention_all, mention_mode, sticker_set, content)
-        broadcast.sessions = list(self.sessions)
-        broadcast.progress = self.progress
+        broadcast = Broadcast.over(self, choice, mention_all, mention_mode, sticker_set, content)
         per_worker = broadcast.messages_count  # 0: unlimited, a counter only
         self.progress_total(len(self.sessions) * per_worker if per_worker else None)
 

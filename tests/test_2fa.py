@@ -1,6 +1,7 @@
 """SetPasswordFunc: change 2FA with the stored current password and persist the new one."""
 
 import asyncio
+import contextlib
 import json
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -53,6 +54,7 @@ class _Storage:
     def get_session_path(self, session):
         return self._path
 
+    _remember = SessionsStorage._remember
     remember_password = SessionsStorage.remember_password
 
     @asynccontextmanager
@@ -60,9 +62,9 @@ class _Storage:
         yield
 
 
-def _change(tmp_path, monkeypatch, session):
+def _change(tmp_path, monkeypatch, session, stopped=False):
     """🔐 2FA's change to "new_pw" of a worker whose stored password is "old_pw": (the reports, the .jsession, the
-    passwords written next to its tdata)."""
+    passwords written next to its tdata). `stopped`: ⏹ while the change is being reported."""
     SetPasswordFunc = _load_func()
     from modules import tdata_import
 
@@ -96,8 +98,11 @@ def _change(tmp_path, monkeypatch, session):
 
     async def report(text):
         reports.append(text)
+        if stopped:
+            raise asyncio.CancelledError
 
-    asyncio.run(func.edit_2fa(session, "new_pw", report))
+    with pytest.raises(asyncio.CancelledError) if stopped else contextlib.nullcontext():
+        asyncio.run(func.edit_2fa(session, "new_pw", report))
     return reports, json.loads(Path.read_text()), written
 
 
@@ -108,6 +113,11 @@ def test_the_old_password_goes_with_its_recovery_email_and_the_new_one_is_kept(t
     assert any(r.endswith("пароль изменён") for r in reports)
     assert on_disk["password"] == "new_pw"  # persisted to disk
     assert written == [("1", "new_pw")]  # and next to the account's tdata
+
+
+def test_a_stop_while_the_change_is_reported_still_keeps_the_new_password(tmp_path, monkeypatch):
+    _, on_disk, written = _change(tmp_path, monkeypatch, _Session(), stopped=True)
+    assert on_disk["password"] == "new_pw" and written == [("1", "new_pw")]  # Telegram has it already
 
 
 def test_with_no_password_there_the_new_one_is_just_set(tmp_path, monkeypatch):

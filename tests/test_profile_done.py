@@ -555,7 +555,7 @@ def _launches(monkeypatch=None):
     class _Manager:
         active = False
 
-        async def run(self, bot, chat_id, pool, instance, bot_function, job, *labels, only=None):
+        async def run(self, bot, chat_id, pool, instance, bot_function, job, *labels, cleanup=None, only=None):
             async def run(report, **kwargs):
                 runs.append(kwargs)
 

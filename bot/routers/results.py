@@ -17,7 +17,7 @@ from bot.callbacks import ResultsCB
 from bot.keyboards.common import button
 from bot.keyboards.menu import nav_button, screen_kb
 from bot.routers._common import PERSONAL_BUSY, ask_again, back_answer, require_text, start_form
-from bot.routers.hypotheses import noted
+from bot.routers.hypotheses import show_state
 from bot.routers.replies import ask_amount
 from bot.services import joins, screens, toolsy_sync
 from bot.services.screens import head
@@ -109,13 +109,7 @@ async def _show(message: Message, edit: bool, pool: WorkerPool, project: int, no
     if days is None:
         days = _PERIOD.get(key, 0)
     _PERIOD[key] = days
-    try:
-        text, markup = await asyncio.to_thread(_view, pool.storage.home, project, days)
-    except ValueError as err:  # edited by hand: said, never rewritten (its hypotheses would be lost)
-        text = (f"{screens.title_line(RESULTS, screens.project_name(project))}\n\n⚠️ {outreach.STATE_NAME} не "
-                f"читается ({html.escape(str(err))}) — исправьте или удалите его.")
-        markup = screen_kb(RESULTS, project)
-    await screens.send(message, edit)(noted(note, text), parse_mode="HTML", reply_markup=markup)
+    await show_state(message, edit, RESULTS, project, lambda: _view(pool.storage.home, project, days), note)
 
 
 @screens.view(RESULTS)
@@ -232,11 +226,8 @@ async def joins_update(callback: CallbackQuery, pool: WorkerPool, personal, work
     try:
         lines = await borrow(pool, account.client, account.path, lambda: joins.gather(account.client, home, links),
                              JOINS_TIMEOUT)
-    except (Exception, SystemExit, asyncio.CancelledError) as err:  # SystemExit: a logged-out session
-        if isinstance(err, asyncio.CancelledError) and asyncio.current_task().cancelling():
-            raise  # the bot is stopping
-        reason = "соединение прервано" if isinstance(err, asyncio.CancelledError) else str(err)
-        lines = [f"⚠️ не собрано: {reason or 'Telegram не ответил вовремя'}"]
+    except Exception as err:
+        lines = [f"⚠️ не собрано: {str(err) or 'Telegram не ответил вовремя'}"]
     await _show(callback.message, True, pool, project, "🚪 Вступления:\n" + "\n".join(lines))
 
 

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from modules import analysis_tools
+from scraper.errors import ScrapeError, ScrapeInterrupted
 from scraper.members import MembersParams, run as members_run
 from scraper.scrape import ScrapeParams, run as scrape_run
 from scraper.verify import VerifyParams, run as verify_run
@@ -79,8 +80,10 @@ def _child(target, credentials, params, events, stop, report_progress):
         progress = params.on_progress = _Throttle(lambda args: events.put(("progress", args)))
     try:
         outcome = ("done", "ok", target(credentials, params))
-    except SystemExit as exc:
-        outcome = ("done", "exit", exc.code)
+    except ScrapeInterrupted:
+        outcome = ("done", "interrupted", None)
+    except ScrapeError as exc:
+        outcome = ("done", "input", str(exc))
     except BaseException as exc:
         outcome = ("done", "error", f"{type(exc).__name__}: {exc}")
     if progress is not None:
@@ -90,8 +93,8 @@ def _child(target, credentials, params, events, stop, report_progress):
 
 async def _run_in_process(target, credentials, params):
     """target(credentials, params) in a child process, as if called here: its progress
-    reaches params.on_progress, params.stop (set by the bot's ⏹) stops it, its SystemExit
-    or error is raised here."""
+    reaches params.on_progress, params.stop (set by the bot's ⏹) stops it, its ScrapeError or
+    ScrapeInterrupted is raised here as it is, any other error as a RuntimeError."""
     on_progress, stop = params.on_progress, params.stop
     params = dataclasses.replace(params, on_progress=None, stop=None)  # neither crosses processes
 
@@ -118,8 +121,10 @@ async def _run_in_process(target, credentials, params):
                 on_progress(*message[1])
                 continue
             _, kind, value = message
-            if kind == "exit":
-                raise SystemExit(value)
+            if kind == "interrupted":
+                raise ScrapeInterrupted()
+            if kind == "input":
+                raise ScrapeError(value)
             if kind == "error":
                 raise RuntimeError(value)
             return value

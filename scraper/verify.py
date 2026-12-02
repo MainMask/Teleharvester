@@ -17,6 +17,7 @@ from telethon.errors import ChannelPrivateError, FloodWaitError
 from telethon.tl.types import MessageService
 
 from scraper.config import Credentials
+from scraper.errors import ScrapeError, ScrapeInterrupted
 from scraper.datafiles import read_table, resolve_inputs, save_table
 from scraper.channels import _channel_ref, _resolve_topic, _topic_id, _warm_channel
 from scraper.scrape import connect, NET_ERRORS, RETRYABLE_RPC, SEP, StopSignal, watch_stop
@@ -59,18 +60,18 @@ def _load_saved(pattern: str, group: str) -> pd.DataFrame:
             print(f"  - skipped {p.name}: not a posts file")
             continue
         if keyword := df.attrs.get("keyword"):  # its posts without the word were left out on purpose
-            raise SystemExit(f"{p.name}: парсинг собран с фильтром по слову «{keyword}» — верификация сверяет "
+            raise ScrapeError(f"{p.name}: парсинг собран с фильтром по слову «{keyword}» — верификация сверяет "
                              "полный парсинг и покажет каждый пост без этого слова как пропущенный. "
                              "Проверяйте парсинг без фильтра.")
         frames.append(df)
     if not frames:
-        raise SystemExit(f"{pattern}: нет файла постов парсинга — укажите файл *_posts, а не *_reactors")
+        raise ScrapeError(f"{pattern}: нет файла постов парсинга — укажите файл *_posts, а не *_reactors")
     df = pd.concat(frames, ignore_index=True)
     if "Group" in df.columns:  # a multi-channel scrape: ids of other channels are not ours
         groups = df["Group"].astype(str)
         df = df[groups.str.lower() == group.lower()]
         if df.empty:
-            raise SystemExit(f"{pattern}: нет строк для {group}; группы в файле: "
+            raise ScrapeError(f"{pattern}: нет строк для {group}; группы в файле: "
                              f"{sorted(set(groups.dropna()))}")
     df = df[df["Message ID"].notna()].copy()
     # dedup on the int: _posts files store the id as str, _until_ snapshots as int
@@ -120,7 +121,7 @@ async def _verify(creds: Credentials, params: VerifyParams):
         try:
             entity = await client.get_entity(ref.arg)
         except (ValueError, ChannelPrivateError) as exc:  # unknown username, or a chat this account is not in
-            raise SystemExit(f"{params.channel}: {exc}")
+            raise ScrapeError(f"{params.channel}: {exc}")
         ref, _ = await _resolve_topic(client, ref, entity)  # a topic's scrape has its own Group
         df = _load_saved(params.input, f"@{ref.slug}")
         saved = set(df["_id"])
@@ -191,14 +192,16 @@ async def _verify(creds: Credentials, params: VerifyParams):
     return flagged
 
 
-def run(creds: Credentials, params: VerifyParams) -> None:
+def run(creds: Credentials, params: VerifyParams) -> int:
+    """How many posts the scrape missed (written to params.output, if any); ScrapeInterrupted for a run cut short,
+    ScrapeError for an input it can't check."""
     try:
         flagged = asyncio.run(_verify(creds, params))
     except (KeyboardInterrupt, asyncio.CancelledError, *NET_ERRORS, FloodWaitError,
             *RETRYABLE_RPC) as exc:  # CancelledError: a stop, which must not escape the thread
         print(SEP)
         print(f"Verification interrupted ({type(exc).__name__}) — re-run to finish.")
-        raise SystemExit(1)
+        raise ScrapeInterrupted() from None
     print(SEP)
 
     if params.output and flagged:
@@ -209,5 +212,6 @@ def run(creds: Credentials, params: VerifyParams) -> None:
     if flagged:
         print(f"RESULT: {len(flagged)} message(s) missed by the scrape — re-scrape "
               f"the affected date range(s).")
-        raise SystemExit(1)
-    print("RESULT: 0 posts missed — the scrape is complete for this id range.")
+    else:
+        print("RESULT: 0 posts missed — the scrape is complete for this id range.")
+    return len(flagged)

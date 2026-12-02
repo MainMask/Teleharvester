@@ -24,8 +24,10 @@ def country_of(phone) -> str | None:
     return code if code and code.isalpha() and code != "ZZ" else None
 
 
-def flag(code: str) -> str:
-    """A country's ISO code as its flag: "RU" → 🇷🇺."""
+def flag(code: str | None) -> str:
+    """A country's ISO code as its flag: "RU" → 🇷🇺; "❔" for no country known."""
+    if not code:
+        return "❔"
     return "".join(chr(0x1F1E6 + ord(letter) - ord("A")) for letter in code.upper())
 
 
@@ -54,6 +56,6 @@ def summary(phones) -> str:
         # the country, not description_for_number's region (a US number's is its city)
         country = country_of(phone)
         countries[parsed.country_code, geocoder.country_name_for_number(parsed, "ru") or "—",
-                  flag(country) if country else "❔"] += 1
+                  flag(country)] += 1
     rows = sorted(countries.items(), key=lambda row: (-row[1], row[0]))
     return " · ".join(f"{flag_} +{code} {name} — {count}" for (code, name, flag_), count in rows)

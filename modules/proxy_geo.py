@@ -338,7 +338,7 @@ async def rebalance(storage, in_use=set, before=None) -> str:
     # no await from here to the moves: none is taken or moved in between
     # the restricted ones go on their own proxies (rehome), never by country: one still on the pool, not moved there
     # yet, is counted as no country's — it takes its place, and moves not
-    aside = set(restricted_workers.load()) if spare else set()
+    aside = restricted_workers.load() if spare else set()
     keys = {proxy.key() for proxy in pool}
     accounts = {path: (None if path in aside else phone_countries.country_of(js.account.account.phone_number),
                        js.account.proxy)
@@ -357,5 +357,5 @@ def summary(home: str, proxies: list[Proxy]) -> str:
     counts = Counter(known.get(_name(proxy)) for proxy in proxies)
     if not any(code for code in counts):
         return ""
-    return " · ".join(f"{phone_countries.flag(code) if code else '❔'} {count}"
+    return " · ".join(f"{phone_countries.flag(code)} {count}"
                       for code, count in sorted(counts.items(), key=lambda row: (row[0] is None, -row[1])))

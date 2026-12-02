@@ -21,3 +21,12 @@ def test_synced_before_the_rename(tmp_path, monkeypatch):
 
     json_file.save(str(tmp_path / "x.json"), {"a": 1})
     assert events == ["fsync", "replace"]
+
+
+def test_a_rewrite_of_the_same_size_within_one_mtime_tick_changes_the_stamp(tmp_path):
+    path = str(tmp_path / "x.json")
+    json_file.save(path, {"month": "2023-04"})
+    before = json_file.stamp(path)
+    json_file.save(path, {"month": "2023-05"})
+    os.utime(path, ns=(before[0], before[0]))  # the same tick
+    assert json_file.stamp(path) != before

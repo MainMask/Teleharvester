@@ -23,6 +23,7 @@ from modules import json_file, project_card, projects, scraped_files
 from modules.registry import COLLECT, title
 from modules.scraper_creds import build_credentials
 from scraper.channels import parse_channels, started
+from scraper.errors import ScrapeError, ScrapeInterrupted
 from scraper.scrape import ScrapeParams, parse_date, pending_resume, resume_params
 
 router = Router()
@@ -188,7 +189,7 @@ async def scrape_dmin(message: Message, state: FSMContext):
 
 
 def _scrape_params(data: dict) -> ScrapeParams:
-    """SystemExit / ValueError on bad input (parse_date raises SystemExit on a bad date)."""
+    """ScrapeError / ValueError on bad input."""
     return ScrapeParams(
         channels=parse_channels(data["channels"]),
         date_min=parse_date(data["date_min"]),
@@ -217,7 +218,7 @@ async def scrape_run(message: Message, state: FSMContext):
     data = {**await state.get_data(), "date_max": date_max}
     try:
         params = _scrape_params(data)
-    except (Exception, SystemExit) as err:
+    except Exception as err:
         await ask_again(message, f"⚠️ Неверные параметры: {err}. Пришлите дату «по» ещё раз:")  # the step stays
         return
 
@@ -356,7 +357,7 @@ async def _start_scrape(callback: CallbackQuery, state: FSMContext, pool: Worker
     await callback.message.edit_reply_markup(reply_markup=None)  # ▶️ pressed once: one scrape
     try:
         params = _scrape_params(data)
-    except (Exception, SystemExit) as err:
+    except Exception as err:
         await common.to_collect(callback.message, f"⚠️ Неверные параметры: {err}", scrapes)
         return
     await _run_scrape(callback.bot, callback.message.chat.id, scrapes, pool, personal, params)
@@ -396,13 +397,12 @@ async def _run_scrape(bot, chat_id: int, scrapes: JobManager, pool: WorkerPool, 
                      f"Остальные функции бота доступны{'' if account.personal else ' — без этого воркера'}.",
             parse_mode="HTML", reply_markup=stop_kb(scrapes.key, "scrape_stop"))
         await scraping.do_scrape(build_credentials(account.client), params)
-    except SystemExit as err:
-        # a str code is a user-input error with its reason; an int one an interrupted run,
-        # which exits before any output file is written
-        if isinstance(err.code, str) and err.code:
-            _drop_marker(pool.storage.home)
-            await menu(f"⚠️ Парсинг не выполнен: {err}")
-        elif stop.is_set() and not common.shutting_down:  # the operator's ⏹
+    except ScrapeError as err:  # an input it can't work on, with its reason
+        _drop_marker(pool.storage.home)
+        await menu(f"⚠️ Парсинг не выполнен: {err}")
+        return
+    except ScrapeInterrupted:  # ended before any output file is written
+        if stop.is_set() and not common.shutting_down:  # the operator's ⏹
             _drop_marker(pool.storage.home)
             await menu(f"⏹ Парсинг остановлен. Собранное сохранено: нажмите «{SCRAPE}» — бот предложит продолжить.")
         elif not common.shutting_down:  # interrupted: the marker stays for a restart to continue it

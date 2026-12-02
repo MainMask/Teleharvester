@@ -121,7 +121,7 @@ def _proxy(storage, path: str, account: dict, countries: dict) -> str:
     exit_ = proxy_geo.cached(storage.home, js.account.proxy, countries)
     number = phone_countries.country_of(account.get("phone_number"))
     return f" · 🌐{'⚠️' if number and exit_ and number != exit_ else ''}" \
-           f"{phone_countries.flag(exit_) if exit_ else '❔'}"
+           f"{phone_countries.flag(exit_)}"
 
 
 @router.callback_query(AccountBaseCB.filter(F.action == "cat"))

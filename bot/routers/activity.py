@@ -1,4 +1,3 @@
-import asyncio
 import secrets
 
 from aiogram import F, Router
@@ -95,11 +94,7 @@ async def _poll_answers(pool: WorkerPool, functions: dict, link: str) -> list[st
     instance, _ = resolve(functions, "poll")
     try:
         return await borrow(pool, client, path, lambda: instance.answers(client, link), CHAT_LOOKUP_TIMEOUT)
-    except asyncio.CancelledError:
-        if asyncio.current_task().cancelling():  # the bot is stopping
-            raise
-        return "соединение прервано"  # a job's end released the worker mid-read
-    except (Exception, SystemExit) as err:  # SystemExit: a logged-out session
+    except Exception as err:
         return str(err) or "Telegram не ответил вовремя"
 
 

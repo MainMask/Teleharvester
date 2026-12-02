@@ -9,11 +9,21 @@ from modules import flood_quarantine, restricted_workers
 from modules.registry import ADD, PROXIES, RISKY, BotFunction, menu_path
 
 
+class Interrupted(ConnectionError):
+    """borrow()'s work cut short: a job's end released the account mid-use (Telethon cancels a disconnected client's
+    requests)."""
+
+    def __init__(self):
+        super().__init__("соединение прервано")
+
+
 async def borrow(pool, client, path: str, work, timeout: float):
     """work() on the account's own client — a worker's is the one its jobs and the auto-reply use,
     so its key is never used from a second connection — connected for it, within `timeout`
     (connect() too: a dead proxy must not hang the button). The account counts as busy meanwhile
-    (no scrape starts on it); one a job or the auto-reply uses stays connected, else it is released."""
+    (no scrape starts on it); one a job or the auto-reply uses stays connected, else it is released.
+    Whatever goes wrong is an Exception for the caller (a timeout's has no text), Interrupted for a release mid-use;
+    only the bot's own stop cancels."""
     async def run():
         await connect_client(client)  # a no-op if a job already has it connected
         return await work()
@@ -21,6 +31,10 @@ async def borrow(pool, client, path: str, work, timeout: float):
     pool.borrowed[path] += 1  # before any await: a scrape must not start on it meanwhile
     try:
         return await asyncio.wait_for(run(), timeout)
+    except asyncio.CancelledError:
+        if asyncio.current_task().cancelling():  # the bot is stopping
+            raise
+        raise Interrupted() from None
     finally:
         pool.borrowed[path] -= 1  # before the busy check, or it would see this use itself
         if not pool.borrowed[path]:
@@ -100,7 +114,8 @@ class WorkerPool:
         workers = [w for w in workers if w not in scraped]
         frozen = [] if getattr(func_instance, "frozen_too", False) else self._frozen(workers)
         workers = [w for w in workers if w not in frozen]
-        ends = {id(w): end for w in workers if (end := self.resting_until(w)) is not None}
+        rest_ends = flood_quarantine.rest_ends()
+        ends = {id(w): end for w in workers if (end := rest_ends.get(self.storage.get_session_path(w))) is not None}
         resting = [w for w in workers if id(w) in ends]
         workers = [w for w in workers if id(w) not in ends]
         proxyless = [w for w in workers if not self.has_proxy(w)] if risky else []
@@ -109,7 +124,7 @@ class WorkerPool:
         func_instance.sessions = workers
         # a mailing keeps their people for them (see split_queues); a frozen one's till released: then they go to the
         # others, as a released one's (drop_restricted) — and it is not told twice, here and there
-        released = set(restricted_workers.load_released())
+        released = restricted_workers.load_released()
         func_instance.on_hold = scraped + resting + proxyless + [
             w for w in frozen if self.storage.get_session_path(w) not in released]
         return workers, scraped, list(ends.values()), proxyless, frozen
@@ -118,10 +133,6 @@ class WorkerPool:
         """The ones the last status check found frozen: they can do next to nothing (Telegram's read-only mode)."""
         frozen = restricted_workers.frozen_paths()
         return [w for w in workers if self.storage.get_session_path(w) in frozen]
-
-    def resting_until(self, worker) -> float | None:
-        """When the worker's rest or quarantine ends; None if it is on neither."""
-        return flood_quarantine.resting(self.storage.get_session_path(worker))
 
     def has_proxy(self, worker) -> bool:
         """The worker connects through a proxy of its own: a .jsession's; a .session keeps none."""

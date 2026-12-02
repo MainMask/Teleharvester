@@ -12,7 +12,7 @@ import html
 import logging
 import os
 
-from bot.routers._common import MAX_MESSAGE
+from bot.routers._common import chunked
 from bot.services import periodic
 from bot.services.admins import tell
 from bot.services.proxy_daily import alert
@@ -94,13 +94,7 @@ def text_blocks(workspaces, now: datetime.datetime) -> tuple[list[str], list[int
     # the abbreviations the numbers show (Sent, Leads, ROI…), named under the last project: in the summary's own words
     if legend := outreach.legend("\n".join(blocks)):
         blocks[-1] += "\n\n" + fold(f"<i>{html.escape(legend)}</i>")
-    messages, current = [], title
-    for block in blocks:
-        if len(current) + len(block) + 2 > MAX_MESSAGE:
-            messages.append(current)
-            current = ""
-        current += ("\n\n" if current else "") + block
-    return messages + [current], told
+    return chunked(title, blocks), told
 
 
 async def run_due(bot, workspaces, admins, now: datetime.datetime):

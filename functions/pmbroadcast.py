@@ -16,39 +16,25 @@ class PmBroadcastFunc(TelethonFunction):
     """Broadcast to PM"""
 
     async def broadcast(self, session, peer, content, by_phone_number, report):
-        async with self.storage.ainitialize_session(session):
-            me = await self.poll_me(session, report)
-            if me is None:
-                return
-
+        async def act(me) -> str:
+            target = peer
             if by_phone_number:
                 try:
                     users = await self.import_phone_contact(session, peer)
                 except Exception as err:
-                    # one account's failure must not abort the gather for the others
-                    self.progress_failed()
-                    await report(f"[{me.first_name}] не удалось найти номер {peer}: {err}")
-                    return
-
+                    raise LookupError(f"не удалось найти номер {peer}: {err}") from err
                 if not users:
-                    self.progress_failed()
-                    await report(f"[{me.first_name}] не удалось найти номер {peer}")
-                    return
-
-                peer = users[0]
-
+                    raise LookupError(f"не удалось найти номер {peer}")
+                target = users[0]
             try:
-                await rich_message.send(session, peer, content, self.safe_call, report=report)
+                await rich_message.send(session, target, content, self.safe_call, report=report)
             except AccountLimited as err:
-                self.progress_failed()
-                await report(f"[{me.first_name}] лимит: {err}")
+                raise RuntimeError(f"лимит: {err}") from err
             except Exception as err:
-                self.progress_failed()
-                reason = rich_message.refusal_reason(err)
-                await report(f"[{me.first_name}] не отправлено: {reason or err}")
-            else:
-                self.progress_ok()
-                await report(f"[{me.first_name}] отправлено.")
+                raise RuntimeError(rich_message.refusal_reason(err) or str(err)) from err
+            return "отправлено."
+
+        await self.each_worker(session, report, act, "не отправлено")
 
     async def run(self, peer, content, by_phone_number, report):
         await self.run_sequential(

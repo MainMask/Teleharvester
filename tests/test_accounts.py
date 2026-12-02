@@ -713,7 +713,7 @@ def _age_pool(tmp_path, monkeypatch, others):
         return "10.2026"
     monkeypatch.setattr(accounts.card, "borrow", borrow)
     monkeypatch.setattr(accounts.card.account_age, "ask_month", ask_month)
-    monkeypatch.setattr(accounts.card.restricted_workers, "load", lambda: ["sessions/banned.jsession"])
+    monkeypatch.setattr(accounts.card.restricted_workers, "load", lambda: {"sessions/banned.jsession"})
     return pool, personal, kept, asked
 
 

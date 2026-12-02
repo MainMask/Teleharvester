@@ -38,6 +38,13 @@ class InvitingFunc(TelethonFunction):
     def public_ref(link):
         return "@" + channel_slug(link)
 
+    @classmethod
+    def join_request(cls, link):
+        """The request joining `link`'s chat: a public one by its @name, a private one by its invite."""
+        if cls.is_public(link):
+            return JoinChannelRequest(cls.public_ref(link))
+        return ImportChatInviteRequest(cls.invite_hash(link))
+
     @staticmethod
     def chunkify(lst, n):
         """n runs of the list, as even as can be: a worker's share is one stretch of the listing,
@@ -58,24 +65,14 @@ class InvitingFunc(TelethonFunction):
 
     async def resolve_source(self, session, link):
         """Join the source with this account and return its entity (access hashes valid for it)."""
-        if self.is_public(link):
-            ref = self.public_ref(link)
-
-            try:
-                if chat := self.joined_chat(await self.call(session, JoinChannelRequest(ref))):
-                    return chat
-            except UserAlreadyParticipantError:
-                pass
-            return await session.get_entity(ref)
-
-        hash_ = self.invite_hash(link)
-
         try:
-            if chat := self.joined_chat(await self.call(session, ImportChatInviteRequest(hash_))):
+            if chat := self.joined_chat(await self.call(session, self.join_request(link))):
                 return chat
         except UserAlreadyParticipantError:
             pass
-        return (await self.call(session, CheckChatInviteRequest(hash_))).chat  # ChatInviteAlready
+        if self.is_public(link):
+            return await session.get_entity(self.public_ref(link))
+        return (await self.call(session, CheckChatInviteRequest(self.invite_hash(link)))).chat  # ChatInviteAlready
 
     async def invite(self, session, source_link, destination, target_ids, report, index=0):
         """The worker invites its share (`target_ids`), worker_gap between its invites; the `index`-th worker of the
@@ -89,14 +86,12 @@ class InvitingFunc(TelethonFunction):
                 source = await self.resolve_source(session, source_link)
                 dest = await session.get_entity(destination)
             except Exception as err:
-                self.progress_failed()
-                await report(f"[!] воркер не подготовлен: {err}")
+                await self.report_failed(report, f"[!] воркер не подготовлен: {err}")
                 self.progress_drop(len(target_ids))
                 return
 
             if isinstance(dest, types.Chat):  # a basic group: InviteToChannel needs a channel/supergroup
-                self.progress_failed()
-                await report(f"[!] [{me.first_name}] чат назначения — не супергруппа и не канал")
+                await self.report_failed(report, f"[!] [{me.first_name}] чат назначения — не супергруппа и не канал")
                 self.progress_drop(len(target_ids))
                 return
 
@@ -129,27 +124,23 @@ class InvitingFunc(TelethonFunction):
                             users=[user]
                         ))
                     except AccountLimited as err:
-                        self.progress_failed()
-                        await report(f"[{me.first_name}] лимит, остановка. {err}")
+                        await self.report_failed(report, f"[{me.first_name}] лимит, остановка. {err}")
                         break
                     except ChatAdminRequiredError:
-                        self.progress_failed()
-                        await report(f"[!] [{me.first_name}] нет прав приглашать в чат назначения")
+                        await self.report_failed(report, f"[!] [{me.first_name}] нет прав приглашать в чат назначения")
                         break
                     except (UserPrivacyRestrictedError, UserNotMutualContactError,
                             UserChannelsTooMuchError, UserBotError):
                         self._limits.bump(aid)  # the request was sent: counts toward the daily cap
                     except Exception as err:
-                        self.progress_failed()
-                        await report(f"[{me.first_name}] пропуск 🆔 {user.id}: {err}")
+                        await self.report_failed(report, f"[{me.first_name}] пропуск 🆔 {user.id}: {err}")
                     else:
                         self._limits.bump(aid)  # the request reached Telegram
                         # privacy-restricted users come back in missing_invitees, not as an
                         # error: not invited, but the request was sent, so the delay still applies
                         if not getattr(result, "missing_invitees", None):
                             added += 1
-                            self.progress_ok()
-                            await report(f"[{me.first_name}] приглашён 🆔 {user.id}, всего: {added}")
+                            await self.report_ok(report, f"[{me.first_name}] приглашён 🆔 {user.id}, всего: {added}")
 
                     tried += 1
                     self.progress_step()
@@ -157,8 +148,7 @@ class InvitingFunc(TelethonFunction):
                         break
                     await self.gap()  # minutes, not seconds: invites are what Telegram limits hardest
             except Exception as err:
-                self.progress_failed()
-                await report(f"[{me.first_name}] не удалось прочитать участников: {err}")
+                await self.report_failed(report, f"[{me.first_name}] не удалось прочитать участников: {err}")
 
             # a limit / no rights / users not found in the source: the rest won't be tried
             self.progress_drop(len(target_ids) - tried)
@@ -193,8 +183,7 @@ class InvitingFunc(TelethonFunction):
         target_ids = await self.parse_targets(source_link, report)
 
         if target_ids is None:
-            self.progress_failed()
-            await report("Не удалось получить участников исходного чата ни одним воркером")
+            await self.report_failed(report, "Не удалось получить участников исходного чата ни одним воркером")
             return
         if not target_ids:  # read, but only bots and the stop list's people in it
             await report("Приглашать некого: в исходном чате нет участников, кроме ботов и тех, кто в стоп-листе.")

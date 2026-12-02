@@ -70,12 +70,13 @@ def remind(home: str, worker: str, user: int, days: int, now: datetime | None = 
     return at
 
 
-def _closed(home: str, stages: dict | None = None) -> dict[tuple[str, int], str]:
+def _closed(home: str, stages: dict | None = None, paid: dict | None = None) -> dict[tuple[str, int], str]:
     """{lead: when it was closed} of the paid and the lost (its last stage ❌; marked at a stage of the way again, it is
-    open). `stages`: outreach.lead_stages(home), if the caller has them."""
+    open). `stages`: outreach.lead_stages(home), `paid`: outreach.paid_pairs(home), if the caller has them."""
     stages = outreach.lead_stages(home) if stages is None else stages
+    paid = outreach.paid_pairs(home) if paid is None else paid
     found = {pair: stage["at"] for pair, stage in stages.items() if stage["stage"] == outreach.LOST}
-    for pair, mark in outreach.paid_pairs(home).items():
+    for pair, mark in paid.items():
         found[pair] = max(found.get(pair, ""), mark["at"])
     return found
 
@@ -87,10 +88,10 @@ def _pending(mark: dict, closed: str | None) -> bool:
         closed and closed > mark.get("remind_set", ""))
 
 
-def reminder(home: str, worker: str, user: int) -> str | None:
-    """When the lead is to be reminded of (_pending)."""
+def reminder(home: str, worker: str, user: int, stages: dict | None = None, paid: dict | None = None) -> str | None:
+    """When the lead is to be reminded of (_pending); `stages`, `paid`: _closed's."""
     mark = json_file.load_or(_path(home), {}).get(_key(worker, user), {})
-    return mark["remind"] if _pending(mark, _closed(home).get((worker, user))) else None
+    return mark["remind"] if _pending(mark, _closed(home, stages, paid).get((worker, user))) else None
 
 
 def due_reminders(home: str, now: datetime) -> list[dict]:

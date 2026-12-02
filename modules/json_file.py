@@ -21,6 +21,16 @@ def load_or(path: str, default):
         return default
 
 
+def stamp(path: str) -> tuple[int, int, int] | None:
+    """(mtime, size, inode) of the file, None if there is none: what a cache of what was read from it is checked by.
+    The inode: save's rename gives each rewrite a new one, even within one mtime tick and at the same size."""
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return None
+    return stat.st_mtime_ns, stat.st_size, stat.st_ino
+
+
 def save(path: str, data):
     """Written whole or not at all (modules/atomic_file.py)."""
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)

@@ -15,7 +15,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 from bot.callbacks import LeadCB, PayCB, ReplyCB
 from bot.keyboards.common import button, cancel_kb
 from bot.keyboards.menu import nav_button, screen_kb
-from bot.routers._common import require_text, stale_tap
+from bot.routers._common import pick_from, require_text, stale_tap
 from bot.routers.replies import ask_reply, card_button
 from bot.routers.inbox import worker_label
 from bot.services import screens
@@ -58,12 +58,13 @@ def card(pool: WorkerPool, project: int, worker: str, user: int, origin: str) ->
     """(text, keyboard) of the lead's card: who, its stage, its ⏰, what they wrote last; the stages' buttons (the
     current one ✅), ⏰ 1/3/7 days, ✍️ Ответить, ⬅️ to where it was opened."""
     home, pair = pool.storage.home, (worker, user)
-    stage, refused = outreach.lead_stages(home).get(pair), pair in outreach.refused_pairs(home)
+    stages, paid = outreach.lead_stages(home), outreach.paid_pairs(home)
+    stage, refused = stages.get(pair), pair in outreach.refused_pairs(home)
     said = [m for m in outreach.dialogs(home) if m["worker"] == worker and m["user"] == user and m.get("dir") != "out"]
-    remind = inbox.reminder(home, worker, user)
+    remind = inbox.reminder(home, worker, user, stages, paid)
     who, label = html.escape(_who(home, worker, user)), html.escape(worker_label(pool, worker))
     lines = [f"{head(LEAD)} — {who} · воркер {label}", "",
-             f"Стадия: <b>{html.escape(_stage_text(stage, refused, outreach.paid_pairs(home).get(pair)))}</b>"]
+             f"Стадия: <b>{html.escape(_stage_text(stage, refused, paid.get(pair)))}</b>"]
     if remind:
         lines.append(f"⏰ Напомню: {outreach.shown_time(remind)}")
     if said:
@@ -199,10 +200,9 @@ async def lead_why(callback: CallbackQuery, callback_data: LeadCB, state: FSMCon
         await callback.message.edit_text(f"{head(outreach.STAGES[outreach.LOST])} — причина одним сообщением:",
                                          parse_mode="HTML", reply_markup=cancel_kb(LeadReason.text, back))
         return
-    if not callback_data.value.isdigit() or int(callback_data.value) >= len(outreach.LOST_REASONS):
+    if (reason := pick_from(outreach.LOST_REASONS, callback_data.value)) is None:
         await stale_tap(callback)
         return
-    reason = outreach.LOST_REASONS[int(callback_data.value)]
     await asyncio.to_thread(outreach.log_stage, pool.storage.home, callback_data.worker, callback_data.user,
                             outreach.LOST, reason)
     await callback.answer(f"{outreach.STAGES[outreach.LOST]}: {reason}")

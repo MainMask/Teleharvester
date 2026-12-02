@@ -85,7 +85,7 @@ async def show_list(message: Message, state: FSMContext, note: str = "", edit: b
                                f"групп или список. Готовые файлы парсинга станут проектом через «{FROM_SCRAPE}»."))
     listed = paged_kb("prj", [(project_card.label(p), str(i)) for i, p in enumerate(items)], page)
     actions = [(NEW_PROJECT, "new")]
-    if scraped_files.scrape_names(limit=1):  # which of them can be a project: asked on the button
+    if await asyncio.to_thread(scraped_files.scrape_names, 1):  # which of them can be a project: asked on the button
         actions.append((FROM_SCRAPE, "import"))
     markup = InlineKeyboardMarkup(inline_keyboard=[*listed.inline_keyboard,
                                                    *choice_kb("prj", actions).inline_keyboard])

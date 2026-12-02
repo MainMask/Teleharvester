@@ -14,6 +14,7 @@ from bot.keyboards.menu import back_kb
 from bot.services import autoreply, login as logins
 from bot.services.delegation import WorkerPool
 from bot.services.jobs import JobManager
+from bot.services.screens import find_project
 from modules import projects, restricted_workers, scraped_files, warmup
 from modules.registry import PROJECTS
 from modules.scraper_creds import find_account, scrape_accounts
@@ -205,11 +206,8 @@ class ProjectMiddleware(BaseMiddleware):
         chat = chat_of(event)
         if self.workspaces.current.get(chat) == project_id:
             return True
-        try:
-            project = next((p for p in projects.load() if p.id == project_id), None)
-        except ValueError:  # an unreadable projects file: 📁 Проекты says why
-            project = None
-        if project is None:
+        project = find_project(lambda p: p.id == project_id)
+        if project is None:  # or an unreadable projects file: 📁 Проекты says why
             await event.answer(PROJECT_GONE, show_alert=True)
             return False
         await logins.close(chat)

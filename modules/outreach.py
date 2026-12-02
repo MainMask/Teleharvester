@@ -146,6 +146,15 @@ def legend(text: str) -> str:
                       if re.search(rf"(?<![\w-]){re.escape(abbr)}(?![\w-])", text))
 
 
+def _lines(home: str, name: str) -> list[dict]:
+    """The project's log `name` (a *_NAME), as logged."""
+    return json_file.load_lines(os.path.join(home, name))
+
+
+def _append(home: str, name: str, entry: dict):
+    json_file.append_line(os.path.join(home, name), entry)
+
+
 def _now() -> str:
     return datetime.now().strftime(TIME_FORMAT)
 
@@ -329,17 +338,26 @@ def run_hypothesis(home: str, run: int) -> int | None:
 
 def sends(home: str) -> list[dict]:
     """The project's sends (log_send's entries), as logged."""
-    return json_file.load_lines(os.path.join(home, SENDS_NAME))
+    return _lines(home, SENDS_NAME)
+
+
+_names: dict[str, tuple[tuple, dict]] = {}  # home -> (its sends log's stamp, usernames')
 
 
 def usernames(home: str) -> dict[tuple[str, int], str]:
-    """{(worker, person): their @username as the last send that knew it logged it}."""
-    return {(s["worker"], s["user"]): s["username"] for s in sends(home) if s.get("username")}
+    """{(worker, person): their @username as the last send that knew it logged it}. The log is read again only once
+    it changed: a lead card, a reply, the inbox and the stop list ask on every tap."""
+    stamp = json_file.stamp(os.path.join(home, SENDS_NAME))
+    cached = _names.get(home)
+    if cached is None or cached[0] != stamp:
+        cached = _names[home] = (stamp, {(s["worker"], s["user"]): s["username"] for s in sends(home)
+                                         if s.get("username")})
+    return dict(cached[1])
 
 
 def dialogs(home: str) -> list[dict]:
     """The project's dialogs' messages (log_message's entries), as logged."""
-    return json_file.load_lines(os.path.join(home, DIALOGS_NAME))
+    return _lines(home, DIALOGS_NAME)
 
 
 def log_send(home: str, run: int, worker: str, user: int, username: str | None, variant: str | None = None,
@@ -357,12 +375,12 @@ def log_send(home: str, run: int, worker: str, user: int, username: str | None, 
         entry["source"] = source
     if premium is not None:
         entry["premium"] = premium
-    json_file.append_line(os.path.join(home, SENDS_NAME), entry)
+    _append(home, SENDS_NAME, entry)
 
 
 def log_read(home: str, worker: str, user: int, max_id: int):
     """The person read the worker's messages up to `max_id` (seen now, by the replies' poll)."""
-    json_file.append_line(os.path.join(home, READS_NAME),
+    _append(home, READS_NAME,
                           {"worker": worker, "user": user, "max_id": max_id, "at": _now()})
 
 
@@ -395,7 +413,7 @@ def find_mailed(home: str, who: str) -> tuple[str, int] | None:
     who = who.strip().lstrip("@").lower()
     if not who:
         return None
-    sends = sorted(json_file.load_lines(os.path.join(home, SENDS_NAME)), key=lambda s: s["at"])
+    sends = sorted(_lines(home, SENDS_NAME), key=lambda s: s["at"])
     # the person's id: a send that knew their username tells it to the others (a base row may have had none)
     users = {send["user"] for send in sends if str(send["user"]) == who or (send.get("username") or "").lower() == who}
     found = [send for send in sends if send["user"] in users]
@@ -413,13 +431,13 @@ def log_payment(home: str, worker: str, user: int, amount: float | None, at: dat
         entry["toolsy"] = True
     if currency:
         entry["currency"] = currency
-    json_file.append_line(os.path.join(home, PAYMENTS_NAME), entry)
+    _append(home, PAYMENTS_NAME, entry)
 
 
 def synced_payment(home: str, user: int) -> float | None:
     """The person's sum synced from Toolsy (0: refunded), which an admin's mark can't change, whichever worker's
     (_paid); None if none."""
-    last = {m["worker"]: m["amount"] for m in json_file.load_lines(os.path.join(home, PAYMENTS_NAME))
+    last = {m["worker"]: m["amount"] for m in _lines(home, PAYMENTS_NAME)
             if m.get("toolsy") and m["user"] == user}  # a pair each: the one moved from holds 0
     return sum(last.values()) if last else None
 
@@ -436,7 +454,7 @@ def _attributed(home: str, payments: list[dict]) -> tuple[dict, dict]:
         if payment.get("currency"):
             total[2].add(payment["currency"])
     sends = defaultdict(list)
-    for send in sorted(json_file.load_lines(os.path.join(home, SENDS_NAME)), key=lambda s: s["at"]):
+    for send in sorted(_lines(home, SENDS_NAME), key=lambda s: s["at"]):
         sends[send["user"]].append(send)
     found = {}
     for user, (total, first, codes) in by_user.items():
@@ -461,7 +479,7 @@ def sync_payments(home: str, payments: list[dict]) -> tuple[int, list[dict]]:
     runs = _runs(home)
     sends, found = _attributed(home, payments)
     wanted = {(send["worker"], user): (total, first, send, code) for user, (total, first, send, code) in found.items()}
-    synced = {(m["worker"], m["user"]): m for m in json_file.load_lines(os.path.join(home, PAYMENTS_NAME))
+    synced = {(m["worker"], m["user"]): m for m in _lines(home, PAYMENTS_NAME)
               if m.get("toolsy")}  # in the file's order: the last one
 
     def change(user: int, send: dict | None, amount: float, was: float) -> dict:
@@ -493,13 +511,13 @@ def refuses(text: str) -> bool:
 
 def log_refusal(home: str, worker: str, user: int, on: bool = True):
     """The person's answer to the worker marked a refusal (`on`), or the mark taken off; the last mark stands."""
-    json_file.append_line(os.path.join(home, REFUSALS_NAME), {"worker": worker, "user": user, "at": _now(), "on": on})
+    _append(home, REFUSALS_NAME, {"worker": worker, "user": user, "at": _now(), "on": on})
 
 
 def refusals(home: str) -> dict[tuple[str, int], str]:
     """{(worker, person): when} of those whose last refusal mark is on."""
     last = {}
-    for mark in json_file.load_lines(os.path.join(home, REFUSALS_NAME)):
+    for mark in _lines(home, REFUSALS_NAME):
         last[(mark["worker"], mark["user"])] = mark
     return {pair: mark["at"] for pair, mark in last.items() if mark.get("on", True)}
 
@@ -517,14 +535,14 @@ def log_stage(home: str, worker: str, user: int, stage: str, reason: str | None 
     entry = {"worker": worker, "user": user, "stage": stage, "at": _now()}
     if reason:
         entry["reason"] = reason
-    json_file.append_line(os.path.join(home, STAGES_NAME), entry)
+    _append(home, STAGES_NAME, entry)
 
 
 def lead_stages(home: str) -> dict[tuple[str, int], dict]:
     """{(worker, person): {"stage": the last marked, "at": when, "reason": LOST's, "reached": how many of STEPS they
     got through at most — since the last NEW, which takes a mistaken mark back}}."""
     found = {}
-    for mark in json_file.load_lines(os.path.join(home, STAGES_NAME)):
+    for mark in _lines(home, STAGES_NAME):
         pair = (mark["worker"], mark["user"])
         step = STEPS.index(mark["stage"]) + 1 if mark["stage"] in STEPS else 0
         reason = mark.get("reason")
@@ -536,7 +554,7 @@ def lead_stages(home: str) -> dict[tuple[str, int], dict]:
 def stage_moves(home: str, day: str) -> dict[str, int]:
     """{stage: how many leads were marked at it on `day` ("YYYY-MM-DD")}, for the evening's summary."""
     moves = defaultdict(int)
-    for mark in json_file.load_lines(os.path.join(home, STAGES_NAME)):
+    for mark in _lines(home, STAGES_NAME):
         if mark["at"].startswith(day):
             moves[mark["stage"]] += 1
     return dict(moves)
@@ -550,7 +568,7 @@ def log_message(home: str, worker: str, user: int, text: str, out: bool = False,
     entry = {"worker": worker, "user": user, "at": when, "text": text[:MAX_REPLY_TEXT]}
     if out:
         entry.update(dir="out", auto=auto)
-    json_file.append_line(os.path.join(home, DIALOGS_NAME), entry)
+    _append(home, DIALOGS_NAME, entry)
 
 
 def guard(home: str, followup: bool, hypothesis: int | None, since: str, now: datetime | None = None) -> str | None:
@@ -574,7 +592,7 @@ def guard(home: str, followup: bool, hypothesis: int | None, since: str, now: da
     def ours(send) -> bool:
         return mine(runs.get(send["run"], {})) and send["at"] >= since
 
-    window = [s for s in _joined(home, runs) if ours(s)][-GUARD_WINDOW:]  # in time order
+    window = [s for s in _joined(home) if ours(s)][-GUARD_WINDOW:]  # in time order
     return _verdict(window, now) or _blocked(window)
 
 
@@ -583,9 +601,8 @@ def worker_verdicts(home: str, since: dict[str, str], now: datetime | None = Non
     follow-up's, from `since` ({worker: when}: its last ▶️ Вернуть) on — are past guard's bars (_verdict), or whose
     last WORKER_WINDOW have WORKER_STOPS people who asked to stop (_stops); the fine ones left out."""
     now = now or datetime.now()
-    runs = _runs(home)
     by_worker = defaultdict(list)
-    for send in _joined(home, runs):  # in time order
+    for send in _joined(home):  # in time order
         if send["at"] >= since.get(send["worker"], ""):
             by_worker[send["worker"]].append(send)
     stopped = stop_list.load()
@@ -667,7 +684,7 @@ def _asked(sends: list[dict], stopped: dict) -> list[dict]:
     not by a list sent to the bot: that says nothing of the worker; nor a chat found closed: no one asked, and its send
     is the unseen's already."""
     return [s for s in sends if (entry := stopped.get(str(s["user"]), {})).get("at", "") >= s["at"]
-            and entry.get("reason") not in (stop_list.LIST, stop_list.CLOSED)]
+            and stop_list.asked(entry)]
 
 
 def _stops(sends: list[dict], stopped: dict) -> str | None:
@@ -683,8 +700,8 @@ def resting(home: str, worker: str, now: datetime | None = None) -> str | None:
     """Why the worker (its session file's name) writes to no one more today: a person it wrote to asked today not to
     be written to (_asked) — the day a person complains, others report it as spam; None while no one has."""
     today = (now or datetime.now()).strftime("%Y-%m-%d")
-    stopped = {user: entry for user, entry in stop_list.load().items() if entry.get("at", "") >= today
-               and entry.get("reason") not in (stop_list.LIST, stop_list.CLOSED)}  # _asked's: no one asked
+    stopped = {user: entry for user, entry in stop_list.load().items()
+               if entry.get("at", "") >= today and stop_list.asked(entry)}
     if not stopped:  # most days: the sends are not read at all
         return None
     mine = [s for s in sends(home) if s["worker"] == worker]
@@ -715,10 +732,22 @@ def _verdict(sends: list[dict], now: datetime, least: int = GUARD_MIN, stopped: 
     return None
 
 
+_queues: dict[str, tuple[tuple, list[dict]]] = {}  # home -> (its logs' stamps, unanswered's)
+
+
 def unanswered(home: str) -> list[dict]:
     """The dialogs where the person wrote after the worker's last answer by a person (an admin's ✍️; the auto-reply
     is no answer), their answer not a refusal: [{"worker", "user", "username", "since": their first message since
-    that answer, "last": their last one, "text": its text}], the longest waiting first."""
+    that answer, "last": their last one, "text": its text}], the longest waiting first. The logs are read again only
+    once one changed: the inbox's reminder asks every few minutes, each project card too."""
+    stamps = tuple(json_file.stamp(os.path.join(home, name)) for name in (DIALOGS_NAME, REFUSALS_NAME, SENDS_NAME))
+    cached = _queues.get(home)
+    if cached is None or cached[0] != stamps:
+        cached = _queues[home] = (stamps, _unanswered(home))
+    return [dict(entry) for entry in cached[1]]
+
+
+def _unanswered(home: str) -> list[dict]:
     pending = {}  # (worker, person) -> their messages since the last answer by a person
     for message in sorted(dialogs(home), key=lambda m: m["at"]):
         pair = (message["worker"], message["user"])
@@ -757,13 +786,29 @@ def _links(run: dict | None, variant: str | None) -> list[str]:
     return run.get("links", [])
 
 
-def _joined(home: str, runs: dict) -> list[dict]:
+_JOINED_FROM = (SENDS_NAME, DIALOGS_NAME, REFUSALS_NAME, STAGES_NAME, READS_NAME, PAYMENTS_NAME, JOINS_NAME,
+                STATE_NAME)  # what _joined reads (the runs: STATE_NAME's)
+_joins_read: dict[str, tuple[tuple, list[dict]]] = {}  # home -> (_JOINED_FROM's stamps, _joined's sends)
+
+
+def _joined(home: str) -> list[dict]:
+    """_join's sends, the logs read again only once one changed: the autopilot's start, a hypothesis card, 📈, 🧪, 🗂
+    and 🏷 each ask for them, several times over. Each send a copy of its own."""
+    stamps = tuple(json_file.stamp(os.path.join(home, name)) for name in _JOINED_FROM)
+    cached = _joins_read.get(home)
+    if cached is None or cached[0] != stamps:
+        # the runs read after the stamps: ones a caller read before could be older than STATE_NAME's stamp
+        cached = _joins_read[home] = (stamps, _join(home, _runs(home)))
+    return [dict(send) for send in cached[1]]
+
+
+def _join(home: str, runs: dict) -> list[dict]:
     """Every send, with its reply (`reply`: the entry, `delay`: how long after the send) if the person answered
     it — a worker and person's earliest message, to their last send before it, once — and the dialog from there
     (`dialog`: the messages both ways, whatever was sent to them later); `read`: how long after the send it was
     seen read (an answer is a read too), `payment`: the person's payment mark (_paid); `links`: the invite links it
     carried (`runs`: id -> run), `joined`: when the person joined by one (_joins)."""
-    sends = sorted(json_file.load_lines(os.path.join(home, SENDS_NAME)), key=lambda s: s["at"])
+    sends = sorted(_lines(home, SENDS_NAME), key=lambda s: s["at"])
     by_pair = defaultdict(list)
     for send in sends:
         send["reply"], send["dialog"], send["read"], send["payment"] = None, [], None, None
@@ -811,7 +856,7 @@ def _blocks(sends: list[dict], runs: dict):
 
 def all_sends(home: str) -> list[dict]:
     """Every send of the project, as _joined gives them: the logs read once for all their uses."""
-    return _joined(home, _runs(home))
+    return _joined(home)
 
 
 def followup_candidates(home: str, days: float, now: datetime | None = None) -> list[dict]:
@@ -822,7 +867,7 @@ def followup_candidates(home: str, days: float, now: datetime | None = None) -> 
     now = now or datetime.now()
     runs = _runs(home)
     pairs = defaultdict(list)
-    for send in _joined(home, runs):  # in time order
+    for send in _joined(home):  # in time order
         pairs[(send["worker"], send["user"])].append(send)
     done = {user for (_, user), sends in pairs.items()
             if any(s["reply"] for s in sends) or any(runs.get(s["run"], {}).get("kind") == FOLLOWUP for s in sends)}
@@ -855,7 +900,7 @@ def _joins(home: str, sends: list[dict]):
         if send["links"]:
             by_user[send["user"]].append(send)
     seen = set()
-    for join in sorted(json_file.load_lines(os.path.join(home, JOINS_NAME)), key=lambda j: j["at"]):
+    for join in sorted(_lines(home, JOINS_NAME), key=lambda j: j["at"]):
         if (join["link"], join["user"]) in seen:
             continue
         seen.add((join["link"], join["user"]))
@@ -866,7 +911,7 @@ def _joins(home: str, sends: list[dict]):
 
 def _read_marks(home: str, by_pair: dict):
     """Each send with its message's id: read at the first read seen up to it (or its answer, if sooner)."""
-    for mark in sorted(json_file.load_lines(os.path.join(home, READS_NAME)), key=lambda m: m["at"]):
+    for mark in sorted(_lines(home, READS_NAME), key=lambda m: m["at"]):
         for send in by_pair.get((mark["worker"], mark["user"]), []):
             if send.get("msg") and send["msg"] <= mark["max_id"] and send["at"] <= mark["at"]:
                 delay = _time(mark["at"]) - _time(send["at"])
@@ -877,7 +922,7 @@ def paid_pairs(home: str) -> dict[tuple[str, int], dict]:
     """{(worker, person): their payment mark} of those who paid: a pair's last mark (an amount of 0: taken off). A
     person synced from Toolsy: the pair's last synced mark, in the file's order (its `at` is the first payment's), and
     no admin's mark of theirs, whichever worker's — or they would count twice."""
-    marks = json_file.load_lines(os.path.join(home, PAYMENTS_NAME))
+    marks = _lines(home, PAYMENTS_NAME)
     synced = {(mark["worker"], mark["user"]): mark for mark in marks if mark.get("toolsy")}
     synced_users = {user for _, user in synced}
     last = {}
@@ -1032,7 +1077,7 @@ def stats(home: str, now: datetime | None = None, since: datetime | None = None)
     start = since.strftime(TIME_FORMAT) if since else ""
     runs = _runs(home)
     grouped = defaultdict(list)
-    for send in _joined(home, runs):
+    for send in _joined(home):
         if send["at"] >= start:
             grouped[runs.get(send["run"], {}).get("hypothesis")].append(send)
     result = {}

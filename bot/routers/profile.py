@@ -12,13 +12,13 @@ from bot.callbacks import ChoiceCB, FunctionCB, ReserveCB
 from bot.keyboards.common import TICKS, button, cancel_kb, choice_kb, marks_kb
 from bot.keyboards.menu import nav_button
 from bot.routers._common import (DOWNLOAD_TIMEOUT, ask_again, back_answer, busy_step, busy_tap, confirm_late,
-                                 delete_quietly, ensure_workers, marks_step, read_text_document, require_channel_post,
-                                 require_text, resolve)
+                                 delete_quietly, ensure_workers, marks_step, require_channel_post,
+                                 require_text, resolve, sent_lines)
 from modules.registry import BOT_FUNCTIONS_BY_KEY, PROFILE, SECURITY, title
 from bot.services.delegation import WorkerPool
 from bot.services.jobs import JobManager
 from bot.services.security_daily import RESERVE_BUTTON
-from bot.services.screens import fold, head, listed
+from bot.services.screens import fold, head, listed, send
 from bot.states import ChangePhoto, PickWorkers, ProfileChannel, ProfileText, SetPassword
 from modules import content, login, profile_done, projects, restricted_workers, warmup
 from modules.scraper_creds import scrape_accounts
@@ -32,26 +32,10 @@ PHOTO_TMP_DIR = os.path.join("tmp", "photo")  # project-local, like tmp/broadcas
 MAX_LIST_FILE_SIZE = 1024 * 1024
 
 
-def _lines(text: str) -> list[str]:
-    return [line.strip() for line in text.splitlines() if line.strip()]
-
-
 def _file_kb(scope: str, region: str, name: str):
     """A button for the project's region's list (modules/content.py), if there is one."""
     count = len(content.pool(region, name))
     return choice_kb(scope, [(f"📄 Из списка региона ({count})", "file")]) if count else None  # its path: in the alert
-
-
-async def _sent_lines(message: Message) -> list[str] | None:
-    """The lines of a .txt the user sent; None (after a reply) if it's no usable list."""
-    text = await read_text_document(message, MAX_LIST_FILE_SIZE)
-    if text is None:
-        return None
-    lines = _lines(text)
-    if not lines:
-        await ask_again(message, "В файле нет ни одной строки. Пришлите ещё раз:")
-        return None
-    return lines
 
 
 # --- worker picker: a function's first step, so workers done earlier can be left out ---
@@ -83,7 +67,7 @@ async def _ask_workers(message: Message, state: FSMContext, key: str, pool: Work
     keys = [profile_done.worker_key(pool.storage, account.path) for account in accounts]
     profile_done.seed(keys)
     ledger, classname = profile_done.load(), BOT_FUNCTIONS_BY_KEY[key].classname
-    forever, status = set(restricted_workers.load()), restricted_workers.load_status()
+    forever, status = restricted_workers.load(), restricted_workers.load_status()
     scraping = pool.scraping.path if pool.scraping is not None else None
 
     warmups = warmup.load_state() if key in FRESH_AWARE else None
@@ -155,13 +139,15 @@ _HEADERS = {"bio": "Смена bio…", "name": "Смена имени…", "use
 
 
 async def _run(key: str, message: Message, pool: WorkerPool, functions: dict, manager: JobManager, only,
-               **kwargs):
-    """The function's run(report, **kwargs) on the picked workers (`only`)."""
+               header: str | None = None, cleanup=None, **kwargs):
+    """The function's run(report, **kwargs) on the picked workers (`only`), under `header` (else its _HEADERS');
+    `cleanup`: manager.run's."""
     instance, bot_function = resolve(functions, key)
     await manager.run(
         message.bot, message.chat.id, pool, instance, bot_function,
         lambda f, r: f.run(r, **kwargs),
-        _HEADERS[key],
+        header or _HEADERS[key],
+        cleanup=cleanup,
         only=only,
     )
 
@@ -236,7 +222,7 @@ async def text_from_file(callback: CallbackQuery, state: FSMContext, pool: Worke
 
 @router.message(ProfileText.text, F.document)
 async def text_list(message: Message, state: FSMContext, pool: WorkerPool, functions: dict, manager: JobManager):
-    lines = await _sent_lines(message)
+    lines = await sent_lines(message, MAX_LIST_FILE_SIZE)
     if lines is None:
         return
     data = await state.get_data()
@@ -276,13 +262,7 @@ async def photo_folder(callback: CallbackQuery, state: FSMContext, pool: WorkerP
     await callback.message.edit_reply_markup(reply_markup=None)  # chosen once: one run
     only = await _picked(state)
     await state.clear()
-    instance, bot_function = resolve(functions, "photo")
-    await manager.run(
-        callback.bot, callback.message.chat.id, pool, instance, bot_function,
-        lambda f, r: f.run(r),
-        "Смена фото (фото региона)…",
-        only=only,
-    )
+    await _run("photo", callback.message, pool, functions, manager, only, header="Смена фото (фото региона)…")
 
 
 NOT_AN_IMAGE = "Нужна картинка — фото или файл-изображение. Пришлите ещё раз:"
@@ -328,15 +308,8 @@ async def photo_upload(message: Message, state: FSMContext, pool: WorkerPool, fu
     if path is None:
         return
 
-    instance, bot_function = resolve(functions, "photo")
-
-    await manager.run(
-        message.bot, message.chat.id, pool, instance, bot_function,
-        lambda f, r: f.run(r, photo_path=path),
-        "Смена фото…",
-        cleanup=lambda: os.remove(path),
-        only=only,
-    )
+    await _run("photo", message, pool, functions, manager, only, header="Смена фото…",
+               cleanup=lambda: os.remove(path), photo_path=path)
 
 
 # --- the channel in the profile: a post's link, then a card of the new channels' fields, each as the post's channel's
@@ -391,8 +364,7 @@ async def _show_channel_card(message: Message, state: FSMContext, edit: bool = F
     """The card of the channels to make; `edit`: in the message's place (⬅️ К каналу's), else a new one (after a
     value typed)."""
     await state.set_state(ProfileChannel.card)
-    send = message.edit_text if edit else message.answer
-    await send(_channel_card(await state.get_data()), parse_mode="HTML", reply_markup=cancel_kb(
+    await send(message, edit)(_channel_card(await state.get_data()), parse_mode="HTML", reply_markup=cancel_kb(
         ProfileChannel.card, choice_kb("chan", [*((field.button, key) for key, field in CHANNEL_FIELDS.items()),
                                                 ("🔗 Ссылка в bio", "bio"), ("▶️ Создать каналы", "go")], (2, 2, 1))))
 
@@ -443,14 +415,9 @@ async def channel_card_tap(callback: CallbackQuery, callback_data: ChoiceCB, sta
         path = await _download_image(callback.message, file_id, manager)
         if path is None:
             return
-    instance, bot_function = resolve(functions, "setchannel")
-    await manager.run(
-        callback.bot, callback.message.chat.id, pool, instance, bot_function,
-        lambda f, r: f.run(r, link=data["channel_link"], photo_path=path, bio=data["channel_bio"], **own),
-        _HEADERS["setchannel"],
-        cleanup=(lambda: os.remove(path)) if path else None,
-        only=data["workers"],
-    )
+    await _run("setchannel", callback.message, pool, functions, manager, data["workers"],
+               cleanup=(lambda: os.remove(path)) if path else None,
+               link=data["channel_link"], photo_path=path, bio=data["channel_bio"], **own)
 
 
 @router.callback_query(ProfileChannel.value, ChoiceCB.filter(F.scope == "chan_back"))
@@ -474,7 +441,7 @@ async def channel_value(message: Message, state: FSMContext):
             return
         value = source.file_id
     elif CHANNEL_FIELDS[key].listable and message.document:
-        value = await _sent_lines(message)
+        value = await sent_lines(message, MAX_LIST_FILE_SIZE)
         if value is None:
             return
         longest = max(value, key=len)

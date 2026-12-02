@@ -17,8 +17,13 @@ class ClearPersonalChannelFunc(TelethonFunction):
             except Exception as err:
                 full, bio = None, f", bio не проверено: {err}"
             await self.call(session, UpdatePersonalChannelRequest(InputChannelEmpty()))
-            self.mark_done(session)
-            return f"канал убран из профиля{bio if full is None else await self.out_of_bio(session, full)}"
+            # marked here, not in each_worker's keep: a ⏹ while the bio is cleaned must not lose it
+            kept = ""
+            try:
+                self.mark_done(session)
+            except Exception as err:
+                kept = f" — ⚠️ но не сохранено: {err}"
+            return f"канал убран из профиля{bio if full is None else await self.out_of_bio(session, full)}{kept}"
 
         await self.each_worker(session, report, act, "не удалось убрать канал")
 
