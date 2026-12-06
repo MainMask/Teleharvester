@@ -124,4 +124,4 @@ Restore: stop the service, unpack into the bot's folder, put `.env` back, start 
 
 systemd units for the bot and its failure alert, the installer and the update steps:
 [deploy/README.md](deploy/README.md) (`deploy/bootstrap.sh` installs them). Check the installation with
-`python -m modules.selfcheck` (or ⚙️ Настройки → 🩻 Диагностика in the bot).
+`python -m modules.selfcheck` (or ⚙️ Настройки → 🩻 Диагностика сервера in the bot).

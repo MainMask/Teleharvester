@@ -38,7 +38,7 @@ systemctl enable --now teleharvester-bot
 journalctl -u teleharvester-bot -f
 ```
 
-Then check the whole installation (also ⚙️ Настройки → 🩻 Диагностика in the
+Then check the whole installation (also ⚙️ Настройки → 🩻 Диагностика сервера in the
 bot): `.env`, the bot's token, `config.toml`, the units, the bot's service,
 the projects' workers and proxies, the disk. Read-only; exit code 1 when
 something is ❌.

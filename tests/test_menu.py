@@ -34,7 +34,7 @@ from modules.registry import (
     BOT_FUNCTIONS_BY_KEY,
     CARD,
     COLLECT,
-    DIAGNOSTICS,
+    SELFCHECK,
     HYPOTHESES,
     FUNNEL,
     INBOX,
@@ -122,7 +122,7 @@ def test_activity_and_settings_are_hubs_of_their_screens():
     assert [[b.text for b in row] for row in screen_kb(ACTIVITY).inline_keyboard] == [
         [f"{WRITE} ›", f"{IN_CHATS} ›"], [f"{REPORTS} ›"], ["⬅️ Назад"]]
     assert [[b.text for b in row] for row in screen_kb(SETTINGS).inline_keyboard] == [
-        [f"{PAUSES} ›", f"{CAPS_SCREEN} ›"], [f"{FILTERS} ›", f"{DIAGNOSTICS} ›"]]
+        [f"{PAUSES} ›", f"{CAPS_SCREEN} ›"], [f"{FILTERS} ›", f"{SELFCHECK} ›"]]
     assert "<i>" not in screen_text(SECURITY).split("\n\n<i>⚠️")[0]  # no groups: no subheadings, only the note
 
 
@@ -615,7 +615,7 @@ def test_a_live_screen_s_refresh_is_on_its_last_row_by_its_back():
     assert {title for title, screen in SCREENS.items() if screen.refresh} == {TASKS, WARMUP, AUTOREPLY, ACCOUNT_LIST,
                                                                                 RESULTS, HYPOTHESES, PROXIES, AUTOPILOT,
                                                                                 INBOX, FUNNEL, STOP_LIST, CARD,
-                                                                                ACCOUNTS, COLLECT, BASE, DIAGNOSTICS}
+                                                                                ACCOUNTS, COLLECT, BASE, SELFCHECK}
 
 
 def test_a_saved_setting_brings_back_the_settings_screen_with_the_new_value():
@@ -790,7 +790,7 @@ def test_the_screens_with_live_values_or_of_their_own_kind_register_their_views(
     assert set(VIEWS) == {PROJECTS, CARD, COLLECT, BASE, MAILING, MANAGE, ACCOUNTS, ACCOUNT_LIST, PAUSES, CAPS_SCREEN,
                           FILTERS, AUTOREPLY,
                           TASKS, WARMUP, WARMUP_STEPS, RESULTS, HYPOTHESES, PROXIES, AUTOPILOT, INBOX, FUNNEL,
-                          STOP_LIST, DIAGNOSTICS}
+                          STOP_LIST, SELFCHECK}
 
 
 def test_the_tasks_button_shows_what_runs_and_keeps_the_form():

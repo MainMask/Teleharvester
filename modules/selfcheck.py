@@ -1,6 +1,6 @@
 """The whole installation checked at once, read-only (as Telemirror's selfcheck): .env, the bot's token, config.toml,
-the systemd units, the bot's service, the projects' workers and proxies, the disk. Also ⚙️ Настройки → 🩻 Диагностика
-in the bot. Exit code 1 when something is ❌.
+the systemd units, the bot's service, the projects' workers and proxies, the disk. Also
+⚙️ Настройки → 🩻 Диагностика сервера in the bot. Exit code 1 when something is ❌.
 
     python -m modules.selfcheck
 """

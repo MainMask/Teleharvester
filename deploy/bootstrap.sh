@@ -60,7 +60,7 @@ Done. The units are installed; the bot is NOT started. Next, by hand:
   systemctl enable --now teleharvester-bot
   journalctl -u teleharvester-bot -f
 
-  # then check the whole installation (or ⚙️ Настройки → 🩻 Диагностика):
+  # then check the whole installation (or ⚙️ Настройки → 🩻 Диагностика сервера):
   sudo -u teleharvester .venv/bin/python -m modules.selfcheck
 
 Details — deploy/README.md

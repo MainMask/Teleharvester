@@ -15,7 +15,7 @@ from bot.services import screens
 from bot.services.screens import head
 from bot.states import SetSetting
 from modules import selfcheck
-from modules.registry import CAPS, DIAGNOSTICS, FILTERS, PAUSES, SCREENS, SETTINGS, screen_of, title
+from modules.registry import CAPS, FILTERS, PAUSES, SCREENS, SELFCHECK, SETTINGS, screen_of, title
 from modules.settings import Settings, daily_text, parse_daily, parse_seconds, seconds_text
 
 router = Router()
@@ -195,8 +195,8 @@ async def _apply(message: Message, state: FSMContext, settings: Settings, raw: s
                                       parse_mode="HTML", reply_markup=screen_kb(screen, titles=titles))
 
 
-@screens.view(DIAGNOSTICS)  # 🩻 Диагностика: modules/selfcheck, read-only; its 🔄 checks again
+@screens.view(SELFCHECK)  # 🩻 Диагностика сервера: modules/selfcheck, read-only; its 🔄 checks again
 async def diagnostics(message: Message, state: FSMContext, edit: bool, **_):
     checks = await asyncio.to_thread(selfcheck.run)  # getMe and systemctl: off the event loop
-    lines = [screens.title_line(DIAGNOSTICS), selfcheck.summary(checks), "", *(html.escape(c.line()) for c in checks)]
-    await screens.show(message, DIAGNOSTICS, edit, "\n".join(lines))
+    lines = [screens.title_line(SELFCHECK), selfcheck.summary(checks), "", *(html.escape(c.line()) for c in checks)]
+    await screens.show(message, SELFCHECK, edit, "\n".join(lines))
