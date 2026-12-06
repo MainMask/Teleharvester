@@ -12,7 +12,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 from bot.callbacks import ChoiceCB, StopListCB
 from bot.keyboards.common import button, cancel_kb, choice_kb, page_nav
 from bot.keyboards.menu import screen_kb
-from bot.routers._common import ask_again, list_text, start_form
+from bot.routers._common import ask_again, list_text, message_of, start_form
 from bot.services import screens
 from bot.services.autoreply import STOP
 from bot.states import StopListAdd
@@ -112,7 +112,7 @@ async def add_done(callback: CallbackQuery, state: FSMContext):
     if await state.get_state() == StopListAdd.input.state:
         await state.clear()
     text, markup = await asyncio.to_thread(_view)
-    await callback.message.edit_text(text, parse_mode="HTML", reply_markup=markup)
+    await message_of(callback).edit_text(text, parse_mode="HTML", reply_markup=markup)
     await callback.answer()
 
 
@@ -126,7 +126,7 @@ async def take_off(callback: CallbackQuery, callback_data: StopListCB):
         if entry is None:  # taken off meanwhile
             callback_data = StopListCB(page=callback_data.page)
         else:
-            await callback.message.edit_text(
+            await message_of(callback).edit_text(
                 f"{screens.head('↩️ Убрать из стоп-листа')} {html.escape(_who(callback_data.key, entry))}? Рассылки и "
                 "дожим всех проектов снова смогут ему писать.", parse_mode="HTML",
                 reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
@@ -139,5 +139,5 @@ async def take_off(callback: CallbackQuery, callback_data: StopListCB):
         if callback_data.key.isdigit():  # an id: a list's @username or number has no refusals
             await asyncio.to_thread(projects.unrefuse, callback_data.key)
     text, markup = await asyncio.to_thread(_view, callback_data.page)
-    await callback.message.edit_text(text, parse_mode="HTML", reply_markup=markup)
+    await message_of(callback).edit_text(text, parse_mode="HTML", reply_markup=markup)
     await callback.answer("↩️ Убран из стоп-листа." if callback_data.key else None)

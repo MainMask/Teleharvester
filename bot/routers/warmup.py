@@ -11,7 +11,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from bot.callbacks import FunctionCB, WarmupCB
 from bot.keyboards.common import button
 from bot.keyboards.menu import back_kb, nav_button, screen_kb
-from bot.routers._common import (ask_again, busy_tap, confirm_late, ensure_workers,
+from bot.routers._common import (any_message_of, ask_again, busy_tap, confirm_late, ensure_workers, message_of,
                                  require_channel_post, require_text, resolve, stale_tap, start_form)
 from bot.services import screens, warmup_daily
 from bot.services.screens import head
@@ -107,7 +107,7 @@ async def warmup_run(callback: CallbackQuery, pool: WorkerPool, functions: dict,
     if not await ensure_workers(callback, pool):
         return
     instance, bot_function = resolve(functions, "warmup")
-    await manager.run(callback.bot, callback.message.chat.id, pool, instance, bot_function,
+    await manager.run(callback.bot, any_message_of(callback).chat.id, pool, instance, bot_function,
                       lambda f, r: f.run(r), "Прогрев…")
 
 
@@ -153,7 +153,7 @@ async def reset_ask(callback: CallbackQuery, pool: WorkerPool, workspace: Worksp
         return
     await callback.answer()
     project = workspace.project_id
-    await callback.message.edit_text(  # in 🔥's place: ✖️ brings it back
+    await message_of(callback).edit_text(  # in 🔥's place: ✖️ brings it back
         f"{head(RESET)} всех аккаунтов проекта? Они начнут прогрев с первого дня (оформление — заново).",
         parse_mode="HTML",
         reply_markup=_markup([[_button("♻️ Да, сбросить", "resetok", "", project),
@@ -169,8 +169,8 @@ async def reset_run(callback: CallbackQuery, pool: WorkerPool, manager: JobManag
     await callback.answer()
     paths = projects.account_files(pool.storage.directory)
     warmup.forget([warmup.key(pool.storage, path) for path in paths])
-    await callback.message.edit_text(f"✅ Прогрев сброшен: аккаунтов {len(paths)} начнут с первого дня.",
-                                     reply_markup=back_kb(WARMUP, workspace.project_id, fresh=False))
+    await message_of(callback).edit_text(f"✅ Прогрев сброшен: аккаунтов {len(paths)} начнут с первого дня.",
+                                         reply_markup=back_kb(WARMUP, workspace.project_id, fresh=False))
 
 
 # --- 🧩 Шаги ---
@@ -253,11 +253,11 @@ async def setting_next(callback: CallbackQuery, callback_data: WarmupCB, pool: W
         return
     settings = warmup.cycle(settings, field)
     if field == "daily" and settings["daily"]:
-        settings["chat"] = callback.message.chat.id  # the daily run reports here
+        settings["chat"] = any_message_of(callback).chat.id  # the daily run reports here
     warmup.save_settings(pool.storage.home, settings)
     await callback.answer()
     if field in warmup.STEPS or field in warmup.RANDOM.values():
         text, markup = _steps_view(pool, workspace.project_id)
     else:
         text, markup = _warmup_view(pool, manager, workspace.project_id)
-    await callback.message.edit_text(text, parse_mode="HTML", reply_markup=markup)
+    await message_of(callback).edit_text(text, parse_mode="HTML", reply_markup=markup)

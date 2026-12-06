@@ -8,7 +8,7 @@ from aiogram.types import CallbackQuery, Message
 from bot.callbacks import ChoiceCB, MenuAction, MenuCB
 from bot.keyboards.common import TICKS, cancel_kb, choice_kb, marks_kb, page_of, paged_kb
 from bot.keyboards.menu import back_kb
-from bot.routers._common import back_answer, ensure_workers, marks_step
+from bot.routers._common import back_answer, ensure_workers, marks_step, message_of
 from bot.services import screens
 from bot.services.screens import head
 from bot.services.delegation import WorkerPool
@@ -64,8 +64,8 @@ async def _ticked(callback: CallbackQuery, callback_data: ChoiceCB, state: FSMCo
                                       {"all": range(len(paths)), "none": []})
     if (new_picked, new_page) != (picked, page):  # an unchanged message can't be edited (📄 too)
         await state.update_data(picked=new_picked, move_page=new_page)
-        await callback.message.edit_text(_ticks_text(head, new_picked, len(paths)), parse_mode="HTML",
-                                         reply_markup=_ticks_kb(await state.get_state(), scope, labels, new_picked,
+        await message_of(callback).edit_text(_ticks_text(head, new_picked, len(paths)), parse_mode="HTML",
+                                             reply_markup=_ticks_kb(await state.get_state(), scope, labels, new_picked,
                                                                 new_page, go))
     return None
 
@@ -87,7 +87,7 @@ async def free_start(callback: CallbackQuery, state: FSMContext):
         await callback.answer(projects.NO_FREE, show_alert=True)
         return
     await callback.answer()
-    await _ask_ticks(callback.message, state, MoveWorkers.free, FREE_HEAD, "mv_free", free,
+    await _ask_ticks(message_of(callback), state, MoveWorkers.free, FREE_HEAD, "mv_free", free,
                      [projects.account_label(path) for path in free], "▶️ Добавить в проект", edit=True)
 
 
@@ -99,7 +99,7 @@ async def free_pick(callback: CallbackQuery, callback_data: ChoiceCB, state: FSM
         return
     await state.clear()
     moved, failed = take_free(pool, paths)
-    await callback.message.edit_text(
+    await message_of(callback).edit_text(
         _moved_text("✅ Добавлено в проект", moved, failed, len(paths), "Не добавлены")
         + f"\n🤖 Воркеров в проекте: {pool.count()}",
         parse_mode="HTML", reply_markup=back_kb(ADD, workspace.project_id, fresh=False))
@@ -115,7 +115,7 @@ async def move_start(callback: CallbackQuery, state: FSMContext, pool: WorkerPoo
     def note(path: str) -> str:
         return " ⏳ занят парсингом" if pool.scraped(path) else " ⏳ занят задачей" if pool.busy(path) else ""
     labels = [f"{account.label}{note(account.path)}" for account in workers]
-    await _ask_ticks(callback.message, state, MoveWorkers.out, OUT_HEAD, "mv_out",  # in 🤖 Аккаунты' place
+    await _ask_ticks(message_of(callback), state, MoveWorkers.out, OUT_HEAD, "mv_out",  # in 🤖 Аккаунты' place
                      [account.path for account in workers], labels, "▶️ Далее", edit=True)
 
 
@@ -146,8 +146,8 @@ async def move_pick(callback: CallbackQuery, callback_data: ChoiceCB, state: FSM
         return
     await state.set_state(MoveWorkers.target)
     await state.update_data(move_chosen=paths)
-    await callback.message.edit_text(f"{head(title('move'))} — куда перенести отмеченных ({len(paths)})?",
-                                     parse_mode="HTML", reply_markup=_targets_kb(others, 0))
+    await message_of(callback).edit_text(f"{head(title('move'))} — куда перенести отмеченных ({len(paths)})?",
+                                         parse_mode="HTML", reply_markup=_targets_kb(others, 0))
 
 
 @router.callback_query(MoveWorkers.target, ChoiceCB.filter(F.scope == "mv_to"))
@@ -159,7 +159,7 @@ async def move_to(callback: CallbackQuery, callback_data: ChoiceCB, state: FSMCo
             others = _others(workspace)
         except ValueError:  # an unreadable file: the page shown stays, the move says why
             return
-        await callback.message.edit_reply_markup(reply_markup=_targets_kb(others, page))
+        await message_of(callback).edit_reply_markup(reply_markup=_targets_kb(others, page))
         return
     data = await state.get_data()
     if callback_data.value == "targets":  # ⬅️ from the confirmation: where to, again
@@ -167,15 +167,15 @@ async def move_to(callback: CallbackQuery, callback_data: ChoiceCB, state: FSMCo
             others = _others(workspace)
         except ValueError:
             return
-        await callback.message.edit_text(f"{head(title('move'))} — куда перенести отмеченных "
-                                         f"({len(data['move_chosen'])})?", parse_mode="HTML",
-                                         reply_markup=_targets_kb(others, 0))
+        await message_of(callback).edit_text(f"{head(title('move'))} — куда перенести отмеченных "
+                                             f"({len(data['move_chosen'])})?", parse_mode="HTML",
+                                             reply_markup=_targets_kb(others, 0))
         return
     if callback_data.value == "back":  # the ticks again, as they were left
         await state.set_state(MoveWorkers.out)
-        await callback.message.edit_text(_ticks_text(OUT_HEAD, data["picked"], len(data["move_paths"])),
-                                         parse_mode="HTML",
-                                         reply_markup=_ticks_kb(MoveWorkers.out, "mv_out", data["move_labels"],
+        await message_of(callback).edit_text(_ticks_text(OUT_HEAD, data["picked"], len(data["move_paths"])),
+                                             parse_mode="HTML",
+                                             reply_markup=_ticks_kb(MoveWorkers.out, "mv_out", data["move_labels"],
                                                                 data["picked"], data["move_page"], "▶️ Далее"))
         return
     paths = data["move_chosen"]
@@ -185,12 +185,12 @@ async def move_to(callback: CallbackQuery, callback_data: ChoiceCB, state: FSMCo
         project = None if value == "free" else next(p for p in projects.load() if str(p.id) == value)
     except (ValueError, StopIteration):  # an unreadable file, or the project deleted meanwhile
         await state.clear()
-        await callback.message.edit_text("Этого проекта уже нет — начните заново.",
-                                         reply_markup=back_kb(ACCOUNT_LIST, workspace.project_id, fresh=False))
+        await message_of(callback).edit_text("Этого проекта уже нет — начните заново.",
+                                             reply_markup=back_kb(ACCOUNT_LIST, workspace.project_id, fresh=False))
         return
     where = "в свободные" if project is None else f"в проект «{project.name}»"
     if not confirmed:  # it can't be undone from here: asked first, in the list's place
-        await callback.message.edit_text(
+        await message_of(callback).edit_text(
             f"{head(title('move'))} воркеров: {len(paths)} — {html.escape(where)}? Люди, которых они добавили в "
             "контакты, в этом проекте перейдут к другим воркерам.", parse_mode="HTML",
             reply_markup=cancel_kb(MoveWorkers.target, choice_kb(
@@ -199,6 +199,6 @@ async def move_to(callback: CallbackQuery, callback_data: ChoiceCB, state: FSMCo
     await state.clear()
     target = None if project is None else workspaces.get(project.id)  # else it reads its folder when opened
     moved, failed = await move_out(pool, paths, project, target)
-    await callback.message.edit_text(_moved_text(f"✅ Перенесено {html.escape(where)}", moved, failed, len(paths)),
-                                     parse_mode="HTML",
-                                     reply_markup=back_kb(ACCOUNT_LIST, workspace.project_id, fresh=False))
+    await message_of(callback).edit_text(_moved_text(f"✅ Перенесено {html.escape(where)}", moved, failed, len(paths)),
+                                         parse_mode="HTML",
+                                         reply_markup=back_kb(ACCOUNT_LIST, workspace.project_id, fresh=False))

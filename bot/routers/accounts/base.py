@@ -17,7 +17,7 @@ from aiogram.types import BufferedInputFile, CallbackQuery, InlineKeyboardButton
 from bot.callbacks import AccountBaseCB, MenuAction, MenuCB
 from bot.keyboards.common import button
 from bot.keyboards.menu import back_kb, nav_button, screen_kb
-from bot.routers._common import MAX_MESSAGE, back_answer, confirm_expired, confirm_stale, fit_lines
+from bot.routers._common import MAX_MESSAGE, back_answer, confirm_expired, confirm_stale, fit_lines, message_of
 from bot.routers.accounts import card, workers
 from bot.services import screens
 from bot.services.screens import head
@@ -137,7 +137,7 @@ async def category_open(callback: CallbackQuery, callback_data: AccountBaseCB, s
         await callback.answer()
         text = f"{screens.title_line(ACCOUNT_LIST, screens.project_name(project))}\n\n{card.personal_text(own)}" \
                f"\n\n{card.PERSONAL_CARDS_HINT}"
-        await card.offer_cards(callback.message, own, text, card.back_to_list(project), project, edit=True)
+        await card.offer_cards(message_of(callback), own, text, card.back_to_list(project), project, edit=True)
         return
     paths = _paths(pool, name)
     if name not in warmup.CATEGORIES or not paths:
@@ -173,7 +173,7 @@ async def category_open(callback: CallbackQuery, callback_data: AccountBaseCB, s
     tail = [[(ZIP, AccountBaseCB(action="zip", value=name, project=project).pack()),
              (DELETE_ALL, AccountBaseCB(action="del", value=name, project=project).pack())],
             *card.back_to_list(project)]
-    await card.offer_cards(callback.message, live, text, tail, project, edit=True)
+    await card.offer_cards(message_of(callback), live, text, tail, project, edit=True)
 
 
 @router.callback_query(MenuCB.filter(F.action == MenuAction.BATCHES))
@@ -203,7 +203,7 @@ async def poll(callback: CallbackQuery, pool: WorkerPool, manager: JobManager):
     """📡: every worker asked for its profile (workers.accounts), as new messages; the screen stays. The wait (up to
     workers.GET_ME_TIMEOUT) said in a pop-up, not in silence."""
     await callback.answer(f"📡 Опрашиваю воркеров… до {workers.GET_ME_TIMEOUT} с" if pool.count() else None)
-    await workers.accounts(callback.message, pool, manager)
+    await workers.accounts(message_of(callback), pool, manager)
 
 
 def _zip(directory: str, paths: list[str], fmt: str) -> tuple[bytes, int]:
@@ -247,19 +247,19 @@ async def category_zip(callback: CallbackQuery, callback_data: AccountBaseCB, po
                  *(f"<b>{label}</b> — {hint}" for label, hint in FORMATS.values()), "", f"<i>{SAME_KEY}</i>"]
         rows = [[button(label, AccountBaseCB(action="zip", value=name, project=project, fmt=fmt))]
                 for fmt, (label, _) in FORMATS.items()]
-        await callback.message.edit_text("\n".join(lines), parse_mode="HTML",
-                                         reply_markup=InlineKeyboardMarkup(inline_keyboard=[*rows, [back]]))
+        await message_of(callback).edit_text("\n".join(lines), parse_mode="HTML",
+                                             reply_markup=InlineKeyboardMarkup(inline_keyboard=[*rows, [back]]))
         return
     data, skipped = await asyncio.to_thread(_zip, pool.storage.directory, paths, callback_data.fmt)
     title = screens.project_name(project) or str(project)
     note = f" Не прочитано: {skipped}." if skipped else ""
-    await callback.message.answer_document(
+    await message_of(callback).answer_document(
         BufferedInputFile(data, filename=f"{title}_{name}_{callback_data.fmt}.zip"),
         caption=f"📦 {what} · {FORMATS[callback_data.fmt][0].split(' ', 1)[1]}: аккаунтов {len(paths) - skipped}."
                 f"{note} Храните архив в надёжном месте. {SAME_KEY}",
     )
-    await callback.message.edit_text(f"✅ Архив «{what}» отправлен ниже.",
-                                     reply_markup=InlineKeyboardMarkup(inline_keyboard=[[back]]))
+    await message_of(callback).edit_text(f"✅ Архив «{what}» отправлен ниже.",
+                                         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[back]]))
 
 
 @router.callback_query(AccountBaseCB.filter(F.action == "del"))
@@ -275,7 +275,7 @@ async def delete_ask(callback: CallbackQuery, callback_data: AccountBaseCB, stat
     await state.update_data(base_delete={"name": name, "paths": paths})
     # the working ones said so: one tap from deleting the project's live workers
     working = "" if name in (warmup.DEAD, warmup.RESTRICTED) else "\n\n⚠️ Это рабочие воркеры проекта."
-    await callback.message.edit_text(  # in the category's place: ✖️ brings it back
+    await message_of(callback).edit_text(  # in the category's place: ✖️ brings it back
         f"{head(DELETE_ALL)} — файлы сессий категории {warmup.CATEGORIES[name]} ({len(paths)})? "
         f"Аккаунты из Telegram не выходят, но в проекте их больше не будет. Это необратимо.{working}",
         parse_mode="HTML",
@@ -297,5 +297,5 @@ async def delete_run(callback: CallbackQuery, callback_data: AccountBaseCB, stat
     deleted, failed = await delete_workers(pool, [path for path in _paths(pool, name) if path in asked["paths"]])
     lines = [f"🗑 {warmup.CATEGORIES.get(name, name)}: удалено {len(deleted)}"]
     lines += [f"• {html.escape(label)} — {html.escape(why)}" for label, why in failed]
-    await callback.message.edit_text(fit_lines(lines), parse_mode="HTML",
-                                     reply_markup=back_kb(ACCOUNT_LIST, workspace.project_id, fresh=False))
+    await message_of(callback).edit_text(fit_lines(lines), parse_mode="HTML",
+                                         reply_markup=back_kb(ACCOUNT_LIST, workspace.project_id, fresh=False))

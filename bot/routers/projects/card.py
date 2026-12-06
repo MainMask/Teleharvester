@@ -18,6 +18,7 @@ from bot.services.workspaces import Workspace, Workspaces
 from modules import project_base, projects, scraped_files, warmup
 from modules.registry import BOT_FUNCTIONS, MANAGE, NO_WORKERS, ON_WORKERS, PROJECT_FILES, SCREENS
 from modules.scraper_creds import scrape_accounts
+from bot.routers._common import message_of
 
 router = Router()
 
@@ -111,7 +112,7 @@ CARD_FUNCTIONS = {function.key for function in BOT_FUNCTIONS if function.categor
 
 async def _press(callback: CallbackQuery, key: str, state: FSMContext, workspace: Workspace,
                  workspaces: Workspaces, personal):
-    project = await views.current(callback.message, state, workspaces)
+    project = await views.current(message_of(callback), state, workspaces)
     if project is None:
         await callback.answer()
         return

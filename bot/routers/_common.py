@@ -5,7 +5,7 @@ import os
 
 from aiohttp import ClientError
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError
-from aiogram.types import InaccessibleMessage, InlineKeyboardMarkup
+from aiogram.types import CallbackQuery, InaccessibleMessage, InlineKeyboardMarkup, Message
 
 from bot.keyboards.common import PAGE_SIZE, cancel_kb, choice_kb
 from bot.keyboards.menu import back_kb, main_menu, nav_button
@@ -153,7 +153,7 @@ async def start_form(callback, state, step, text: str, pool=None, markup=None, d
     await state.set_state(step)
     if data:
         await state.update_data(**data)
-    await callback.message.edit_text(text, parse_mode="HTML", reply_markup=cancel_kb(step, markup))
+    await message_of(callback).edit_text(text, parse_mode="HTML", reply_markup=cancel_kb(step, markup))
     return True
 
 
@@ -300,6 +300,23 @@ def confirm_expired(message, ttl: datetime.timedelta = CONFIRM_TTL, sent: bool =
     asked = datetime.datetime.fromtimestamp(message.edit_date, datetime.timezone.utc) \
         if message.edit_date and not sent else message.date
     return datetime.datetime.now(datetime.timezone.utc) - asked > ttl
+
+
+def any_message_of(callback: CallbackQuery) -> Message | InaccessibleMessage:
+    """The message under the tapped button, an inaccessible one (too old for the bot to read) too: its chat and id
+    are still there. None only for a button of an inline-mode message, which the bot doesn't send."""
+    if callback.message is None:
+        raise RuntimeError("the tapped button has no message")
+    return callback.message
+
+
+def message_of(callback: CallbackQuery) -> Message:
+    """The message under the tapped button, to edit or answer: an inaccessible one can't be edited anyway — the error
+    handler reports it."""
+    message = any_message_of(callback)
+    if isinstance(message, InaccessibleMessage):
+        raise RuntimeError("the message of the tapped button is inaccessible")
+    return message
 
 
 MAX_RECIPIENTS_FILE_SIZE = 5 * 1024 * 1024  # a recipients list is text: the mailing's, a project's list

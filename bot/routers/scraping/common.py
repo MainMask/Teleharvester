@@ -13,8 +13,8 @@ from aiogram.types import CallbackQuery, FSInputFile, Message
 from bot.callbacks import ChoiceCB
 from bot.keyboards.common import cancel_kb, choice_kb, page_of, paged_kb
 from bot.keyboards.menu import back_kb
-from bot.routers._common import (PERSONAL_BUSY, ask_again, delete_quietly, pick_from, require_text, send_chunked,
-                                 stale_tap)
+from bot.routers._common import (PERSONAL_BUSY, ask_again, delete_quietly, message_of, pick_from, require_text,
+                                 send_chunked, stale_tap)
 from bot.services import scraping
 from bot.services.delegation import WorkerPool, borrow
 from bot.services.jobs import JobManager, busy
@@ -150,7 +150,7 @@ async def account_pick(callback: CallbackQuery, callback_data: ChoiceCB, state: 
     data = await state.get_data()
     if (page := page_of(callback_data.value)) is not None and "account_flow" in data:  # ◀️ · 📄 · ▶️
         await callback.answer()
-        await callback.message.edit_reply_markup(reply_markup=_accounts_kb(data["account_labels"], page,
+        await message_of(callback).edit_reply_markup(reply_markup=_accounts_kb(data["account_labels"], page,
                                                                            scrapes.project_id))
         return
     path = pick_from(data.get("account_paths", []), callback_data.value)  # pg. of a flow gone: stale
@@ -161,9 +161,9 @@ async def account_pick(callback: CallbackQuery, callback_data: ChoiceCB, state: 
     # chosen once: the picker says which, its buttons gone, so a second tap can't run the next step again
     await callback.answer()
     label = data["account_labels"][data["account_paths"].index(path)]
-    await callback.message.edit_text(f"{head(FLOW_TITLES[data['account_flow']])} — аккаунт: {html.escape(label)}",
-                                     parse_mode="HTML")
-    await _account_chosen(callback.message, state, account, data["account_flow"],
+    await message_of(callback).edit_text(f"{head(FLOW_TITLES[data['account_flow']])} — аккаунт: {html.escape(label)}",
+                                         parse_mode="HTML")
+    await _account_chosen(message_of(callback), state, account, data["account_flow"],
                           {"pool": pool, "personal": personal, "scrapes": scrapes})
 
 

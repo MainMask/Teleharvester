@@ -13,7 +13,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from bot.callbacks import ChoiceCB, NavCB
 from bot.keyboards.common import PAGE_SIZE, choice_kb, page_of, paged_kb
 from bot.keyboards.menu import back_kb
-from bot.routers._common import PERSONAL_BUSY, confirm_late
+from bot.routers._common import PERSONAL_BUSY, any_message_of, confirm_late, message_of
 from bot.services import login as logins
 from bot.services import lists, screens
 from bot.services.screens import head
@@ -193,20 +193,20 @@ async def account_card(callback: CallbackQuery, callback_data: ChoiceCB, state: 
                        personal):
     if (page := page_of(callback_data.value)) is not None:  # ◀️ · 📄 · ▶️: another page of the list's buttons
         token = callback_data.value.rpartition(".")[2]
-        data = lists.get(callback.message.chat.id, "acc")
+        data = lists.get(any_message_of(callback).chat.id, "acc")
         if token != data.get("token"):
             await callback.answer(STALE_LIST, show_alert=True)
             return
         await callback.answer()
-        await callback.message.edit_reply_markup(reply_markup=_cards_kb(data["labels"], token, page, data["tail"]))
+        await message_of(callback).edit_reply_markup(reply_markup=_cards_kb(data["labels"], token, page, data["tail"]))
         return
-    account = await _account_at(callback.message.chat.id, pool, personal, callback_data.value)
+    account = await _account_at(any_message_of(callback).chat.id, pool, personal, callback_data.value)
     if account is None:
         await callback.answer(STALE_LIST, show_alert=True)
         return
     await callback.answer()
     text, markup = _card(pool, personal, account, callback_data.value)
-    await callback.message.edit_text(text, parse_mode="HTML", reply_markup=markup)  # in the list's place
+    await message_of(callback).edit_text(text, parse_mode="HTML", reply_markup=markup)  # in the list's place
 
 
 @router.callback_query(ChoiceCB.filter(F.scope == "acc_act"))
@@ -214,14 +214,14 @@ async def account_action(callback: CallbackQuery, callback_data: ChoiceCB, state
                          personal):
     """A card's button, in the card's place: 🔑 (and its 🔄, its ⬅️), 🎂, 🗑 asks first, ⬅️ the list."""
     action, key = callback_data.value.split(".", 1)
-    account = await _account_at(callback.message.chat.id, pool, personal, key)
+    account = await _account_at(any_message_of(callback).chat.id, pool, personal, key)
     if account is None or (action == "rm" and not account.personal) or (action == "age" and (
             account.personal or account.path not in pool.storage.jsessions_paths)):
         await callback.answer(STALE_LIST, show_alert=True)
         return
     await callback.answer()
     if action == "rm":
-        await _confirm_removal(callback.message, state, account, key)
+        await _confirm_removal(message_of(callback), state, account, key)
         return
     if action == "resume":
         if not account.personal:
@@ -229,22 +229,22 @@ async def account_action(callback: CallbackQuery, callback_data: ChoiceCB, state
             # back after its pause: writes slowly at first
             await asyncio.to_thread(account_limits.restart, profile_done.worker_key(pool.storage, account.path))
         text, markup = _card(pool, personal, account, key)
-        await callback.message.edit_text(text, parse_mode="HTML", reply_markup=markup)
+        await message_of(callback).edit_text(text, parse_mode="HTML", reply_markup=markup)
         return
     if action == "list":  # on the page the account is on: where it was opened from
-        data = lists.get(callback.message.chat.id, "acc")
+        data = lists.get(any_message_of(callback).chat.id, "acc")
         page = int(key.split(".")[0]) // PAGE_SIZE
-        await callback.message.edit_text(data["text"], parse_mode="HTML",
-                                         reply_markup=_cards_kb(data["labels"], data["token"], page, data["tail"]))
+        await message_of(callback).edit_text(data["text"], parse_mode="HTML",
+                                             reply_markup=_cards_kb(data["labels"], data["token"], page, data["tail"]))
         return
     if action == "age":
-        await callback.message.edit_text(f"⏳ {account.label}: пишу другому воркеру, чтобы узнать "
-                                         "возраст у Telegram…", reply_markup=None)
+        await message_of(callback).edit_text(f"⏳ {account.label}: пишу другому воркеру, чтобы узнать "
+                                             "возраст у Telegram…", reply_markup=None)
         text, markup = await _age(pool, account, key)
-        await callback.message.edit_text(text, parse_mode="HTML", reply_markup=markup)
+        await message_of(callback).edit_text(text, parse_mode="HTML", reply_markup=markup)
         return
     text, markup = _card(pool, personal, account, key) if action == "card" else await _codes(pool, account, key)
-    await callback.message.edit_text(text, parse_mode="HTML", reply_markup=markup)  # 🔄 with nothing new: SafeEdit
+    await message_of(callback).edit_text(text, parse_mode="HTML", reply_markup=markup)  # 🔄 with nothing new: SafeEdit
 
 
 async def _confirm_removal(message: Message, state: FSMContext, account, key: str):
@@ -277,7 +277,7 @@ def _removal_blocked(pool: WorkerPool, path: str) -> str | None:
 async def personal_remove(callback: CallbackQuery, callback_data: ChoiceCB, state: FSMContext,
                           pool: WorkerPool, personal):
     data = await state.get_data()
-    account = await _account_at(callback.message.chat.id, pool, personal, callback_data.value)
+    account = await _account_at(any_message_of(callback).chat.id, pool, personal, callback_data.value)
     if account is None or not account.personal or account.path != data.get("prm_confirm"):
         await callback.answer(STALE_LIST, show_alert=True)
         return
@@ -291,9 +291,10 @@ async def personal_remove(callback: CallbackQuery, callback_data: ChoiceCB, stat
     await state.clear()
     logged_out = await sign_in.remove_personal(personal, account)
     label = html.escape(account.label)
-    await callback.message.edit_text(
+    await message_of(callback).edit_text(
         f"✅ Личный аккаунт {label} удалён: сессия бота завершена, файл стёрт." if logged_out else
         f"⚠️ Файл личного аккаунта {label} удалён, но завершить сессию бота не удалось — "
         "завершите её вручную: Telegram → Настройки → Устройства.", parse_mode="HTML",
-        reply_markup=back_kb(ACCOUNT_LIST, lists.get(callback.message.chat.id, "acc").get("project", 0), fresh=False),
+        reply_markup=back_kb(ACCOUNT_LIST, lists.get(any_message_of(callback).chat.id, "acc").get("project", 0),
+                             fresh=False),
     )

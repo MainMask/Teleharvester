@@ -12,8 +12,8 @@ from aiogram.types import CallbackQuery, Message
 
 from bot.callbacks import ChoiceCB
 from bot.keyboards.common import cancel_kb, choice_kb
-from bot.routers._common import (SEND_PM_PROMPT, STALE_STEP, ask_again, ask_go, back_answer, build_content,
-                                 busy_step, require_text, resolve, stale_tap)
+from bot.routers._common import (SEND_PM_PROMPT, STALE_STEP, ask_again, ask_go, back_answer, build_content, busy_step,
+                                 message_of, require_text, resolve, stale_tap)
 from bot.routers.mailing import (DAILY_LINE, DAILY_NO, daily_kb, goal_metric, goal_step, goal_value,
                                  hypothesis_line, hypothesis_step, link_warned, message_source, night_refused,
                                  open_run, picked_hypothesis, spin_warned, start_run, summary, tell_stopped,
@@ -93,7 +93,7 @@ async def followup_days(callback: CallbackQuery, callback_data: ChoiceCB, state:
         await stale_tap(callback)
         return
     await callback.answer()
-    await _ask_who(callback.message.edit_text, state, pool, float(callback_data.value))
+    await _ask_who(message_of(callback).edit_text, state, pool, float(callback_data.value))
 
 
 @router.message(FollowUp.days)
@@ -120,7 +120,7 @@ async def followup_who(callback: CallbackQuery, callback_data: ChoiceCB, state: 
     await state.update_data(who=callback_data.value)
     await state.set_state(FollowUp.hypothesis)
     text, markup = hypothesis_step(pool, FollowUp.hypothesis, "fu_hyp", "этот дожим")
-    await callback.message.edit_text(text, parse_mode="HTML", reply_markup=markup)
+    await message_of(callback).edit_text(text, parse_mode="HTML", reply_markup=markup)
 
 
 async def _ask_daily(say, state: FSMContext, before: str = ""):
@@ -133,7 +133,7 @@ async def followup_hypothesis(callback: CallbackQuery, callback_data: ChoiceCB, 
     await callback.answer()
     await state.update_data(hypothesis=picked_hypothesis(callback_data.value), hypothesis_text=None,
                             hypothesis_target=None)
-    await _ask_daily(callback.message.edit_text, state)
+    await _ask_daily(message_of(callback).edit_text, state)
 
 
 @router.message(FollowUp.hypothesis)
@@ -153,7 +153,7 @@ async def followup_new_hypothesis(message: Message, state: FSMContext):
 async def followup_goal(callback: CallbackQuery, callback_data: ChoiceCB, state: FSMContext, pool: WorkerPool):
     await callback.answer()
     if not await goal_metric(callback, callback_data.value, state, pool, FollowUp.target):
-        await _ask_daily(callback.message.edit_text, state)
+        await _ask_daily(message_of(callback).edit_text, state)
 
 
 @router.message(FollowUp.target)
@@ -167,7 +167,7 @@ async def followup_daily(callback: CallbackQuery, callback_data: ChoiceCB, state
     await callback.answer()
     await state.update_data(daily=callback_data.value == "yes")
     await state.set_state(FollowUp.message)
-    await callback.message.edit_text(SEND_PM_PROMPT, parse_mode="HTML", reply_markup=cancel_kb(FollowUp.message))
+    await message_of(callback).edit_text(SEND_PM_PROMPT, parse_mode="HTML", reply_markup=cancel_kb(FollowUp.message))
 
 
 def _autopilot_on(pool: WorkerPool, data: dict, chat: int, source: dict, run_id: int | None):

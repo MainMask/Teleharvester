@@ -7,9 +7,8 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
 from bot.callbacks import ChoiceCB
-from bot.routers._common import (
-    ask_go, back_answer, busy_step, busy_tap, offer_bases, picked_base, require_text, resolve, stale_tap,
-)
+from bot.routers._common import (ask_go, back_answer, busy_step, busy_tap, message_of, offer_bases, picked_base,
+                                 require_text, resolve, stale_tap)
 from bot.routers.mailing import summary
 from bot.services.delegation import WorkerPool
 from bot.services.jobs import JobManager
@@ -65,7 +64,7 @@ async def run_base(callback: CallbackQuery, callback_data: ChoiceCB, state: FSMC
             await back_answer(callback.message, f"⚠️ База не прочитана: {err}", MAILING, manager.project_id)
             return
         path = [person for person in found if isinstance(person, dict)]
-    await _confirm(callback.message, state, path, pool, functions, manager, edit=True)
+    await _confirm(message_of(callback), state, path, pool, functions, manager, edit=True)
 
 
 @router.message(AddContacts.path)

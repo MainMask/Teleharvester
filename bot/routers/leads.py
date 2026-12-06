@@ -15,7 +15,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 from bot.callbacks import LeadCB, PayCB, ReplyCB
 from bot.keyboards.common import button, cancel_kb
 from bot.keyboards.menu import nav_button, screen_kb
-from bot.routers._common import pick_from, require_text, stale_tap
+from bot.routers._common import message_of, pick_from, require_text, stale_tap
 from bot.routers.replies import ask_reply, card_button
 from bot.routers.inbox import worker_label
 from bot.services import screens
@@ -142,7 +142,7 @@ async def funnel_screen(message: Message, state: FSMContext, edit: bool, pool: W
 
 async def _show(callback: CallbackQuery, data: LeadCB, pool: WorkerPool, new: bool = False):
     text, markup = await asyncio.to_thread(card, pool, data.project, data.worker, data.user, data.origin)
-    send = callback.message.answer if new else callback.message.edit_text
+    send = message_of(callback).answer if new else message_of(callback).edit_text
     await send(text, parse_mode="HTML", reply_markup=markup)
 
 
@@ -184,8 +184,8 @@ async def lead_lost(callback: CallbackQuery, callback_data: LeadCB):
 
     rows = [[button(reason, cb("why", str(i))) for i, reason in enumerate(outreach.LOST_REASONS)],
             [button("✏️ Своя причина", cb("why", "custom"))], [button("⬅️ Назад", cb("card"))]]
-    await callback.message.edit_text(f"{head(outreach.STAGES[outreach.LOST])} — почему?", parse_mode="HTML",
-                                     reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+    await message_of(callback).edit_text(f"{head(outreach.STAGES[outreach.LOST])} — почему?", parse_mode="HTML",
+                                         reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
 
 
 @router.callback_query(LeadCB.filter(F.action == "why"))
@@ -197,8 +197,8 @@ async def lead_why(callback: CallbackQuery, callback_data: LeadCB, state: FSMCon
         await state.set_state(LeadReason.text)
         await state.update_data(lead=callback_data.pack(), back_to=ORIGINS.get(callback_data.origin, INBOX))
         back = InlineKeyboardMarkup(inline_keyboard=[[card_button(callback_data)]])
-        await callback.message.edit_text(f"{head(outreach.STAGES[outreach.LOST])} — причина одним сообщением:",
-                                         parse_mode="HTML", reply_markup=cancel_kb(LeadReason.text, back))
+        await message_of(callback).edit_text(f"{head(outreach.STAGES[outreach.LOST])} — причина одним сообщением:",
+                                             parse_mode="HTML", reply_markup=cancel_kb(LeadReason.text, back))
         return
     if (reason := pick_from(outreach.LOST_REASONS, callback_data.value)) is None:
         await stale_tap(callback)

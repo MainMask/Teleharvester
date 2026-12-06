@@ -3,7 +3,7 @@ from aiogram.types import CallbackQuery
 
 from bot.callbacks import ChoiceCB, FunctionCB
 from bot.keyboards.common import choice_kb
-from bot.routers._common import busy_tap, confirm_late, ensure_workers, resolve, stale_tap
+from bot.routers._common import any_message_of, busy_tap, confirm_late, ensure_workers, message_of, resolve, stale_tap
 from bot.services import screens
 from bot.services.screens import head
 from bot.services.delegation import WorkerPool
@@ -20,7 +20,7 @@ async def clear_start(callback: CallbackQuery, pool: WorkerPool, workspace: Work
     if not await ensure_workers(callback, pool):
         return
     project = workspace.project_id  # the question names its project: see clear_run
-    await callback.message.edit_text(  # in 🔐's place: ✖️ brings it back
+    await message_of(callback).edit_text(  # in 🔐's place: ✖️ brings it back
         f"{head(title('clear'))} — ⚠️ очистить ВСЕ диалоги на воркерах (и выйти из каналов)? Это необратимо.",
         parse_mode="HTML",
         reply_markup=choice_kb("clear_confirm", [("🧨 Да, стереть", f"yes.{project}"),
@@ -45,11 +45,11 @@ async def clear_run(callback: CallbackQuery, callback_data: ChoiceCB, pool: Work
     if answer != "yes":  # 🔐 Безопасность back in the question's place
         await screens.show(callback.message, SECURITY, True, project=workspace.project_id)
         return
-    await callback.message.edit_reply_markup(reply_markup=None)  # asked once: no second wipe from it
+    await message_of(callback).edit_reply_markup(reply_markup=None)  # asked once: no second wipe from it
 
     instance, bot_function = resolve(functions, "clear")
     await manager.run(
-        callback.bot, callback.message.chat.id, pool, instance, bot_function,
+        callback.bot, any_message_of(callback).chat.id, pool, instance, bot_function,
         lambda f, r: f.run(r),
         "Стирание диалогов…",
     )

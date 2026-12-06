@@ -12,7 +12,7 @@ from bot.callbacks import ChoiceCB, FunctionCB, ReserveCB
 from bot.keyboards.common import TICKS, button, cancel_kb, choice_kb, marks_kb
 from bot.keyboards.menu import nav_button
 from bot.routers._common import (DOWNLOAD_TIMEOUT, ask_again, back_answer, busy_step, busy_tap, confirm_late,
-                                 delete_quietly, ensure_workers, marks_step, require_channel_post,
+                                 delete_quietly, ensure_workers, marks_step, message_of, require_channel_post,
                                  require_text, resolve, sent_lines)
 from modules.registry import BOT_FUNCTIONS_BY_KEY, PROFILE, SECURITY, title
 from bot.services.delegation import WorkerPool
@@ -108,7 +108,8 @@ async def workers_pick(callback: CallbackQuery, callback_data: ChoiceCB, state: 
         # the paths, «all» too: a worker added meanwhile (by phone, tdata) was never shown nor picked
         await state.update_data(workers=[paths[i] for i in picked])
         title = BOT_FUNCTIONS_BY_KEY[data["pick_key"]].title
-        await callback.message.edit_text(f"{head(title)} — воркеры: {len(picked)} из {len(paths)}", parse_mode="HTML")
+        await message_of(callback).edit_text(f"{head(title)} — воркеры: {len(picked)} из {len(paths)}",
+                                             parse_mode="HTML")
         await _NEXT[data["pick_key"]](callback.message, state,
                                       {"pool": pool, "functions": functions, "manager": manager})
         return
@@ -119,8 +120,9 @@ async def workers_pick(callback: CallbackQuery, callback_data: ChoiceCB, state: 
     if (new_picked, new_page) == (picked, page):  # an unchanged message can't be edited ("page" too)
         return
     await state.update_data(picked=new_picked, pick_page=new_page)
-    await callback.message.edit_text(_workers_text(data["pick_key"], new_picked, len(labels), new), parse_mode="HTML",
-                                     reply_markup=_workers_kb(data["pick_key"], labels, new_picked, new_page))
+    await message_of(callback).edit_text(_workers_text(data["pick_key"], new_picked, len(labels), new),
+                                         parse_mode="HTML",
+                                         reply_markup=_workers_kb(data["pick_key"], labels, new_picked, new_page))
 
 
 async def _picked(state: FSMContext) -> list[str] | None:
@@ -216,8 +218,8 @@ async def text_from_file(callback: CallbackQuery, state: FSMContext, pool: Worke
     if await busy_tap(callback, manager):
         return
     await callback.answer()
-    await callback.message.edit_reply_markup(reply_markup=None)  # chosen once: one run
-    await _run_picked(callback.message, state, pool, functions, manager, **field.listed(lines))
+    await message_of(callback).edit_reply_markup(reply_markup=None)  # chosen once: one run
+    await _run_picked(message_of(callback), state, pool, functions, manager, **field.listed(lines))
 
 
 @router.message(ProfileText.text, F.document)
@@ -259,10 +261,10 @@ async def photo_folder(callback: CallbackQuery, state: FSMContext, pool: WorkerP
     if await busy_tap(callback, manager):
         return
     await callback.answer()
-    await callback.message.edit_reply_markup(reply_markup=None)  # chosen once: one run
+    await message_of(callback).edit_reply_markup(reply_markup=None)  # chosen once: one run
     only = await _picked(state)
     await state.clear()
-    await _run("photo", callback.message, pool, functions, manager, only, header="Смена фото (фото региона)…")
+    await _run("photo", message_of(callback), pool, functions, manager, only, header="Смена фото (фото региона)…")
 
 
 NOT_AN_IMAGE = "Нужна картинка — фото или файл-изображение. Пришлите ещё раз:"
@@ -392,30 +394,30 @@ async def channel_card_tap(callback: CallbackQuery, callback_data: ChoiceCB, sta
     if key == "bio":  # toggled, the card redrawn in its place
         await callback.answer()
         await state.update_data(channel_bio=not (await state.get_data())["channel_bio"])
-        await _show_channel_card(callback.message, state, edit=True)
+        await _show_channel_card(message_of(callback), state, edit=True)
         return
     if key != "go":  # its prompt in the card's place: ⬅️ К каналу brings the card back, the card comes anew once
         # the value is in; ✖️ leaves the whole form
         await callback.answer()
         await state.update_data(channel_field=key)
         await state.set_state(ProfileChannel.value)
-        await callback.message.edit_text(CHANNEL_FIELDS[key].prompt, reply_markup=cancel_kb(
+        await message_of(callback).edit_text(CHANNEL_FIELDS[key].prompt, reply_markup=cancel_kb(
             ProfileChannel.value, choice_kb("chan_back", [(TO_CHANNEL, "back")])))
         return
 
     if await busy_tap(callback, manager):
         return
     await callback.answer()
-    await callback.message.edit_reply_markup(reply_markup=None)  # chosen once: one run
+    await message_of(callback).edit_reply_markup(reply_markup=None)  # chosen once: one run
     data = await state.get_data()
     await state.clear()
     own = dict(data["channel_own"])
     path = None
     if (file_id := own.pop("photo", None)) is not None:  # downloaded only now: a form let go leaves no file
-        path = await _download_image(callback.message, file_id, manager)
+        path = await _download_image(message_of(callback), file_id, manager)
         if path is None:
             return
-    await _run("setchannel", callback.message, pool, functions, manager, data["workers"],
+    await _run("setchannel", message_of(callback), pool, functions, manager, data["workers"],
                cleanup=(lambda: os.remove(path)) if path else None,
                link=data["channel_link"], photo_path=path, bio=data["channel_bio"], **own)
 
@@ -424,7 +426,7 @@ async def channel_card_tap(callback: CallbackQuery, callback_data: ChoiceCB, sta
 async def channel_back(callback: CallbackQuery, state: FSMContext):
     """⬅️ К каналу under a field's prompt: the card as it was, in its place — the link and the fields kept."""
     await callback.answer()
-    await _show_channel_card(callback.message, state, edit=True)
+    await _show_channel_card(message_of(callback), state, edit=True)
 
 
 def _too_long(key: str, value: str) -> bool:
@@ -532,7 +534,7 @@ _NEXT = {
 async def picker_start(callback: CallbackQuery, callback_data: FunctionCB, state: FSMContext, pool: WorkerPool):
     """Every profile and security function begins with the worker picker."""
     if await ensure_workers(callback, pool):
-        await _ask_workers(callback.message, state, callback_data.key, pool)
+        await _ask_workers(message_of(callback), state, callback_data.key, pool)
 
 
 # --- 🛡's 🛟 button (bot/services/security_daily.py): the project's workers with no reserve, asked about first ---
@@ -557,7 +559,7 @@ async def reserve_ask(callback: CallbackQuery, callback_data: ReserveCB, pool: W
     if bought:
         lines.append(f"Не войдут — купленные, им сначала 🗝 Новая сессия: {_labels(bought)}")
     lines.append("Запустить?")
-    await callback.message.answer("\n\n".join(lines), parse_mode="HTML", reply_markup=InlineKeyboardMarkup(
+    await message_of(callback).answer("\n\n".join(lines), parse_mode="HTML", reply_markup=InlineKeyboardMarkup(
         inline_keyboard=[[button("🛟 Да, сделать", ReserveCB(action="go", project=project)),
                           nav_button("✖️ Отмена", SECURITY, project)]]))
 
@@ -574,5 +576,5 @@ async def reserve_go(callback: CallbackQuery, pool: WorkerPool, functions: dict,
         return
     await callback.answer()
     # its buttons gone: no second tap
-    await callback.message.edit_text(f"✅ Запасные сессии запущены: воркеров {len(ready)}.")
-    await _run("reserve", callback.message, pool, functions, manager, ready)
+    await message_of(callback).edit_text(f"✅ Запасные сессии запущены: воркеров {len(ready)}.")
+    await _run("reserve", message_of(callback), pool, functions, manager, ready)

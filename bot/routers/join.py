@@ -4,7 +4,8 @@ from aiogram.types import CallbackQuery, Message
 
 from bot.callbacks import ChoiceCB, FunctionCB
 from bot.keyboards.common import cancel_kb, choice_kb, yes_no_kb
-from bot.routers._common import STALE_STEP, back_answer, busy_step, left_flow, require_text, resolve, start_form
+from bot.routers._common import (STALE_STEP, back_answer, busy_step, left_flow, message_of, require_text, resolve,
+                                 start_form)
 from bot.services.delegation import WorkerPool
 from bot.services.jobs import JobManager
 from bot.services.screens import fold, head
@@ -33,7 +34,7 @@ async def pick_mode(callback: CallbackQuery, callback_data: ChoiceCB, state: FSM
     if await left_flow(callback, state, Join.mode):
         return
     await state.update_data(mode=callback_data.value)
-    await callback.message.edit_text(
+    await message_of(callback).edit_text(
         f"Проходить капчу, если чат её попросит? (каждый воркер ждёт её до {CAPTCHA_WAIT} с)",
         reply_markup=cancel_kb(Join.mode, yes_no_kb("join_captcha")),
     )
@@ -46,8 +47,8 @@ async def pick_captcha(callback: CallbackQuery, callback_data: ChoiceCB, state: 
         return
     await state.update_data(captcha=callback_data.value == "yes")
     await state.set_state(Join.link)
-    await callback.message.edit_text("Пришлите ссылку на чат или канал:",
-                                     reply_markup=cancel_kb(Join.link))
+    await message_of(callback).edit_text("Пришлите ссылку на чат или канал:",
+                                         reply_markup=cancel_kb(Join.link))
     await callback.answer()
 
 

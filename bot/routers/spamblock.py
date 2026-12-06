@@ -6,7 +6,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardMarkup
 from bot.callbacks import ChoiceCB, FunctionCB, ReleaseCB
 from bot.keyboards.common import button
 from bot.keyboards.menu import back_kb
-from bot.routers._common import busy_tap, confirm_expired, ensure_workers, resolve
+from bot.routers._common import any_message_of, busy_tap, confirm_expired, ensure_workers, message_of, resolve
 from bot.routers.accounts.proxies import rehome_now
 from bot.services.delegation import WorkerPool
 from bot.services.jobs import JobManager
@@ -93,8 +93,8 @@ async def run_status(callback: CallbackQuery, pool: WorkerPool, functions: dict,
 
     instance, bot_function = resolve(functions, "status")
     await manager.run(
-        callback.bot, callback.message.chat.id, pool, instance, bot_function,
-        check_and_offer(callback.bot, callback.message.chat.id, workspace), "Проверка SpamBot…",
+        callback.bot, any_message_of(callback).chat.id, pool, instance, bot_function,
+        check_and_offer(callback.bot, any_message_of(callback).chat.id, workspace), "Проверка SpamBot…",
     )
 
 
@@ -118,8 +118,8 @@ async def release(callback: CallbackQuery, callback_data: ReleaseCB, workspaces:
     if callback_data.step != "ok":  # it can't be undone: asked first, in the button's place; ✖️: the offer back
         await callback.answer()
         user, people = callback_data.user_id, callback_data.people
-        await callback.message.edit_reply_markup(reply_markup=_release_kb(user, people) if callback_data.step else
-                                                 InlineKeyboardMarkup(inline_keyboard=[[
+        await message_of(callback).edit_reply_markup(reply_markup=_release_kb(user, people) if callback_data.step else
+                                                     InlineKeyboardMarkup(inline_keyboard=[[
                                                      button("📤 Да, передать", ReleaseCB(user_id=user, people=people,
                                                                                         step="ok")),
                                                      button("✖️ Отмена", ReleaseCB(user_id=user, people=people,
@@ -133,10 +133,11 @@ async def release(callback: CallbackQuery, callback_data: ReleaseCB, workspaces:
     back = back_kb(ACCOUNT_LIST, project, fresh=False)
     # checked again since the message: clean now, or the session is gone
     if path is None or path not in restricted_workers.load():
-        await callback.message.edit_text("Воркер уже не ограничен бессрочно — передавать нечего.", reply_markup=back)
+        await message_of(callback).edit_text("Воркер уже не ограничен бессрочно — передавать нечего.",
+                                             reply_markup=back)
     else:
         restricted_workers.release(path)
-        await callback.message.edit_text(
+        await message_of(callback).edit_text(
             f"✅ Контакты {worker_name(storage, path)} переданы: со следующего запуска им "
             f"напишут другие воркеры, а «{title('addcontacts')}» добавит их заново.", reply_markup=back
         )

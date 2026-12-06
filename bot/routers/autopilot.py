@@ -19,6 +19,7 @@ from bot.services.delegation import WorkerPool
 from bot.services.workspaces import Workspace
 from modules import autopilot, outreach, project_base
 from modules.registry import AUTOPILOT, title
+from bot.routers._common import message_of
 
 router = Router()
 
@@ -94,7 +95,7 @@ async def autopilot_off(callback: CallbackQuery, callback_data: AutopilotCB, poo
     if not callback_data.ok:
         await callback.answer()
         yes = AutopilotCB(project=callback_data.project, kind=callback_data.kind, ok=True)
-        await callback.message.edit_text(
+        await message_of(callback).edit_text(
             f"{screens.head(OFF[0])} автопилот «{html.escape(name)}»? Включить снова можно только в конце "
             f"«{html.escape(name)}» — «{DAILY_YES}».", parse_mode="HTML",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
@@ -102,5 +103,5 @@ async def autopilot_off(callback: CallbackQuery, callback_data: AutopilotCB, poo
         return
     autopilot.turn_off(pool.storage.home, callback_data.kind)
     text, markup = _view(pool, workspace.project_id)
-    await callback.message.edit_text(text, parse_mode="HTML", reply_markup=markup)
+    await message_of(callback).edit_text(text, parse_mode="HTML", reply_markup=markup)
     await callback.answer(f"⏸ {name}: автопилот выключен")

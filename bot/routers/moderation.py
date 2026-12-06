@@ -6,8 +6,8 @@ from bot.callbacks import ChoiceCB, FunctionCB
 from bot.keyboards.common import cancel_kb, choice_kb, stop_kb
 from bot.keyboards.menu import back_kb
 from modules.registry import BOT_FUNCTIONS_BY_KEY, REPORTS, title
-from bot.routers._common import (NO_WORKERS, STALE_STEP, ask_again, back_answer, busy_step, busy_tap, left_flow,
-                                 require_text, resolve, stale_tap, start_form)
+from bot.routers._common import (NO_WORKERS, STALE_STEP, any_message_of, ask_again, back_answer, busy_step, busy_tap,
+                                 left_flow, message_of, require_text, resolve, stale_tap, start_form)
 from bot.services.delegation import WorkerPool
 from bot.services.jobs import JobManager, busy
 from bot.services.progress import Progress
@@ -54,7 +54,7 @@ async def ru_reason(callback: CallbackQuery, callback_data: ChoiceCB, state: FSM
         return
     await state.update_data(reason_index=int(callback_data.value))
     await state.set_state(ReportUser.comment)
-    await callback.message.edit_text(COMMENT_ASK, reply_markup=_comment_kb(ReportUser.comment))
+    await message_of(callback).edit_text(COMMENT_ASK, reply_markup=_comment_kb(ReportUser.comment))
     await callback.answer()
 
 
@@ -161,7 +161,7 @@ async def rm_post(callback: CallbackQuery, state: FSMContext):
         await stale_tap(callback)
         return
     await callback.answer()
-    await _ask_comment(callback.message.edit_text, state, [post])  # in the question's place: chosen once
+    await _ask_comment(message_of(callback).edit_text, state, [post])  # in the question's place: chosen once
 
 
 @router.message(ReportMessage.ids)
@@ -197,8 +197,8 @@ async def no_comment(callback: CallbackQuery, state: FSMContext, pool: WorkerPoo
     if await busy_tap(callback, manager):
         return
     await callback.answer()
-    await callback.message.edit_reply_markup(reply_markup=None)  # pressed once: one report
-    await run(callback.message, state, pool, functions, manager, "")
+    await message_of(callback).edit_reply_markup(reply_markup=None)  # pressed once: one report
+    await run(message_of(callback), state, pool, functions, manager, "")
 
 
 async def _report_posts(message: Message, state: FSMContext, pool: WorkerPool, functions: dict, manager: JobManager,
@@ -266,12 +266,12 @@ async def _report_posts(message: Message, state: FSMContext, pool: WorkerPool, f
 
 @router.callback_query(ChoiceCB.filter(F.scope == "report_opt"))
 async def rm_choose(callback: CallbackQuery, callback_data: ChoiceCB, manager: JobManager, pool: WorkerPool):
-    chat_id = callback.message.chat.id
+    chat_id = any_message_of(callback).chat.id
     key = (chat_id, manager.key)  # the chat's current project's report (ProjectMiddleware)
     entry = _FLOWS.get(key)
     # none running, or a tap on an earlier report's options (or another project's): it must not choose (nor ✖️
     # stop) this one
-    if entry is None or entry[1].get("menu") != callback.message.message_id:
+    if entry is None or entry[1].get("menu") != any_message_of(callback).message_id:
         await stale_tap(callback)
         return
 
@@ -314,13 +314,13 @@ async def rm_choose(callback: CallbackQuery, callback_data: ChoiceCB, manager: J
     if status == "choose":
         flow["busy"] = False
         _FLOWS[key] = (instance, flow, options)
-        menu = await callback.message.edit_text(f"{head(REPORT.title)} — выберите вариант:",  # the next level
-                                                parse_mode="HTML", reply_markup=_options_kb(options))
+        menu = await message_of(callback).edit_text(f"{head(REPORT.title)} — выберите вариант:",  # the next level
+                                                    parse_mode="HTML", reply_markup=_options_kb(options))
         if isinstance(menu, Message):  # the menu gone: SafeEdit sent it anew, its taps count from now on
             flow["menu"] = menu.message_id
     else:
         _FLOWS.pop(key, None)
-        await callback.message.edit_reply_markup(reply_markup=None)  # chosen: its options no longer taken
+        await message_of(callback).edit_reply_markup(reply_markup=None)  # chosen: its options no longer taken
         await _finish(instance, flow, callback.bot, chat_id, manager, pool)
 
 

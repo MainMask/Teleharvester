@@ -12,7 +12,7 @@ from aiogram.types import CallbackQuery, Message
 from bot.callbacks import ChoiceCB
 from bot.keyboards.common import cancel_kb, choice_kb, stop_kb
 from bot.keyboards.menu import back_kb
-from bot.routers._common import ask_again, require_text, typed_channels
+from bot.routers._common import any_message_of, ask_again, message_of, require_text, typed_channels
 from bot.routers.scraping import common
 from bot.services import scraping, screens
 from bot.services.delegation import WorkerPool
@@ -123,16 +123,16 @@ async def scrape_resume(callback: CallbackQuery, callback_data: ChoiceCB, state:
     deps = {"pool": pool, "personal": personal, "scrapes": scrapes}
     data = await state.get_data()
     if callback_data.value == "fresh":  # a project's scrape keeps its channels
-        await common.choose_account(callback.message, state, "project", **deps)
+        await common.choose_account(message_of(callback), state, "project", **deps)
         return
     await state.clear()
-    if (params := await _resume_params(callback.message, data, scrapes)) is None:
+    if (params := await _resume_params(message_of(callback), data, scrapes)) is None:
         return
     if not params.account:  # a checkpoint from before accounts were stored: ask, then continue
         await state.update_data(**data)
-        await common.choose_account(callback.message, state, "scrape_resume", **deps)
+        await common.choose_account(message_of(callback), state, "scrape_resume", **deps)
         return
-    await _run_scrape(callback.bot, callback.message.chat.id, scrapes, pool, personal, params)
+    await _run_scrape(callback.bot, any_message_of(callback).chat.id, scrapes, pool, personal, params)
 
 
 async def _resume_params(message: Message, data: dict, scrapes: JobManager) -> ScrapeParams | None:
@@ -288,7 +288,7 @@ async def scrape_go(callback: CallbackQuery, callback_data: ChoiceCB, state: FSM
                     pool: WorkerPool, personal, scrapes: JobManager):
     await callback.answer()
     if callback_data.value == "more":
-        await _show_settings(callback.message, state, edit=True)
+        await _show_settings(message_of(callback), state, edit=True)
         return
     await _start_scrape(callback, state, pool, personal, scrapes)
 
@@ -302,20 +302,20 @@ async def scrape_option(callback: CallbackQuery, callback_data: ChoiceCB, state:
         data = await state.get_data()
         await state.update_data(**{option: not data.get(option, True)})
         # in place: toggling must not pile up messages
-        await callback.message.edit_reply_markup(reply_markup=_settings_kb(await state.get_data()))
+        await message_of(callback).edit_reply_markup(reply_markup=_settings_kb(await state.get_data()))
     elif option == "keyword":
         await state.set_state(Scrape.keyword)
-        await callback.message.edit_text(f"{head(KEYWORD)} — только посты с ним. Пришлите слово или нажмите "
-                                         "«⏭ Без фильтра»:", parse_mode="HTML",
-                                         reply_markup=cancel_kb(Scrape.keyword, choice_kb(
+        await message_of(callback).edit_text(f"{head(KEYWORD)} — только посты с ним. Пришлите слово или нажмите "
+                                             "«⏭ Без фильтра»:", parse_mode="HTML",
+                                             reply_markup=cancel_kb(Scrape.keyword, choice_kb(
                                              "scrape_any", [("⏭ Без фильтра", "keyword")])))
     elif option == "max":
         await state.set_state(Scrape.max_messages)
-        await callback.message.edit_text(f"{head(MAX_POSTS)} — пришлите число или нажмите «♾ Все»:",
-                                         parse_mode="HTML", reply_markup=cancel_kb(Scrape.max_messages, choice_kb(
+        await message_of(callback).edit_text(f"{head(MAX_POSTS)} — пришлите число или нажмите «♾ Все»:",
+                                             parse_mode="HTML", reply_markup=cancel_kb(Scrape.max_messages, choice_kb(
                                              "scrape_any", [("♾ Все", "max_messages")])))
     elif option == "summary":  # ⬅️ К сводке: the summary again, what was set kept
-        await _ask_go(callback.message, state, edit=True)
+        await _ask_go(message_of(callback), state, edit=True)
     elif option == "run":
         await _start_scrape(callback, state, pool, personal, scrapes)
 
@@ -325,7 +325,7 @@ async def scrape_any(callback: CallbackQuery, callback_data: ChoiceCB, state: FS
     """⏭ Без фильтра, ♾ Все: the setting off, the settings again in the prompt's place."""
     await callback.answer()
     await state.update_data(**{callback_data.value: "" if callback_data.value == "keyword" else None})
-    await _show_settings(callback.message, state, edit=True)
+    await _show_settings(message_of(callback), state, edit=True)
 
 
 @router.message(Scrape.keyword)
@@ -354,13 +354,13 @@ async def _start_scrape(callback: CallbackQuery, state: FSMContext, pool: Worker
                         scrapes: JobManager):
     data = await state.get_data()
     await state.clear()
-    await callback.message.edit_reply_markup(reply_markup=None)  # ▶️ pressed once: one scrape
+    await message_of(callback).edit_reply_markup(reply_markup=None)  # ▶️ pressed once: one scrape
     try:
         params = _scrape_params(data)
     except Exception as err:
-        await common.to_collect(callback.message, f"⚠️ Неверные параметры: {err}", scrapes)
+        await common.to_collect(message_of(callback), f"⚠️ Неверные параметры: {err}", scrapes)
         return
-    await _run_scrape(callback.bot, callback.message.chat.id, scrapes, pool, personal, params)
+    await _run_scrape(callback.bot, any_message_of(callback).chat.id, scrapes, pool, personal, params)
 
 
 async def _run_scrape(bot, chat_id: int, scrapes: JobManager, pool: WorkerPool, personal,

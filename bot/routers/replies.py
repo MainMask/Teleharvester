@@ -15,7 +15,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 from bot.callbacks import ChoiceCB, InboxCB, LeadCB, PayCB, RefuseCB, ReplyCB, StopCB
 from bot.keyboards.common import button, cancel_kb, choice_kb
 from bot.keyboards.menu import open_kb
-from bot.routers._common import ask_again, back_answer, require_text
+from bot.routers._common import ask_again, back_answer, message_of, require_text
 from bot.routers.inbox import worker_label
 from bot.services.admins import tell
 from bot.services.autoreply import ANSWER, DIALOGS_LIMIT, PAID, heat, log_dialog, refuse_button, stop_button
@@ -141,7 +141,7 @@ async def ask_amount(answer, state: FSMContext, worker: str, user: int, who: str
 async def pay_start(callback: CallbackQuery, callback_data: PayCB, state: FSMContext):
     """💰: the amount asked under the notification (a worker gone since still has its sends in the report)."""
     await callback.answer()
-    await ask_amount(callback.message.reply, state, callback_data.worker, callback_data.user)
+    await ask_amount(message_of(callback).reply, state, callback_data.worker, callback_data.user)
 
 
 async def _mark(message: Message, state: FSMContext, pool: WorkerPool, project: int, amount: float | None):
@@ -167,7 +167,7 @@ async def _mark(message: Message, state: FSMContext, pool: WorkerPool, project: 
 @router.callback_query(Payment.amount, ChoiceCB.filter(F.scope == "pay_skip"))
 async def pay_without_amount(callback: CallbackQuery, state: FSMContext, pool: WorkerPool, workspace: Workspace):
     await callback.answer()
-    await _mark(callback.message, state, pool, workspace.project_id, None)
+    await _mark(message_of(callback), state, pool, workspace.project_id, None)
 
 
 @router.message(Payment.amount)
@@ -207,9 +207,9 @@ async def _swap_button(callback: CallbackQuery, kind, new):
     """The notice's button of `kind` (a CallbackData class) turned into `new`, in place; an old notice Telegram won't
     edit any more is left as it is."""
     rows = [[new if isinstance(b.callback_data, str) and b.callback_data.startswith(f"{kind.__prefix__}:") else b
-             for b in row] for row in callback.message.reply_markup.inline_keyboard]
+             for b in row] for row in message_of(callback).reply_markup.inline_keyboard]
     try:
-        await callback.message.edit_reply_markup(reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+        await message_of(callback).edit_reply_markup(reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
     except TelegramBadRequest:
         pass
 

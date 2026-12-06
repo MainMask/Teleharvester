@@ -11,8 +11,8 @@ from aiogram.types import CallbackQuery, Message
 
 from bot.callbacks import ChoiceCB
 from bot.keyboards.common import cancel_kb, choice_kb, page_of
-from bot.routers._common import (ask_again, back_answer, left_flow, menu_answer, pick_from, require_text, stale_tap,
-                                 typed_channels)
+from bot.routers._common import (ask_again, back_answer, left_flow, menu_answer, message_of, pick_from, require_text,
+                                 stale_tap, typed_channels)
 from bot.routers.projects import manage, views
 from bot.services import screens
 from bot.services.screens import head
@@ -42,20 +42,21 @@ async def project_pick(callback: CallbackQuery, callback_data: ChoiceCB, state: 
         name = pick_from((await state.get_data()).get("project_names", []), callback_data.value)
         if (project := await views.find(callback, state, name)) is not None:
             await callback.answer()
-            await views.show_card(callback.message, state, workspaces, project, edit=True)
+            await views.show_card(message_of(callback), state, workspaces, project, edit=True)
         return
     await callback.answer()
     if callback_data.value == "new":
         await state.set_state(Projects.name)
-        await callback.message.answer(f"{head(views.NEW_PROJECT)} — пришлите имя проекта, оно же имя его файлов "
-                                      "парсинга (например, GreenBase). Готовые файлы с этим именем сразу окажутся в "
-                                      "проекте:", parse_mode="HTML", reply_markup=cancel_kb(Projects.name))
+        await message_of(callback).answer(f"{head(views.NEW_PROJECT)} — пришлите имя проекта, оно же имя его файлов "
+                                          "парсинга (например, GreenBase). Готовые файлы с этим именем сразу "
+                                          "окажутся в проекте:", parse_mode="HTML",
+                                          reply_markup=cancel_kb(Projects.name))
         return
     if callback_data.value == "import":
-        await _offer_import(callback.message, state)
+        await _offer_import(message_of(callback), state)
         return
     # ◀️ · 📄 · ▶️: another page, the list read again (📄, the page shown: SafeEdit)
-    await views.show_list(callback.message, state, edit=True, page=page_of(callback_data.value))
+    await views.show_list(message_of(callback), state, edit=True, page=page_of(callback_data.value))
 
 
 async def _offer_import(message: Message, state: FSMContext):
@@ -89,7 +90,7 @@ async def project_import(callback: CallbackQuery, callback_data: ChoiceCB, state
         return
     await callback.answer()
     if callback_data.value == "back":
-        await views.show_list(callback.message, state, edit=True)
+        await views.show_list(message_of(callback), state, edit=True)
         return
     name, channels = item
     try:
@@ -97,7 +98,7 @@ async def project_import(callback: CallbackQuery, callback_data: ChoiceCB, state
     except (ValueError, OSError) as err:  # e.g. made meanwhile from the same scrape
         await back_answer(callback.message, f"⚠️ Проект не создан: {err}", PROJECTS)
         return
-    await views.show_card(callback.message, state, workspaces, project, edit=True, note=_created(project))
+    await views.show_card(message_of(callback), state, workspaces, project, edit=True, note=_created(project))
 
 
 def _created(project: projects.Project) -> str:
@@ -156,7 +157,7 @@ async def project_without_channels(callback: CallbackQuery, callback_data: Choic
         return
     await callback.answer()
     if callback_data.value == "edit":  # every channel dropped: asked first, in the prompt's buttons' place
-        await callback.message.edit_reply_markup(reply_markup=views.channels_kb("edit_ok"))
+        await message_of(callback).edit_reply_markup(reply_markup=views.channels_kb("edit_ok"))
         return
     save = _create if step is Projects.channels else manage.save_channels
-    await save(callback.message, state, workspaces, [], edit=True)
+    await save(message_of(callback), state, workspaces, [], edit=True)

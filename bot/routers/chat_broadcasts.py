@@ -12,8 +12,8 @@ from bot.callbacks import ChoiceCB, FunctionCB
 from bot.keyboards.common import cancel_kb, choice_kb, yes_no_kb
 from bot.keyboards.menu import open_kb
 from bot.routers._common import (SEND_MESSAGE_PROMPT, STALE_STEP, ask_again, back_answer, build_content, busy_step,
-                                 left_flow, require_post_link, require_text, resolve, stale_tap,
-                                 sent_lines, start_form, typed_channels)
+                                 left_flow, message_of, require_post_link, require_text, resolve, sent_lines,
+                                 stale_tap, start_form, typed_channels)
 from bot.routers.projects import views
 from bot.services.delegation import WorkerPool
 from bot.services.jobs import JobManager
@@ -54,7 +54,7 @@ async def start(callback: CallbackQuery, callback_data: FunctionCB, state: FSMCo
                          data=flow)
         return
     if callback_data.key == "watch":
-        project = await views.current(callback.message, state, workspaces)
+        project = await views.current(message_of(callback), state, workspaces)
         if project is None:
             await callback.answer()
             return
@@ -72,7 +72,7 @@ async def mode_pick(callback: CallbackQuery, callback_data: ChoiceCB, state: FSM
     if await left_flow(callback, state, ChatPost.mode):
         return
     await state.update_data(choice=int(callback_data.value))
-    await callback.message.edit_text(MENTION_ASK, reply_markup=cancel_kb(ChatPost.mode, yes_no_kb("bc_mention")))
+    await message_of(callback).edit_text(MENTION_ASK, reply_markup=cancel_kb(ChatPost.mode, yes_no_kb("bc_mention")))
     await callback.answer()
 
 
@@ -83,10 +83,10 @@ async def mention_pick(callback: CallbackQuery, callback_data: ChoiceCB, state: 
     await state.update_data(mention_all=callback_data.value == "yes")
     await callback.answer()
     if callback_data.value == "yes":
-        await callback.message.edit_text(MENTION_WHO,
-                                         reply_markup=cancel_kb(ChatPost.mode, choice_kb("bc_mmode", MMODE_OPTIONS)))
+        await message_of(callback).edit_text(
+            MENTION_WHO, reply_markup=cancel_kb(ChatPost.mode, choice_kb("bc_mmode", MMODE_OPTIONS)))
     else:
-        await _after_mentions(callback.message.edit_text, state, settings)
+        await _after_mentions(message_of(callback).edit_text, state, settings)
 
 
 @router.callback_query(ChoiceCB.filter(F.scope == "bc_mmode"))
@@ -95,7 +95,7 @@ async def mmode_pick(callback: CallbackQuery, callback_data: ChoiceCB, state: FS
         return
     await state.update_data(mention_mode=callback_data.value)
     await callback.answer()
-    await _after_mentions(callback.message.edit_text, state, settings)
+    await _after_mentions(message_of(callback).edit_text, state, settings)
 
 
 # The steps after a choice by button ask in its message's place (`say`: its edit_text), after a typed
@@ -146,7 +146,7 @@ async def watch_own(callback: CallbackQuery, state: FSMContext, pool: WorkerPool
         await stale_tap(callback)
         return
     await callback.answer()
-    await _ask_per_post(callback.message.edit_text, state, pool, channels)
+    await _ask_per_post(message_of(callback).edit_text, state, pool, channels)
 
 
 @router.message(ChatPost.channels)
@@ -167,7 +167,7 @@ async def _ask_per_post(say, state: FSMContext, pool: WorkerPool, channels: list
 @router.callback_query(ChatPost.per_post, ChoiceCB.filter(F.scope == "watch_all"))
 async def per_post_all(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
-    await _ask_gap(callback.message.edit_text, state, 0)
+    await _ask_gap(message_of(callback).edit_text, state, 0)
 
 
 @router.message(ChatPost.per_post)
@@ -241,7 +241,7 @@ async def trigger_keep(callback: CallbackQuery, state: FSMContext, settings: Set
         return
     await callback.answer()
     await state.update_data(trigger=settings.trigger)
-    await _ask_count(callback.message.edit_text, state, settings)
+    await _ask_count(message_of(callback).edit_text, state, settings)
 
 
 @router.message(ChatPost.trigger)
@@ -258,7 +258,7 @@ async def count_keep(callback: CallbackQuery, callback_data: ChoiceCB, state: FS
     """✅ Оставить: the count saved before; ♾ Без лимита: 0."""
     await callback.answer()
     await state.update_data(messages_count=settings.messages_count if callback_data.value == "keep" else 0)
-    await _ask_message(callback.message.edit_text, state)
+    await _ask_message(message_of(callback).edit_text, state)
 
 
 @router.message(ChatPost.count)

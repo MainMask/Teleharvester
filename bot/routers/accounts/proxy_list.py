@@ -14,7 +14,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 from bot.callbacks import ChoiceCB, MenuAction, MenuCB
 from bot.keyboards.common import PAGE_SIZE, button, page_of, paged_kb
 from bot.keyboards.menu import back_kb, screen_kb
-from bot.routers._common import MAX_MESSAGE, ask_again, fit_lines, start_form
+from bot.routers._common import MAX_MESSAGE, any_message_of, ask_again, fit_lines, message_of, start_form
 from bot.routers.accounts.proxies import rebalance_now
 from bot.services import lists, proxy_daily, screens
 from bot.services.delegation import WorkerPool
@@ -221,14 +221,14 @@ def _card(storage, proxy, spare: bool, today: datetime.date) -> str:
 async def proxy_card(callback: CallbackQuery, callback_data: ChoiceCB, state: FSMContext, pool: WorkerPool,
                      workspace: Workspace):
     """A proxy's button: its card in the screen's place; ◀️ · 📄 · ▶️: another page of the buttons."""
-    data = lists.get(callback.message.chat.id, "pxy")
+    data = lists.get(any_message_of(callback).chat.id, "pxy")
     value = callback_data.value
     if value.rpartition(".")[2] != data.get("token"):
         await callback.answer(STALE, show_alert=True)
         return
     if (page := page_of(value)) is not None:
         await callback.answer()
-        await _show(callback.message, True, pool.storage, workspace.project_id, page)
+        await _show(message_of(callback), True, pool.storage, workspace.project_id, page)
         return
     index, names = int(value.split(".")[0]), data.get("names", [])
     try:
@@ -242,7 +242,7 @@ async def proxy_card(callback: CallbackQuery, callback_data: ChoiceCB, state: FS
         return
     await callback.answer()
     proxy, aside = found[0]
-    await callback.message.edit_text(
+    await message_of(callback).edit_text(
         _card(pool.storage, proxy, aside, datetime.date.today()), parse_mode="HTML",
         # ⬅️: the screen on the page the proxy is on, as its ◀️ · ▶️ would show it
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[button(
@@ -266,14 +266,14 @@ async def proxy_check(callback: CallbackQuery, state: FSMContext, pool: WorkerPo
         await callback.answer("⏳ Прокси уже проверяются — откройте экран через минуту.", show_alert=True)
         return
     await callback.answer()
-    await callback.message.edit_text(f"📶 Проверяю прокси ({len(every)})… до ~{proxy_geo.wait_minutes(len(every))} "
-                                     "мин.", reply_markup=None)
+    await message_of(callback).edit_text(f"📶 Проверяю прокси ({len(every)})… до ~{proxy_geo.wait_minutes(len(every))} "
+                                         "мин.", reply_markup=None)
     try:
         note = await proxy_daily.refresh(home, every)
     except Exception as err:  # a file not written, an answer not understood: said, the screen back
         note = f"⚠️ Проверка прокси не удалась: {str(err) or type(err).__name__}"
     geo = await rebalance_now(pool)
-    await _show(callback.message, True, pool.storage, workspace.project_id,
+    await _show(message_of(callback), True, pool.storage, workspace.project_id,
                 note="\n".join(part for part in (note, geo) if part))
 
 

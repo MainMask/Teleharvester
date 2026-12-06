@@ -8,7 +8,7 @@ from aiogram.types import CallbackQuery, Message
 from bot.callbacks import ChoiceCB, NavCB
 from bot.keyboards.common import button
 from bot.keyboards.menu import back_kb, main_menu, screen_kb
-from bot.routers._common import MAX_MESSAGE, leave_form, stale_tap
+from bot.routers._common import MAX_MESSAGE, leave_form, message_of, stale_tap
 from bot.services import screens
 from bot.services.jobs import JobManager
 from bot.services.workspaces import NO_PROJECT, Workspaces
@@ -119,7 +119,7 @@ async def cancel_button(callback: CallbackQuery, callback_data: ChoiceCB, state:
     if await state.get_state() != callback_data.value.replace(".", ":"):
         await stale_tap(callback)
         return
-    note = await _leave_form(callback.message, state, deps, edit=True)
+    note = await _leave_form(message_of(callback), state, deps, edit=True)
     await callback.answer(note or "Отменено.", show_alert=bool(note))
 
 
@@ -173,6 +173,6 @@ async def open_by_button(callback: CallbackQuery, callback_data: NavCB, state: F
     tapped = "⬅️" if markup is None else next(
         (b.text for row in markup.inline_keyboard for b in row if b.callback_data == callback.data), "")
     if callback_data.fresh and tapped.startswith("⬅️"):
-        await callback.message.edit_reply_markup(reply_markup=None)
-    await _open(callback_data.screen, callback.message, state, not callback_data.fresh, deps)
+        await message_of(callback).edit_reply_markup(reply_markup=None)
+    await _open(callback_data.screen, message_of(callback), state, not callback_data.fresh, deps)
     await callback.answer()

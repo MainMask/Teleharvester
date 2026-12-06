@@ -9,7 +9,7 @@ from aiogram.types import CallbackQuery, Message
 
 from bot.callbacks import ChoiceCB
 from bot.keyboards.common import cancel_kb, choice_kb, page_of, paged_kb, stop_kb
-from bot.routers._common import ask_again, pick_from, require_text, send_chunked, stale_tap
+from bot.routers._common import ask_again, message_of, pick_from, require_text, send_chunked, stale_tap
 from bot.routers.scraping import common
 from bot.services import scraping
 from bot.services.delegation import WorkerPool
@@ -103,7 +103,7 @@ async def verify_base(callback: CallbackQuery, callback_data: ChoiceCB, state: F
         await stale_tap(callback)
         return
     await callback.answer()
-    await _ask_channel(callback.message, state, pool, personal, path)
+    await _ask_channel(message_of(callback), state, pool, personal, path)
 
 
 @router.message(Verify.input)
@@ -120,7 +120,7 @@ async def verify_channel_pick(callback: CallbackQuery, callback_data: ChoiceCB, 
     data = await state.get_data()
     if (page := page_of(callback_data.value)) is not None:  # ◀️ · 📄 · ▶️: another page of the channels
         await callback.answer()
-        await callback.message.edit_reply_markup(reply_markup=_channels_kb(data.get("channel_labels", []), page))
+        await message_of(callback).edit_reply_markup(reply_markup=_channels_kb(data.get("channel_labels", []), page))
         return
     channel = pick_from(data.get("channels", []), callback_data.value)
     if channel is None:  # a button of an older list of the channels
@@ -131,13 +131,13 @@ async def verify_channel_pick(callback: CallbackQuery, callback_data: ChoiceCB, 
     window = data.get("window")
     if window:
         await state.clear()
-        await callback.message.edit_reply_markup(reply_markup=None)  # the channel's ▶️ pressed once: one verify
-        await _run_verify(callback.message, scrapes, pool, common.run_account(pool, personal, data.get("account", "")),
-                          data["input"], channel, *window)
+        await message_of(callback).edit_reply_markup(reply_markup=None)  # the channel's ▶️ pressed once: one verify
+        await _run_verify(message_of(callback), scrapes, pool,
+                          common.run_account(pool, personal, data.get("account", "")), data["input"], channel, *window)
         return
 
     await state.update_data(channel=channel)
-    await _ask_verify_dmin(callback.message, state)
+    await _ask_verify_dmin(message_of(callback), state)
 
 
 @router.message(Verify.channel)

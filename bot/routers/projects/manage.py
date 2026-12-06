@@ -11,8 +11,8 @@ from aiogram.types import CallbackQuery, Message
 
 from bot.callbacks import ChoiceCB
 from bot.keyboards.common import cancel_kb, choice_kb
-from bot.routers._common import (ask_again, back_answer, busy_step, confirm_late, list_text,
-                                 require_text, typed_channels)
+from bot.routers._common import (any_message_of, ask_again, back_answer, busy_step, confirm_late, list_text,
+                                 message_of, require_text, typed_channels)
 from bot.routers.projects import views
 from bot.services.jobs import busy
 from bot.services.screens import fold, head
@@ -213,20 +213,20 @@ async def project_clear(callback: CallbackQuery, callback_data: ChoiceCB, state:
         return
     if what != "no" and await confirm_late(callback, title('clearbase')):
         return
-    scrapes = workspaces.open(callback.message.chat.id, project).scrapes
+    scrapes = workspaces.open(any_message_of(callback).chat.id, project).scrapes
     if what != "no" and scrapes.active:  # its members list would add to the base cleared
         await callback.answer(busy(scrapes.label), show_alert=True)
         return
     await callback.answer()
     if what == "no":
-        await views.show_screen(callback.message, project, BASE)
+        await views.show_screen(message_of(callback), project, BASE)
         return
     try:
         moved = projects.clear(project.name, what)
     except (KeyError, ValueError, OSError) as err:
         await back_answer(callback.message, f"⚠️ Не очищено: {err}", BASE, project.id)
         return
-    await views.show_done(callback.message, state, project, BASE,
+    await views.show_done(message_of(callback), state, project, BASE,
                           f"✅ Очищено: {CLEAR_LABELS[what].lower()}. Файл — в {moved}.", edit=True)
 
 
@@ -247,7 +247,7 @@ async def project_delete(callback: CallbackQuery, callback_data: ChoiceCB, state
         return
     await callback.answer()
     if answer == "n":
-        await views.show_screen(callback.message, project, MANAGE)
+        await views.show_screen(message_of(callback), project, MANAGE)
         return
     try:
         projects.remove(project.name)
@@ -255,5 +255,5 @@ async def project_delete(callback: CallbackQuery, callback_data: ChoiceCB, state
         await back_answer(callback.message, f"⚠️ Не удалено: {err}", MANAGE, project.id)
         return
     workspaces.remove(project.id)
-    await views.show_list(callback.message, state, note=f"✅ Проект «{project.name}» удалён, файлы парсинга на месте.",
-                          edit=True)
+    await views.show_list(message_of(callback), state,
+                          note=f"✅ Проект «{project.name}» удалён, файлы парсинга на месте.", edit=True)

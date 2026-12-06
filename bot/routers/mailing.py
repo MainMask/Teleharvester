@@ -16,9 +16,10 @@ from bot.callbacks import ChoiceCB
 from bot.keyboards.common import cancel_kb, choice_kb
 from bot.keyboards.menu import back_kb
 from bot.routers import hypotheses
-from bot.routers._common import (MAX_RECIPIENTS_FILE_SIZE, SEND_PM_PROMPT, STALE_STEP, ask_again, ask_go, back_answer,
-                                 build_content, busy_step, busy_tap, confirm_expired, download, drop_go, left_flow,
-                                 offer_bases, picked_base, refetch, require_text, resolve, stale_tap, take_go)
+from bot.routers._common import (MAX_RECIPIENTS_FILE_SIZE, SEND_PM_PROMPT, STALE_STEP, any_message_of, ask_again,
+                                 ask_go, back_answer, build_content, busy_step, busy_tap, confirm_expired, download,
+                                 drop_go, left_flow, message_of, offer_bases, picked_base, refetch, require_text,
+                                 resolve, stale_tap, take_go)
 from bot.services.admins import tell
 from bot.services.delegation import WorkerPool
 from bot.services.jobs import JobManager
@@ -128,7 +129,7 @@ async def mail_base(callback: CallbackQuery, callback_data: ChoiceCB, state: FSM
         return
     await callback.answer()
     await state.update_data(path=path, recipients=None)  # the last choice wins: a list sent before
-    await callback.message.edit_text(SKIP_ASK, reply_markup=_skip_kb())
+    await message_of(callback).edit_text(SKIP_ASK, reply_markup=_skip_kb())
 
 
 @router.message(PmMailing.path)
@@ -172,7 +173,7 @@ async def mail_skip(callback: CallbackQuery, callback_data: ChoiceCB, state: FSM
         return
     await state.update_data(skip=callback_data.value == "yes")
     await state.set_state(PmMailing.limit)
-    await callback.message.edit_text(LIMIT_ASK, reply_markup=cancel_kb(PmMailing.limit, choice_kb(
+    await message_of(callback).edit_text(LIMIT_ASK, reply_markup=cancel_kb(PmMailing.limit, choice_kb(
         "mail_all", [("♾ Все", "all")])))
     await callback.answer()
 
@@ -207,7 +208,7 @@ async def goal_metric(callback: CallbackQuery, value: str, state: FSMContext, po
     baseline = await asyncio.to_thread(outreach.baseline, pool.storage.home, value)
     await state.update_data(goal_metric=value, goal_baseline=baseline)
     await state.set_state(step)
-    await callback.message.edit_text(hypotheses.target_prompt(value, baseline), reply_markup=cancel_kb(step))
+    await message_of(callback).edit_text(hypotheses.target_prompt(value, baseline), reply_markup=cancel_kb(step))
     return True
 
 
@@ -239,7 +240,7 @@ async def mail_all(callback: CallbackQuery, state: FSMContext, pool: WorkerPool)
     await state.update_data(limit=None)
     await state.set_state(PmMailing.hypothesis)
     text, markup = hypothesis_step(pool)
-    await callback.message.edit_text(text, parse_mode="HTML", reply_markup=markup)
+    await message_of(callback).edit_text(text, parse_mode="HTML", reply_markup=markup)
 
 
 @router.message(PmMailing.limit)
@@ -294,7 +295,7 @@ async def mail_hypothesis(callback: CallbackQuery, callback_data: ChoiceCB, stat
         return
     await callback.answer()
     await state.update_data(hypothesis=number, hypothesis_text=None, hypothesis_target=None, pilot=first)
-    await _after_hypothesis(callback.message.edit_text, state, notes)
+    await _after_hypothesis(message_of(callback).edit_text, state, notes)
 
 
 @router.message(PmMailing.hypothesis)
@@ -314,7 +315,7 @@ async def mail_new_hypothesis(message: Message, state: FSMContext):
 async def mail_goal(callback: CallbackQuery, callback_data: ChoiceCB, state: FSMContext, pool: WorkerPool):
     await callback.answer()
     if not await goal_metric(callback, callback_data.value, state, pool, PmMailing.target):
-        await _after_hypothesis(callback.message.edit_text, state, PILOT_NOTE)
+        await _after_hypothesis(message_of(callback).edit_text, state, PILOT_NOTE)
 
 
 @router.message(PmMailing.target)
@@ -334,7 +335,7 @@ async def mail_daily(callback: CallbackQuery, callback_data: ChoiceCB, state: FS
     await callback.answer()
     await state.update_data(daily=daily)
     await state.set_state(PmMailing.message)
-    await callback.message.edit_text(SEND_PM_PROMPT, parse_mode="HTML", reply_markup=_message_kb())
+    await message_of(callback).edit_text(SEND_PM_PROMPT, parse_mode="HTML", reply_markup=_message_kb())
 
 
 def message_source(message: Message, album) -> dict:
@@ -361,7 +362,7 @@ async def mail_ab(callback: CallbackQuery, state: FSMContext, pool: WorkerPool):
     winner = await asyncio.to_thread(_winner, pool.storage.home)
     own = choice_kb("mail_winner", [(f"🏆 A = победитель: «{outreach.short(winner[2], 20)}»", "go")]) \
         if winner else None
-    await callback.message.edit_text(AB_A_ASK, parse_mode="HTML", reply_markup=cancel_kb(PmMailing.message, own))
+    await message_of(callback).edit_text(AB_A_ASK, parse_mode="HTML", reply_markup=cancel_kb(PmMailing.message, own))
 
 
 async def _take_a(message: Message, state: FSMContext, content, source: dict):
@@ -385,7 +386,7 @@ async def mail_winner(callback: CallbackQuery, state: FSMContext, pool: WorkerPo
         await callback.answer(WINNER_GONE, show_alert=True)
         return
     try:
-        sent, content = await refetch(callback.bot, callback.message.chat.id, winner[1])
+        sent, content = await refetch(callback.bot, any_message_of(callback).chat.id, winner[1])
     except TelegramAPIError:  # a network error, a flood wait: the message is there still (refetch)
         await callback.answer(WINNER_RETRY, show_alert=True)
         return
@@ -619,21 +620,21 @@ async def run_go(callback: CallbackQuery, callback_data: ChoiceCB, state: FSMCon
         await stale_tap(callback)
         return
     if confirm_expired(callback.message):
-        drop_go(callback.message.chat.id)
+        drop_go(any_message_of(callback).chat.id)
         await state.clear()
         await callback.answer(SUMMARY_STALE, show_alert=True)
-        await callback.message.edit_reply_markup(reply_markup=back_kb(MAILING, manager.project_id))
+        await message_of(callback).edit_reply_markup(reply_markup=back_kb(MAILING, manager.project_id))
         return
     if await busy_tap(callback, manager):
         return
-    start = take_go(callback.message.chat.id)
+    start = take_go(any_message_of(callback).chat.id)
     if start is None:  # the bot restarted since: nothing kept to run
         await state.clear()
         await stale_tap(callback)
         return
     await state.clear()
     await callback.answer()
-    await callback.message.edit_reply_markup(reply_markup=None)  # one run: the summary stays, as what was started
+    await message_of(callback).edit_reply_markup(reply_markup=None)  # one run: the summary stays, as what was started
     await start()
 
 

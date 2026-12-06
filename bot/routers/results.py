@@ -16,7 +16,7 @@ from aiogram.types import BufferedInputFile, CallbackQuery, InlineKeyboardMarkup
 from bot.callbacks import ResultsCB
 from bot.keyboards.common import button
 from bot.keyboards.menu import nav_button, screen_kb
-from bot.routers._common import PERSONAL_BUSY, ask_again, back_answer, require_text, start_form
+from bot.routers._common import PERSONAL_BUSY, ask_again, back_answer, message_of, require_text, start_form
 from bot.routers.hypotheses import show_state
 from bot.routers.replies import ask_amount
 from bot.services import joins, screens, toolsy_sync
@@ -122,7 +122,7 @@ async def results_screen(message: Message, state: FSMContext, edit: bool, pool: 
 async def period(callback: CallbackQuery, callback_data: ResultsCB, pool: WorkerPool, workspace: Workspace):
     """📅: the numbers of the last 7 or 30 days, or of all the time (value: the days, 0)."""
     await callback.answer()
-    await _show(callback.message, True, pool, workspace.project_id, days=int(callback_data.value or 0))
+    await _show(message_of(callback), True, pool, workspace.project_id, days=int(callback_data.value or 0))
 
 
 def _earlier(home: str) -> int:
@@ -156,7 +156,7 @@ async def report(callback: CallbackQuery, callback_data: ResultsCB, pool: Worker
                           RESULTS, workspace.project_id)
         return
     period = f" за {days} дн." if days else ""
-    await callback.message.answer_document(
+    await message_of(callback).answer_document(
         BufferedInputFile(data, filename=f"{name}_outreach_{datetime.now():%Y-%m-%d}{f'_{days}d' if days else ''}.md"),
         caption=f"📄 Отчёт по гипотезам проекта «{name}»{period}: таблица, тексты, цифры по воркерам, ответы людей.")
 
@@ -228,7 +228,7 @@ async def joins_update(callback: CallbackQuery, pool: WorkerPool, personal, work
                              JOINS_TIMEOUT)
     except Exception as err:
         lines = [f"⚠️ не собрано: {str(err) or 'Telegram не ответил вовремя'}"]
-    await _show(callback.message, True, pool, project, "🚪 Вступления:\n" + "\n".join(lines))
+    await _show(message_of(callback), True, pool, project, "🚪 Вступления:\n" + "\n".join(lines))
 
 
 @router.callback_query(ResultsCB.filter(F.action == "toolsy"))
@@ -244,10 +244,10 @@ async def toolsy_update(callback: CallbackQuery, pool: WorkerPool, workspace: Wo
     try:
         results = await toolsy_sync.sync([w.pool.storage.home for w in workspaces.all()])
     except Exception as err:  # Toolsy down, a wrong key: said, the screen as it was
-        await _show(callback.message, True, pool, workspace.project_id,
+        await _show(message_of(callback), True, pool, workspace.project_id,
                     f"⚠️ Оплаты из Toolsy не получены: {str(err) or type(err).__name__}")
         return
-    await _show(callback.message, True, pool, workspace.project_id,
+    await _show(message_of(callback), True, pool, workspace.project_id,
                 toolsy_sync.summary(*results[home]) if home in results else f"⚠️ {toolsy_sync.last(home)}")
     await toolsy_sync.notify(callback.bot, admins, workspaces, results, skip=home)
 
@@ -291,4 +291,4 @@ async def toolsy_projects(callback: CallbackQuery, callback_data: ResultsCB, poo
                           parse_mode="HTML")
         return
     text, markup = _projects_view(seen, chosen, workspace.project_id)
-    await callback.message.edit_text(text, parse_mode="HTML", reply_markup=markup)
+    await message_of(callback).edit_text(text, parse_mode="HTML", reply_markup=markup)

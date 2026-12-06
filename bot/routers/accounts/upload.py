@@ -18,7 +18,7 @@ from bot.callbacks import ChoiceCB, MenuAction, MenuCB
 from bot.keyboards.common import cancel_kb, choice_kb
 from bot.keyboards.menu import back_kb
 from bot.routers._common import (MAX_MESSAGE, NO_PROXY_ASK, TWO_FA, ask_again, batch_label, busy_step, busy_tap,
-                                 delete_quietly, download, fit_lines, no_proxy_kb, start_form, typed_batch)
+                                 delete_quietly, download, fit_lines, message_of, no_proxy_kb, start_form, typed_batch)
 from bot.routers.accounts.proxies import rebalance_now
 from bot.services.delegation import WorkerPool
 from bot.services.screens import fold, head, send
@@ -68,7 +68,8 @@ async def no_proxy_chosen(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
     await state.update_data(no_proxy=True)
     await state.set_state(ImportFiles.batch)
-    await callback.message.edit_text(BATCH_ASK, parse_mode="HTML", reply_markup=cancel_kb(ImportFiles.batch, BATCH_KB))
+    await message_of(callback).edit_text(BATCH_ASK, parse_mode="HTML",
+                                         reply_markup=cancel_kb(ImportFiles.batch, BATCH_KB))
 
 
 async def _ask_files(message: Message, state: FSMContext, batch: str | None, price: float | None = None,
@@ -84,7 +85,7 @@ async def _ask_files(message: Message, state: FSMContext, batch: str | None, pri
 @router.callback_query(ImportFiles.batch, ChoiceCB.filter(F.scope == "batch_none"))
 async def batch_none(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
-    await _ask_files(callback.message, state, None, edit=True)
+    await _ask_files(message_of(callback), state, None, edit=True)
 
 
 @router.message(ImportFiles.batch)
@@ -200,8 +201,8 @@ async def tdata_no_password(callback: CallbackQuery, state: FSMContext, pool: Wo
     if await busy_tap(callback, manager):
         return
     await callback.answer()
-    await callback.message.edit_reply_markup(reply_markup=None)  # pressed once: one import
-    await _answered(callback.message, state, pool, manager, None)
+    await message_of(callback).edit_reply_markup(reply_markup=None)  # pressed once: one import
+    await _answered(message_of(callback), state, pool, manager, None)
 
 
 @router.message(ImportFiles.password)

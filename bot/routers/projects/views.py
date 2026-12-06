@@ -11,7 +11,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
 from bot.keyboards.common import cancel_kb, choice_kb, paged_kb
 from bot.keyboards.menu import back_kb, screen_kb
-from bot.routers._common import menu_answer
+from bot.routers._common import menu_answer, message_of
 from bot.services import screens
 from bot.services.workspaces import PROJECT_GONE, Workspaces
 from bot.states import Projects
@@ -48,7 +48,7 @@ async def load(message: Message, state: FSMContext) -> list | None:
 async def find(callback: CallbackQuery, state: FSMContext, name: str | None) -> projects.Project | None:
     """The project a button names (a list's, a confirmation's); None after telling why — a stale button (or a
     project gone meanwhile) in a pop-up, an unreadable file in a message —, the tap answered then."""
-    items = await load(callback.message, state) if name else []
+    items = await load(message_of(callback), state) if name else []
     project = next((p for p in items if p.name == name), None) if items is not None else None
     if project is None:
         await callback.answer(STALE_LIST if items is not None else None, show_alert=items is not None)

@@ -19,8 +19,8 @@ from aiogram.types import CallbackQuery, ErrorEvent, InlineKeyboardMarkup, Messa
 from bot.callbacks import HypothesisCB
 from bot.keyboards.common import button, cancel_kb
 from bot.keyboards.menu import nav_button, screen_kb
-from bot.routers._common import (MAX_MESSAGE, ask_again, confirm_late, fit_lines, require_text,
-                                 stale_tap, start_form)
+from bot.routers._common import (MAX_MESSAGE, ask_again, confirm_late, fit_lines, message_of, require_text, stale_tap,
+                                 start_form)
 from bot.services import screens
 from bot.services.screens import head
 from bot.services.delegation import WorkerPool
@@ -233,7 +233,7 @@ def _back_to_card(number: int, project: int, label: str = "✖️ Отмена")
 async def card(callback: CallbackQuery, callback_data: HypothesisCB, state: FSMContext, pool: WorkerPool,
                workspace: Workspace):
     await state.clear()  # a ✏️ or a 🏁 left half-way: its step must not take the next message
-    if not await _show_card(callback.message, True, pool, callback_data.id, workspace.project_id):
+    if not await _show_card(message_of(callback), True, pool, callback_data.id, workspace.project_id):
         await callback.answer(GONE, show_alert=True)
         return
     await callback.answer()
@@ -296,8 +296,8 @@ async def metric_chosen(callback: CallbackQuery, callback_data: HypothesisCB, st
     number = (await state.get_data()).get("hypothesis")
     back = InlineKeyboardMarkup(inline_keyboard=[_back_to_card(number, callback_data.project, TO_CARD)]) \
         if number else None
-    await callback.message.edit_text(target_prompt(callback_data.value, baseline),
-                                     reply_markup=cancel_kb(Hypotheses.target, back))
+    await message_of(callback).edit_text(target_prompt(callback_data.value, baseline),
+                                         reply_markup=cancel_kb(Hypotheses.target, back))
 
 
 def target_prompt(metric: str, baseline: float | None) -> str:
@@ -362,7 +362,7 @@ async def close_ask(callback: CallbackQuery, callback_data: HypothesisCB, state:
                         HypothesisCB(action="close", id=number, value=key, project=project))] for key in keys]
         rows.append(_back_to_card(number, project, "⬅️ Назад"))
         goal, result = outreach.goal_line(hypothesis), outreach.result_line(hypothesis, numbers)
-        await callback.message.edit_text(
+        await message_of(callback).edit_text(
             f"{head(CLOSE)} — гипотеза #{number}:\n<blockquote>{html.escape(_cut(hypothesis['text']))}</blockquote>\n"
             + (f"{html.escape(goal)}\n{html.escape(result)}\n\n" if goal else f"{NO_TARGET}\n\n")
             + f"{outreach.HADI['I']} — итог проверки:",
@@ -373,7 +373,7 @@ async def close_ask(callback: CallbackQuery, callback_data: HypothesisCB, state:
     await state.set_state(Hypotheses.insight)
     await state.update_data(hypothesis=number, verdict=callback_data.value)
     back = InlineKeyboardMarkup(inline_keyboard=[_back_to_card(number, project, TO_CARD)])  # its card, the form left
-    await callback.message.edit_text(
+    await message_of(callback).edit_text(
         f"{head(CLOSE)} — гипотеза #{number}: {html.escape(outreach.VERDICTS[callback_data.value])}. "
         "Вывод одним сообщением — что узнали и что проверить дальше? Попадёт в отчёт.", parse_mode="HTML",
         reply_markup=cancel_kb(Hypotheses.insight, back))
@@ -443,14 +443,14 @@ async def delete(callback: CallbackQuery, callback_data: HypothesisCB, pool: Wor
         await callback.answer()
         rows = [[button("🗑 Да, удалить", HypothesisCB(action="delete", id=number, value="yes", project=project)),
                  *_back_to_card(number, project)]]  # on one row, as every confirmation
-        await callback.message.edit_text(f"{head(DELETE)} гипотезу #{number}?", parse_mode="HTML",
-                                         reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+        await message_of(callback).edit_text(f"{head(DELETE)} гипотезу #{number}?", parse_mode="HTML",
+                                             reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
         return
     if await confirm_late(callback, DELETE):
         return
     deleted = await asyncio.to_thread(outreach.delete_hypothesis, home, number)
     await callback.answer()
-    await _show(callback.message, True, pool, project, f"🗑 Гипотеза #{number} удалена." if deleted else GONE)
+    await _show(message_of(callback), True, pool, project, f"🗑 Гипотеза #{number} удалена." if deleted else GONE)
 
 
 @router.error(ExceptionTypeFilter(outreach.Unreadable))

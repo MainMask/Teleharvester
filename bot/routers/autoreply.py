@@ -16,7 +16,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 from bot.callbacks import AutoreplyCB
 from bot.keyboards.common import button
 from bot.keyboards.menu import back_kb, screen_kb
-from bot.routers._common import ask_again, require_text, send_chunked, start_form
+from bot.routers._common import ask_again, message_of, require_text, send_chunked, start_form
 from bot.services import autoreply, screens
 from bot.services.screens import head
 from bot.services.delegation import WorkerPool
@@ -132,7 +132,7 @@ async def autoreply_toggle(callback: CallbackQuery, settings: Settings, pool: Wo
         await callback.answer(f"⚠️ Не удалось сохранить: {err}"[:200], show_alert=True)  # Telegram's cap
         return
     text, markup = _view(settings, pool, workspaces, workspace.project_id)
-    await callback.message.edit_text(text, parse_mode="HTML", reply_markup=markup)
+    await message_of(callback).edit_text(text, parse_mode="HTML", reply_markup=markup)
     await callback.answer("Включён" if enabled else "Выключен")
 
 

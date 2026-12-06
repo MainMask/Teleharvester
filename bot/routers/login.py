@@ -14,8 +14,8 @@ from telethon.tl.types.auth import SentCodeTypeApp
 from bot.callbacks import ChoiceCB, MenuAction, MenuCB
 from bot.keyboards.common import cancel_kb, choice_kb
 from bot.keyboards.menu import back_kb
-from bot.routers._common import (NO_PROXY_ASK, TWO_FA, ask_again, batch_label, delete_quietly, no_proxy_kb, stale_tap,
-                                 start_form, typed_batch)
+from bot.routers._common import (NO_PROXY_ASK, TWO_FA, any_message_of, ask_again, batch_label, delete_quietly,
+                                 message_of, no_proxy_kb, stale_tap, start_form, typed_batch)
 from bot.routers.accounts.proxies import rebalance_now
 from bot.services import login as logins
 from bot.services.delegation import WorkerPool
@@ -100,7 +100,8 @@ async def no_proxy_chosen(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
     await state.update_data(no_proxy=True)
     await state.set_state(AddByPhone.batch)
-    await callback.message.edit_text(BATCH_ASK, parse_mode="HTML", reply_markup=cancel_kb(AddByPhone.batch, BATCH_KB))
+    await message_of(callback).edit_text(BATCH_ASK, parse_mode="HTML",
+                                         reply_markup=cancel_kb(AddByPhone.batch, BATCH_KB))
 
 
 async def _ask_phone(message: Message, state: FSMContext, batch: tuple[str, float | None] | None,
@@ -117,7 +118,7 @@ async def _ask_phone(message: Message, state: FSMContext, batch: tuple[str, floa
 @router.callback_query(AddByPhone.batch, ChoiceCB.filter(F.scope == "login_batch_none"))
 async def batch_none(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
-    await _ask_phone(callback.message, state, None, edit=True)
+    await _ask_phone(message_of(callback), state, None, edit=True)
 
 
 @router.message(AddByPhone.batch)
@@ -177,24 +178,24 @@ async def phone_resend(callback: CallbackQuery, state: FSMContext):
         await stale_tap(callback)
         return
     await callback.answer()
-    login = logins.get(callback.message.chat.id)
+    login = logins.get(any_message_of(callback).chat.id)
     # a menu button cleared the flow meanwhile: without its role a personal account would be saved as a worker
     if login is None or "role" not in await state.get_data():
-        await _end_login(callback.message, state, f"Вход устарел — начните заново: {menu_path(ADD)}.")
+        await _end_login(message_of(callback), state, f"Вход устарел — начните заново: {menu_path(ADD)}.")
         return
     try:  # as the first request: a dead proxy must not hang the button
         await sign_in.request_code(login.client, login.phone)
     except errors.FloodWaitError as err:
-        await callback.message.answer(f"⚠️ Слишком много попыток, подождите {err.seconds} с.",
-                                      reply_markup=_code_kb())
+        await message_of(callback).answer(f"⚠️ Слишком много попыток, подождите {err.seconds} с.",
+                                          reply_markup=_code_kb())
         return
     except Exception as err:  # a timeout has no text
-        await callback.message.answer(f"⚠️ Код не отправлен: {sign_in.send_error(err)}.",
-                                      reply_markup=_code_kb())
+        await message_of(callback).answer(f"⚠️ Код не отправлен: {sign_in.send_error(err)}.",
+                                          reply_markup=_code_kb())
         return
     # in the prompt's place: the code asked once, however many times it is sent anew
-    await callback.message.edit_text(f"📨 Новый код отправлен ({datetime.now():%H:%M:%S}).\n{CODE_PROMPT}",
-                                     parse_mode="HTML", reply_markup=_code_kb())
+    await message_of(callback).edit_text(f"📨 Новый код отправлен ({datetime.now():%H:%M:%S}).\n{CODE_PROMPT}",
+                                         parse_mode="HTML", reply_markup=_code_kb())
 
 
 @router.message(AddByPhone.code)

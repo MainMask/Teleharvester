@@ -6,7 +6,8 @@ from aiogram.types import CallbackQuery, Message
 
 from bot.callbacks import ChoiceCB, FunctionCB
 from bot.keyboards.common import cancel_kb, choice_kb
-from bot.routers._common import ask_again, busy_step, busy_tap, require_post_link, resolve, stale_tap, start_form
+from bot.routers._common import (any_message_of, ask_again, busy_step, busy_tap, message_of, require_post_link,
+                                 resolve, stale_tap, start_form)
 from bot.services.delegation import WorkerPool, borrow
 from bot.services.jobs import JobManager
 from bot.services.screens import head
@@ -58,12 +59,12 @@ async def reactions_run(
         return
     await callback.answer()
     await state.clear()
-    await callback.message.edit_reply_markup(reply_markup=None)  # chosen once: one run
+    await message_of(callback).edit_reply_markup(reply_markup=None)  # chosen once: one run
 
     reaction = "" if callback_data.value == "random" else callback_data.value
     instance, bot_function = resolve(functions, "reactions")
     await manager.run(
-        callback.bot, callback.message.chat.id, pool, instance, bot_function,
+        callback.bot, any_message_of(callback).chat.id, pool, instance, bot_function,
         lambda f, r: f.run(data["link"], reaction, r),
         "Реакции…",
     )
@@ -131,8 +132,8 @@ async def poll_pick(callback: CallbackQuery, callback_data: ChoiceCB, state: FSM
     if await busy_tap(callback, manager):
         return
     await callback.answer()
-    await callback.message.edit_reply_markup(reply_markup=None)  # chosen once: one vote
-    await _vote(callback.message, state, pool, functions, manager, int(option))
+    await message_of(callback).edit_reply_markup(reply_markup=None)  # chosen once: one vote
+    await _vote(message_of(callback), state, pool, functions, manager, int(option))
 
 
 @router.message(PollVote.option)

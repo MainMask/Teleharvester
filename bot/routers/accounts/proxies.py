@@ -11,7 +11,7 @@ from aiogram.types import CallbackQuery, Message
 from bot.callbacks import ChoiceCB, MenuAction, MenuCB
 from bot.keyboards.common import cancel_kb, choice_kb
 from bot.keyboards.menu import back_kb
-from bot.routers._common import ask_again, back_answer, busy_step, busy_tap, download, start_form
+from bot.routers._common import ask_again, back_answer, busy_step, busy_tap, download, message_of, start_form
 from bot.services.delegation import WorkerPool
 from bot.services.jobs import JobManager
 from bot.services.screens import fold, head
@@ -206,8 +206,8 @@ async def proxy_spare_choice(callback: CallbackQuery, callback_data: ChoiceCB, s
     if callback_data.value == "skip":
         await callback.answer()
         await state.clear()
-        await callback.message.edit_text("✅ Прокси для ограниченных — без изменений.",  # in the question's place
-                                         reply_markup=back_kb(PROXIES, manager.project_id, fresh=False))
+        await message_of(callback).edit_text("✅ Прокси для ограниченных — без изменений.",  # in the question's place
+                                             reply_markup=back_kb(PROXIES, manager.project_id, fresh=False))
         return
 
     # ↩️ Не отделять: the list goes, the ones on it back into the pool
@@ -216,9 +216,9 @@ async def proxy_spare_choice(callback: CallbackQuery, callback_data: ChoiceCB, s
     await callback.answer()
     set_restricted_proxies(pool.storage, None)
     await state.clear()
-    report = await rehome_now(callback.message.answer, pool)
-    await callback.message.edit_text("🗑 Ограниченные больше не отделяются." + (f"\n{report}" if report else ""),
-                                     reply_markup=back_kb(PROXIES, manager.project_id, fresh=False))
+    report = await rehome_now(message_of(callback).answer, pool)
+    await message_of(callback).edit_text("🗑 Ограниченные больше не отделяются." + (f"\n{report}" if report else ""),
+                                         reply_markup=back_kb(PROXIES, manager.project_id, fresh=False))
 
 
 @router.message(SetProxy.spare)

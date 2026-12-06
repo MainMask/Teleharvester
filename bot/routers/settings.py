@@ -9,7 +9,7 @@ from aiogram.types import CallbackQuery, Message
 from bot.callbacks import ChoiceCB, MenuAction, MenuCB
 from bot.keyboards.common import choice_kb
 from bot.keyboards.menu import screen_kb
-from bot.routers._common import STALE_STEP, ask_again, back_answer, left_flow, stale_tap, start_form
+from bot.routers._common import STALE_STEP, ask_again, back_answer, left_flow, message_of, stale_tap, start_form
 from bot.services import screens
 from bot.services.screens import head
 from bot.states import SetSetting
@@ -163,7 +163,7 @@ async def setting_unlimited(callback: CallbackQuery, callback_data: ChoiceCB, st
         await stale_tap(callback)
         return
     await callback.answer()
-    await _apply(callback.message, state, settings, "0", edit=True)
+    await _apply(message_of(callback), state, settings, "0", edit=True)
 
 
 async def _apply(message: Message, state: FSMContext, settings: Settings, raw: str, edit: bool = False):

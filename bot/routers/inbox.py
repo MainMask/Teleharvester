@@ -20,6 +20,7 @@ from bot.services.workspaces import Workspace
 from functions.spamblock import worker_name
 from modules import inbox, outreach
 from modules.registry import FUNNEL, INBOX
+from bot.routers._common import message_of
 
 router = Router()
 
@@ -78,5 +79,5 @@ async def inbox_screen(message: Message, state: FSMContext, edit: bool, pool: Wo
 async def close(callback: CallbackQuery, callback_data: InboxCB, pool: WorkerPool, workspace: Workspace):
     await asyncio.to_thread(inbox.close, pool.storage.home, callback_data.worker, callback_data.user)
     text, markup = await _render(pool, workspace.project_id)
-    await callback.message.edit_text(text, parse_mode="HTML", reply_markup=markup)
+    await message_of(callback).edit_text(text, parse_mode="HTML", reply_markup=markup)
     await callback.answer("☑️ Убран из очереди — вернётся, когда напишет снова.")

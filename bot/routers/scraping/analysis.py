@@ -12,7 +12,7 @@ from aiogram.types import CallbackQuery, Message
 from bot.callbacks import ChoiceCB
 from bot.keyboards.common import cancel_kb, choice_kb
 from bot.keyboards.menu import nav_button
-from bot.routers._common import ask_again, pick_from, require_text, stale_tap
+from bot.routers._common import ask_again, message_of, pick_from, require_text, stale_tap
 from bot.routers.scraping import common
 from bot.services import scraping
 from bot.services.screens import head, title_line
@@ -82,8 +82,8 @@ async def analysis_tool(callback: CallbackQuery, callback_data: ChoiceCB, state:
     await state.update_data(tool=tool, files=[path for path, _ in files])
     # in the menu's place, as every form's first prompt; ⬅️ К утилитам brings the menu back there
     buttons = choice_kb("an_file", [*options, (TO_TOOLS, "back")])
-    await callback.message.edit_text(f"{head(label)} — {html.escape(hint)}\n\n{html.escape(ask)}", parse_mode="HTML",
-                                     reply_markup=cancel_kb(Analysis.file, buttons))
+    await message_of(callback).edit_text(f"{head(label)} — {html.escape(hint)}\n\n{html.escape(ask)}",
+                                         parse_mode="HTML", reply_markup=cancel_kb(Analysis.file, buttons))
 
 
 @router.callback_query(Analysis.file, ChoiceCB.filter(F.scope == "an_file"))
@@ -94,8 +94,9 @@ async def analysis_file_pick(callback: CallbackQuery, callback_data: ChoiceCB, s
     if callback_data.value == "back":  # ⬅️ К утилитам: the menu again in place, the tool's step left
         await callback.answer()
         await _clear_keeping_menu(state)
-        await callback.message.edit_text(_analysis_text(data["only_project"]), parse_mode="HTML",
-                                         reply_markup=_tools_kb(data["analysis_token"], data.get("only_project_id", 0)))
+        await message_of(callback).edit_text(
+            _analysis_text(data["only_project"]), parse_mode="HTML",
+            reply_markup=_tools_kb(data["analysis_token"], data.get("only_project_id", 0)))
         return
     if callback_data.value == "all" and data.get("tool") == "combine":  # 🧩's own: another tool takes one file
         path = files
@@ -103,8 +104,8 @@ async def analysis_file_pick(callback: CallbackQuery, callback_data: ChoiceCB, s
         await stale_tap(callback)
         return
     await callback.answer()
-    await callback.message.edit_reply_markup(reply_markup=None)  # chosen once: its buttons gone
-    await _analysis_file_chosen(callback.message, state, analyses, path)
+    await message_of(callback).edit_reply_markup(reply_markup=None)  # chosen once: its buttons gone
+    await _analysis_file_chosen(message_of(callback), state, analyses, path)
 
 
 @router.message(Analysis.file)
