@@ -40,7 +40,7 @@ campaigns, inviting, reactions, polls, reports, account warmup and session secur
 git clone https://github.com/MainMask/Teleharvester.git
 cd Teleharvester
 python3.13 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
+bash install.sh
 ```
 
 ## Configuration

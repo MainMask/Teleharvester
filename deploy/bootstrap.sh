@@ -19,7 +19,7 @@ if [ "$REPO_DIR" != /opt/teleharvester ]; then
     exit 1
 fi
 
-echo "== 1/3 user $APP_USER =="
+echo "== 1/4 user $APP_USER =="
 if ! id -u "$APP_USER" >/dev/null 2>&1; then
     useradd --system --home-dir "/var/lib/$APP_USER" --create-home --shell /usr/sbin/nologin "$APP_USER"
     echo "  created"
@@ -29,7 +29,11 @@ chmod 750 "$REPO_DIR"
 echo "  $REPO_DIR owned by $APP_USER"
 
 echo
-echo "== 2/3 systemd units =="
+echo "== 2/4 swap =="
+"$REPO_DIR/deploy/setup-swap.sh"
+
+echo
+echo "== 3/4 systemd units =="
 for unit in "${UNITS[@]}"; do
     rm -f "/etc/systemd/system/$unit"  # an old symlink into the repo
     install -m 644 -o root -g root "$REPO_DIR/deploy/systemd/$unit" "/etc/systemd/system/$unit"
@@ -38,7 +42,7 @@ done
 systemctl daemon-reload
 
 echo
-echo "== 3/3 journal limit =="
+echo "== 4/4 journal limit =="
 install -d /etc/systemd/journald.conf.d
 install -m 644 -o root -g root \
     "$REPO_DIR/deploy/systemd/journald.conf.d/teleharvester.conf" \

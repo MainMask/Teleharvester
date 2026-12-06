@@ -7,7 +7,8 @@ Built for bare-metal Ubuntu with systemd — the only supported deployment.
 
 | File | Purpose |
 |---|---|
-| `bootstrap.sh` | installer (idempotent): the `teleharvester` user + units + journal |
+| `bootstrap.sh` | installer (idempotent): the `teleharvester` user + swap + units + journal |
+| `setup-swap.sh` | idempotent resize of `/swapfile` to 2 GB and `vm.swappiness=10` |
 | `systemd/teleharvester-bot.service` | the control bot (`python -m bot`), 24/7, with a watchdog |
 | `systemd/teleharvester-alert@.service` | `OnFailure=`: tells the bot's admins (through the Bot API) that a unit gave up |
 | `systemd/journald.conf.d/teleharvester.conf` | `SystemMaxUse=500M` — the journal won't fill up `/var` |
@@ -27,10 +28,10 @@ Built for bare-metal Ubuntu with systemd — the only supported deployment.
 ```bash
 git clone https://github.com/MainMask/Teleharvester.git /opt/teleharvester
 cd /opt/teleharvester
-sudo deploy/bootstrap.sh          # the teleharvester user, units, journal — the repo is now its own
+sudo deploy/bootstrap.sh          # the teleharvester user, swap, units, journal — the repo is now its own
 sudo -u teleharvester env UV_PYTHON_INSTALL_DIR=/usr/local/lib/uv-python \
-    uv venv --python 3.13 .venv
-sudo -u teleharvester uv pip install --python .venv/bin/python -r requirements.txt
+    uv venv --seed --python 3.13 .venv
+sudo -u teleharvester bash -c 'source .venv/bin/activate && bash install.sh'
 sudo -u teleharvester cp .env.example .env && sudo chmod 600 .env    # then fill it in
 sudo -u teleharvester cp config.toml.example config.toml
 systemctl enable --now teleharvester-bot
@@ -64,6 +65,7 @@ as `sudo -u teleharvester …`: a file root creates there is one the bot can't r
 
 ```bash
 cd /opt/teleharvester && sudo -u teleharvester git pull
+sudo -u teleharvester bash -c 'source .venv/bin/activate && bash install.sh'   # only if requirements.txt changed
 sudo deploy/bootstrap.sh           # only if deploy/ changed: units and the journal limit are copies
 systemctl restart teleharvester-bot
 ```
