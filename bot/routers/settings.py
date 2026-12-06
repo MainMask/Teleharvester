@@ -1,3 +1,4 @@
+import asyncio
 import html
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -13,7 +14,8 @@ from bot.routers._common import STALE_STEP, ask_again, back_answer, left_flow, m
 from bot.services import screens
 from bot.services.screens import head
 from bot.states import SetSetting
-from modules.registry import CAPS, FILTERS, PAUSES, SCREENS, SETTINGS, screen_of, title
+from modules import selfcheck
+from modules.registry import CAPS, DIAGNOSTICS, FILTERS, PAUSES, SCREENS, SETTINGS, screen_of, title
 from modules.settings import Settings, daily_text, parse_daily, parse_seconds, seconds_text
 
 router = Router()
@@ -191,3 +193,10 @@ async def _apply(message: Message, state: FSMContext, settings: Settings, raw: s
     await screens.send(message, edit)(f"✅ {name}: {setting.shown(value)}. {setting.applies}\n\n"
                                       f"{screens.screen_text(screen, _header(screen), titles=titles)}",
                                       parse_mode="HTML", reply_markup=screen_kb(screen, titles=titles))
+
+
+@screens.view(DIAGNOSTICS)  # 🩻 Диагностика: modules/selfcheck, read-only; its 🔄 checks again
+async def diagnostics(message: Message, state: FSMContext, edit: bool, **_):
+    checks = await asyncio.to_thread(selfcheck.run)  # getMe and systemctl: off the event loop
+    lines = [screens.title_line(DIAGNOSTICS), selfcheck.summary(checks), "", *(html.escape(c.line()) for c in checks)]
+    await screens.show(message, DIAGNOSTICS, edit, "\n".join(lines))

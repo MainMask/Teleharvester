@@ -122,33 +122,6 @@ Restore: stop the service, unpack into the bot's folder, put `.env` back, start 
 
 ## Deployment (systemd)
 
-The repo lives at `/opt/teleharvester` (the unit's paths are fixed) and runs as the `teleharvester` system
-user, which owns the repo. Python 3.13 comes from [uv](https://docs.astral.sh/uv/), installed where that user
-can run it: `UV_PYTHON_INSTALL_DIR=/usr/local/lib/uv-python uv python install 3.13`.
-
-```bash
-git clone https://github.com/MainMask/teleharvester.git /opt/teleharvester
-cd /opt/teleharvester
-sudo deploy/bootstrap.sh          # the teleharvester user, the unit — the repo is now its own
-sudo -u teleharvester env UV_PYTHON_INSTALL_DIR=/usr/local/lib/uv-python \
-    uv venv --python 3.13 .venv
-sudo -u teleharvester uv pip install --python .venv/bin/python -r requirements.txt
-sudo -u teleharvester cp .env.example .env && sudo chmod 600 .env                  # then fill it in
-sudo -u teleharvester cp config.toml.example config.toml
-systemctl enable --now teleharvester-bot
-journalctl -u teleharvester-bot -f
-```
-
-The unit is a root-owned copy, not a symlink into the repo: a unit file the `teleharvester` user could edit
-would run as whatever user it says. Includes `Restart=on-failure` and a watchdog (`WatchdogSec=120`).
-
-Anything that writes into the repo by hand (`git pull`, a session import) runs as `sudo -u teleharvester …`:
-a file root creates there is one the bot can't read.
-
-Updating:
-
-```bash
-cd /opt/teleharvester && sudo -u teleharvester git pull
-sudo deploy/bootstrap.sh          # only if deploy/ changed: the unit is a copy
-systemctl restart teleharvester-bot
-```
+systemd units for the bot and its failure alert, the installer and the update steps:
+[deploy/README.md](deploy/README.md) (`deploy/bootstrap.sh` installs them). Check the installation with
+`python -m modules.selfcheck` (or ⚙️ Настройки → 🩻 Диагностика in the bot).

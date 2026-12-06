@@ -85,6 +85,7 @@ CHECKS_GROUP = "Проверка"  # 📋 Все аккаунты's checks: its 
 PAUSES = "🕰 Паузы"
 CAPS = "📏 Лимиты в день"
 FILTERS = "🔕 Кому не писать"
+DIAGNOSTICS = "🩻 Диагностика"  # the installation checked: modules/selfcheck.py
 # 💬 Активность's screens: every worker writes to one target, the actions in chats, the reports
 WRITE = "✍️ Написать"
 IN_CHATS = "👋 В чатах"
@@ -209,6 +210,9 @@ SCREENS = {screen.title: screen for screen in (
         Button("inactive_days", "💤 Давно не в сети",
                "не писать тем, кто не был в сети дольше стольких дней (по базе, на момент её сбора); 0 — выключено"),
     )),
+    # its view: bot/routers/settings.py
+    Screen(DIAGNOSTICS, "всё ли на сервере в порядке: .env, бот, юниты, проекты, диск", SETTINGS, keeps_form=True,
+           refresh=True),
 )}
 MAIN_MENU = tuple(title for title, screen in SCREENS.items() if not screen.parent)  # the reply keyboard
 

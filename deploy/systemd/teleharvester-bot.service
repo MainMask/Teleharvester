@@ -6,6 +6,8 @@ Wants=network-online.target
 # instead of restarting every 5 s forever; `systemctl reset-failed` after fixing it
 StartLimitIntervalSec=300
 StartLimitBurst=5
+# Gave up after the burst above: its journal's tail to the admins (modules/alert.py, through the Bot API)
+OnFailure=teleharvester-alert@%n.service
 
 [Service]
 Type=simple

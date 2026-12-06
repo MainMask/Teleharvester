@@ -1,0 +1,18 @@
+[Unit]
+Description=teleharvester — alert that %i entered failed state
+# Don't chain into another OnFailure cascade if the alert itself fails.
+
+[Service]
+Type=oneshot
+User=teleharvester
+Group=teleharvester
+# journalctl -u of the failed unit: its tail goes into the alert
+SupplementaryGroups=systemd-journal
+WorkingDirectory=/opt/teleharvester
+ExecStart=/opt/teleharvester/.venv/bin/python -m modules.alert %i
+# Budget: journalctl 10 s + 20 s per admin (sent one by one) + Python start-up.
+TimeoutStartSec=120
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+Nice=10
