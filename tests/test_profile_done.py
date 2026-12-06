@@ -1173,9 +1173,9 @@ class TestSetPersonalChannel:
         assert any("канал @src24 обновлён" in m for m in reports)  # its name was edited
 
     @pytest.mark.parametrize("copy", [
-        pytest.param(dict(forwarded=(7, 5), text="Пост до правки"), id="the-original-edited-since"),
-        pytest.param(dict(forwarded=(7, 4)), id="another-post"),
-        pytest.param(dict(forwarded=(70, 5)), id="another-channel-s"),
+        pytest.param({"forwarded": (7, 5), "text": "Пост до правки"}, id="the-original-edited-since"),
+        pytest.param({"forwarded": (7, 4)}, id="another-post"),
+        pytest.param({"forwarded": (70, 5)}, id="another-channel-s"),
     ])
     def test_a_post_not_the_same_is_forwarded_anew(self, copy):
         messages = [self.message(1, MessageActionChannelCreate(title="x")), self.message(8, **copy)]

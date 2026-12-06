@@ -161,7 +161,7 @@ async def _ask_month(pool: WorkerPool, account, user_id: int) -> str | None:
         if me is None:  # banned or logged out (Telethon's None)
             continue
         return await borrow(pool, account.client, account.path, lambda: borrow(
-            pool, receiver, path, lambda: account_age.ask_month(account.client, user_id, receiver, me), AGE_TIMEOUT),
+            pool, receiver, path, lambda: account_age.ask_month(account.client, user_id, receiver, me), AGE_TIMEOUT),  # noqa: B023 - run in this iteration
             2 * AGE_TIMEOUT)
     raise LookupError(NO_RECEIVER)
 

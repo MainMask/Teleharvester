@@ -57,18 +57,18 @@ def _replace_value_line(text: str, section_name: str, key: str, literal: str) ->
 
 
 # [limits] when config.toml leaves a key out; also what a new config.toml gets (see save)
-LIMIT_DEFAULTS = dict(
-    per_account_daily=15,
-    worker_gap=[60, 180],
-    pm_gap=[600, 1200],
-    profile_pause=[60, 180],
-    invite_per_account_daily=20,
-    contacts_per_account_daily=30,
-    comments_per_account_daily=0,
-    followup_per_account_daily=5,
-    cross_project_days=30,
-    inactive_days=0,
-)
+LIMIT_DEFAULTS = {
+    "per_account_daily": 15,
+    "worker_gap": [60, 180],
+    "pm_gap": [600, 1200],
+    "profile_pause": [60, 180],
+    "invite_per_account_daily": 20,
+    "contacts_per_account_daily": 30,
+    "comments_per_account_daily": 0,
+    "followup_per_account_daily": 5,
+    "cross_project_days": 30,
+    "inactive_days": 0,
+}
 
 MIN_AUTOREPLY_INTERVAL = 60  # seconds: each check connects the worker
 AUTOREPLY_INTERVAL = [600, 1200]  # each worker's check: a random time within, 10–20 min
@@ -295,14 +295,14 @@ class Settings:
         messages_count: int,
         trigger: str
     ):
-        config = dict(
-            broadcast=dict(
-                delay=delay,
-                messages_count=messages_count,
-                trigger=trigger
-            ),
-            limits=LIMIT_DEFAULTS
-        )
+        config = {
+            "broadcast": {
+                "delay": delay,
+                "messages_count": messages_count,
+                "trigger": trigger
+            },
+            "limits": LIMIT_DEFAULTS
+        }
 
         with open("config.toml", "w", encoding="utf-8") as file:
             toml.dump(config, file)

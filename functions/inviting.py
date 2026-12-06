@@ -196,5 +196,5 @@ class InvitingFunc(TelethonFunction):
 
         await asyncio.gather(*[
             self.invite(session, source_link, destination, chunk, report, index)
-            for index, (session, chunk) in enumerate(zip(self.sessions, chunks))
+            for index, (session, chunk) in enumerate(zip(self.sessions, chunks, strict=False))
         ])

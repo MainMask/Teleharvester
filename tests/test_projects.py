@@ -252,7 +252,7 @@ def _press(callback, action, state, workspaces=None, personal=None):
         return router.card_screen(callback.message, state, True, workspaces=workspaces)
     if action in SCREENS:
         return screens.open_screen(action, callback.message, state, True,
-                                   dict(workspace=workspace, workspaces=workspaces))
+                                   {"workspace": workspace, "workspaces": workspaces})
     if action in BOT_FUNCTIONS_BY_KEY:
         return router.card_function(callback, FunctionCB(key=action), state, workspace, workspaces, personal)
     return router.card_action(callback, MenuCB(action=MenuAction(action)), state, workspace, workspaces, personal)
@@ -807,7 +807,7 @@ def _pool_of(*paths):
     from bot.services.delegation import WorkerPool
 
     clients = [object() for _ in paths]
-    by_client = dict(zip(map(id, clients), paths))
+    by_client = dict(zip(map(id, clients), paths, strict=True))
     return WorkerPool(types.SimpleNamespace(sessions=clients, jsessions_paths={}, home=conftest.home(),
                                             directory=f"{conftest.home()}/sessions",
                                             get_session_path=lambda c: by_client[id(c)]))

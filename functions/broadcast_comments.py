@@ -106,5 +106,5 @@ class CommentsBroadcastFunc(TelethonFunction):
 
         await asyncio.gather(*[
             self.broadcast(session, channel, post_id, texts, report, start)
-            for session, start in zip(self.sessions, self.starts(len(self.sessions)))
+            for session, start in zip(self.sessions, self.starts(len(self.sessions)), strict=True)
         ])

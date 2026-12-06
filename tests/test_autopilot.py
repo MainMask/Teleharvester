@@ -561,7 +561,7 @@ def test_a_hypothesis_s_first_mailing_is_its_pilot_then_waits_then_is_judged(tmp
 def _started_each(home, *starts: datetime.datetime):
     """The runs' starts, in their order."""
     state = outreach.load(home)
-    for run, at in zip(state["runs"], starts):
+    for run, at in zip(state["runs"], starts, strict=True):
         run["started"] = at.strftime(outreach.TIME_FORMAT)
     with open(os.path.join(home, outreach.STATE_NAME), "w", encoding="utf-8") as fileobj:
         json.dump(state, fileobj)

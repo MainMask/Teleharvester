@@ -321,8 +321,8 @@ def test_the_button_marks_the_worker_by_its_user_id(monkeypatch, ledger_fails):
         assert "ReissueSessionFunc" in profile_done.load()["done"]["7"]
 
 
-IMPOSSIBLE = dict(api_id=6, api_hash="h", device_name="Samsung GT-I5510M", sdk="11 R? (30)",
-                  app_version="13.2.2 (7303)", lang_pack="android", system_lang_code="zh-hans")
+IMPOSSIBLE = {"api_id": 6, "api_hash": "h", "device_name": "Samsung GT-I5510M", "sdk": "11 R? (30)",
+                  "app_version": "13.2.2 (7303)", "lang_pack": "android", "system_lang_code": "zh-hans"}
 
 
 @pytest.mark.parametrize("own_key, told", [(False, "старая, общая с продавцом, закрыта"), (True, "старая закрыта")])

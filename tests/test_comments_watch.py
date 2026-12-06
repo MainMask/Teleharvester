@@ -96,7 +96,7 @@ def _scenario(function, channels, per_post, steps, **run):
     async def main():
         task = asyncio.create_task(function.run(channels, per_post, [0], [object()], report, **run))
         for condition, then in steps:
-            await _until(lambda: condition(reports) or task.done())
+            await _until(lambda: condition(reports) or task.done())  # noqa: B023 - run in this iteration
             then()
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError):

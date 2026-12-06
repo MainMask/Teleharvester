@@ -119,15 +119,15 @@ def _files_view(project: projects.Project, title: str) -> tuple[str, dict]:
         # 📢 Каналы named ➕ Добавить каналы while the project has none
         titles = {} if project.channels else {"channels": ADD_CHANNELS}
         return (project_card.collect_text(project, budget=2500),
-                dict(hidden=() if topup else ("topup",), titles=titles))
+                {"hidden": () if topup else ("topup",), "titles": titles})
     if title == BASE:  # 🧹 only for what there is to clear: a group members' base or a list (only added to)
         clear = any(path(project.name).exists() for path in projects.CLEARABLE.values())
-        return project_card.base_text(project), dict(hidden=() if clear else ("clearbase",))
+        return project_card.base_text(project), {"hidden": () if clear else ("clearbase",)}
     if title == MAILING:
         return project_card.mailing_text(project), {}
     if title == MANAGE:  # 🌍 with the project's region on it (its button cycles it), 🎨 with its icon
         region = warmup.region_title(projects.home(project))
-        return "", dict(titles={"region": region, "icon": f"{action_title('icon')}: {project.icon}"})
+        return "", {"titles": {"region": region, "icon": f"{action_title('icon')}: {project.icon}"}}
     return "", {}
 
 

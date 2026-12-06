@@ -18,5 +18,5 @@ class InstantBroadcastFunc(TelethonFunction):
 
         await asyncio.gather(*[
             self._one(broadcast, session, link, report, start)
-            for session, start in zip(self.sessions, self.starts(len(self.sessions)))
+            for session, start in zip(self.sessions, self.starts(len(self.sessions)), strict=True)
         ])

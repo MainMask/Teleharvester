@@ -956,7 +956,7 @@ def test_consolidate_reactors_streaming(tmp_path):
     out = pd.read_parquet(dest)
     assert n == len(out) == 3
     assert {(g, m, i, x) for g, m, i, x in
-            zip(out["Group"], out["Message ID"], out["Reactor ID"], out["Reaction"])} == {
+            zip(out["Group"], out["Message ID"], out["Reactor ID"], out["Reaction"], strict=True)} == {
         ("@c", 10, 1, "🔥"), ("@c", 10, 2, "👍"), ("@c", 11, 3, "❤")}
 
 
@@ -2131,7 +2131,8 @@ def test_reactors_across_sources_the_earlier_wins_within_one_all_rows_stay(tmp_p
 
     dest, n = scrape._consolidate_reactors([new, old], tmp_path / "out.parquet")
     out = pd.read_parquet(dest)
-    assert n == 3 and {(m, i, x) for m, i, x in zip(out["Message ID"], out["Reactor ID"], out["Reaction"])} == {
+    rows = zip(out["Message ID"], out["Reactor ID"], out["Reaction"], strict=True)
+    assert n == 3 and {(m, i, x) for m, i, x in rows} == {
         (10, 1, "🔥"), (11, 2, "❤"), (11, 3, "❤")}  # message 10 as the new run read it
 
 
@@ -2150,7 +2151,7 @@ def test_reactors_from_before_premium_was_kept_join_the_new_ones_as_not_premium(
     pd.DataFrame([_reactor_row(11, 2, "❤")]).to_parquet(old)
     dest, n = scrape._consolidate_reactors([new, old], tmp_path / "out.parquet")
     out = pd.read_parquet(dest)
-    assert n == 2 and dict(zip(out["Reactor ID"], out["Reactor Premium"])) == {1: True, 2: False}
+    assert n == 2 and dict(zip(out["Reactor ID"], out["Reactor Premium"], strict=True)) == {1: True, 2: False}
 
 
 # --- the participants base reads a reactors file batch by batch --------------------------------

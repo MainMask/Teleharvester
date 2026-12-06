@@ -285,14 +285,14 @@ def test_every_screen_of_the_main_menu_starts_with_an_emoji(monkeypatch, tmp_pat
     from modules import projects
     from modules.registry import ACTIVITY, PROJECTS, SETTINGS
 
-    deps = dict(pool=types.SimpleNamespace(count=lambda: 1, storage=types.SimpleNamespace(directory=str(tmp_path))),
-                personal=None, settings=types.SimpleNamespace(
+    deps = {"pool": types.SimpleNamespace(count=lambda: 1, storage=types.SimpleNamespace(directory=str(tmp_path))),
+                "personal": None, "settings": types.SimpleNamespace(
         delay=[2, 5], worker_gap=[60, 180], pm_gap=[600, 1200], profile_pause=[60, 180], trigger="go", messages_count=0,
         per_account_daily=[40],
         invite_per_account_daily=[0], contacts_per_account_daily=[0], comments_per_account_daily=[0],
         followup_per_account_daily=[10], cross_project_days=30, inactive_days=0,
                   autoreply_enabled=False, autoreply_text=""),
-        workspace=types.SimpleNamespace(project_id=0))  # a project opened: its screens
+        "workspace": types.SimpleNamespace(project_id=0)}  # a project opened: its screens
 
     def opened(title):
         msg = _Screen(title)

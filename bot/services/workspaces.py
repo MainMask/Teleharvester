@@ -46,8 +46,8 @@ class Workspace:
 
     def deps(self) -> dict:
         """What a project's handlers take, by name."""
-        return dict(workspace=self, pool=self.pool, functions=self.functions, manager=self.manager,
-                    scrapes=self.scrapes, analyses=self.analyses)
+        return {"workspace": self, "pool": self.pool, "functions": self.functions, "manager": self.manager,
+                    "scrapes": self.scrapes, "analyses": self.analyses}
 
 
 class Workspaces:

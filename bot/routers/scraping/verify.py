@@ -76,10 +76,10 @@ async def _ask_channel(message: Message, state: FSMContext, pool: WorkerPool, pe
         span = f"{outreach.shown_time(window[0], with_time=False)}–{outreach.shown_time(window[1], with_time=False)}"
         text = (f"Каналы из файла — кнопка сразу запустит проверку за период парсинга ({span}).\n"
                 "Другой канал или другие даты — пришлите канал текстом:")
-        labels = [f"{'⚠️' if b else '▶️'} {name} · {span}" for name, b in zip(names, bad)]
+        labels = [f"{'⚠️' if b else '▶️'} {name} · {span}" for name, b in zip(names, bad, strict=True)]
     else:
         text = "Выберите канал из файла или пришлите другой (@name, ссылка t.me или числовой id):"
-        labels = [f"{'⚠️' if b else '📢'} {name}" for name, b in zip(names, bad)]
+        labels = [f"{'⚠️' if b else '📢'} {name}" for name, b in zip(names, bad, strict=True)]
     if any(bad):
         # why, numbered in the buttons' order; on their own: a hundred of them would not fit with the prompt
         await send_chunked(message, "", [chat_block(i, info) for i, info in enumerate(infos, 1)

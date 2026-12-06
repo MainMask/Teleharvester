@@ -72,7 +72,7 @@ async def run_due(bot, workspaces, admins, now: datetime.datetime):
         markup = open_kb((INBOX, project, ""))  # as a new message, as the digest's: the reminder stays
         told = False
         for admin in sorted(admins):
-            def mine(entry) -> bool:
+            def mine(entry, admin=admin) -> bool:
                 return entry["claimed"] in (None, admin) or entry["claimed"] not in admins  # not a former admin's
 
             if not any(mine(e) for e in new):

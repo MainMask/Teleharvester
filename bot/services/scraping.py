@@ -114,9 +114,9 @@ async def _run_in_process(target, credentials, params):
                     continue
                 try:  # gone: its last message may still be on the way
                     message = await asyncio.to_thread(events.get, True, LAST_MESSAGE_WAIT)
-                except queue.Empty:
+                except queue.Empty as err:
                     hint = " — вероятно, не хватило памяти" if process.exitcode == -signal.SIGKILL else ""
-                    raise RuntimeError(f"процесс парсера аварийно завершился (код {process.exitcode}{hint})")
+                    raise RuntimeError(f"процесс парсера аварийно завершился (код {process.exitcode}{hint})") from err
             if message[0] == "progress":
                 on_progress(*message[1])
                 continue

@@ -65,13 +65,13 @@ RETRY_DELAY = 15           # seconds between reconnect attempts; default 1
 REQUEST_RETRIES = 10       # per-request retries across reconnects; default 5
 
 # every TelegramClient of a long run (scrape, verify, members) is built with these
-CLIENT_KWARGS = dict(flood_sleep_threshold=FLOOD_SLEEP_THRESHOLD,
-                     connection_retries=CONNECTION_RETRIES,
-                     retry_delay=RETRY_DELAY,
-                     request_retries=REQUEST_RETRIES,
+CLIENT_KWARGS = {"flood_sleep_threshold": FLOOD_SLEEP_THRESHOLD,
+                     "connection_retries": CONNECTION_RETRIES,
+                     "retry_delay": RETRY_DELAY,
+                     "request_retries": REQUEST_RETRIES,
                      # re-raise the last 500/503 once retries run out, not Telethon's
                      # generic ValueError, so RETRYABLE_RPC below actually catches it
-                     raise_last_call_error=True)
+                     "raise_last_call_error": True}
 
 
 class _EntityCacheSession(SQLiteSession):
@@ -307,12 +307,12 @@ def _consolidate_reactors(sources: list[Path], dest: Path) -> tuple[Path | None,
             file = pq.ParquetFile(p)
             for group in range(file.num_row_groups):
                 part = file.read_row_group(group).to_pandas().drop_duplicates(subset=REACTOR_DEDUP_KEY)
-                msg_keys = list(zip(part["Group"].astype(str), part["Target"], part["Message ID"]))
+                msg_keys = list(zip(part["Group"].astype(str), part["Target"], part["Message ID"], strict=True))
                 fresh = [k not in seen for k in msg_keys]
                 part = part[fresh]
                 if part.empty:
                     continue
-                in_source.update(k for k, f in zip(msg_keys, fresh) if f)
+                in_source.update(k for k, f in zip(msg_keys, fresh, strict=True) if f)
                 if "Reactor Premium" not in part.columns:  # a source from before it was kept: not known as Premium
                     part = part.assign(**{"Reactor Premium": False})
                 table = pa.Table.from_pandas(part, preserve_index=False)
@@ -440,8 +440,8 @@ def parse_date(value: str, *, end_of_day: bool = False) -> datetime:
     except ValueError:
         try:
             dt = datetime.fromisoformat(value)
-        except ValueError:
-            raise ScrapeError(f"Неверная дата {value!r}: нужен формат ДД.ММ.ГГГГ или ГГГГ-ММ-ДД")
+        except ValueError as err:
+            raise ScrapeError(f"Неверная дата {value!r}: нужен формат ДД.ММ.ГГГГ или ГГГГ-ММ-ДД") from err
     return dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 

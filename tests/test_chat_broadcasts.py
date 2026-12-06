@@ -293,7 +293,7 @@ def test_the_messages_count_prompt_offers_to_keep_only_a_count_there_is():
     for count, keep in ((0, False), (5, True)):
         said = []
         settings = ns(messages_count=count)
-        asyncio.run(chat_broadcasts._ask_count(lambda text, **kw: said.append((text, kw["reply_markup"]))
+        asyncio.run(chat_broadcasts._ask_count(lambda text, **kw: said.append((text, kw["reply_markup"]))  # noqa: B023 - run in this iteration
                                                or asyncio.sleep(0), State(), settings))
         (text, markup), = said
         assert ("оставьте текущее" in text) == keep

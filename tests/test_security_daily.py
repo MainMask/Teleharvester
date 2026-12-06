@@ -47,7 +47,7 @@ def _workspace(tmp_path, *specs):
     storage = ns(home=home, directory=directory, sessions=clients, get_session_path=lambda client: client.path,
                  jsessions_paths={client.path: ns(account=ns(password=known, old_auth_key=None,
                                                        reserve_auth_key="RESERVE"))
-                                  for client, (_, known, _) in zip(clients, specs)})
+                                  for client, (_, known, _) in zip(clients, specs, strict=True)})
     return ns(pool=WorkerPool(storage), project_id=3), clients
 
 

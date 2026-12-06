@@ -364,7 +364,7 @@ async def import_all(workers_dir: str, sessions_dir: str, proxies_path: str) -> 
 
     imported = 0
 
-    for worker_dir, proxy in zip(pending, assigned):
+    for worker_dir, proxy in zip(pending, assigned, strict=False):
         password = read_2fa_password(worker_dir)
 
         try:

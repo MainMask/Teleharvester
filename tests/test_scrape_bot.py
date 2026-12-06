@@ -362,7 +362,7 @@ def _project_scrape(router, msg, state, pool=None, name="n"):
     from bot.services.jobs import JobManager
 
     asyncio.run(router.scrape.scrape_project(msg, state, ns(name=name, channels=["@a", "@b"]),
-                                      dict(pool=pool or worker_pool(), personal=None, scrapes=JobManager())))
+                                      {"pool": pool or worker_pool(), "personal": None, "scrapes": JobManager()}))
 
 
 def test_one_account_is_taken_without_asking(monkeypatch, tmp_path):
@@ -388,7 +388,7 @@ def test_a_personal_account_is_offered_marked_and_warned_about(tmp_path):
     state = State()
     start = Callback()
     asyncio.run(router.members.members_project(start.message, state, ns(name="P"),
-                                       dict(pool=worker_pool(), personal=personal, scrapes=JobManager())))
+                                       {"pool": worker_pool(), "personal": personal, "scrapes": JobManager()}))
     # in the card's place, personal first
     assert button_texts(start.message.edits[0][1]) == ["👤 me.jsession", "🤖 w.jsession", "⬅️ 📥 Сбор"]
 
@@ -410,7 +410,7 @@ def test_many_accounts_to_scrape_on_are_paged():
     state = State()
     start = Callback()
     asyncio.run(router.members.members_project(start.message, state, ns(name="P"),
-                                       dict(pool=pool, personal=None, scrapes=JobManager())))
+                                       {"pool": pool, "personal": None, "scrapes": JobManager()}))
     assert button_texts(start.message.edits[0][1])[-4:] == ["◀️", "📄 стр. 1/2", "▶️", "⬅️ 📥 Сбор"]
 
     page = Callback()
@@ -432,7 +432,7 @@ def test_verify_on_a_personal_account_warns_only_about_limits():
                   get_session_path=lambda c: "personal_sessions/me.jsession")
     state = State()
     asyncio.run(router.verify.verify_project(Callback().message, state, ns(name="P"),
-                                      dict(pool=worker_pool(), personal=personal, scrapes=JobManager())))
+                                      {"pool": worker_pool(), "personal": personal, "scrapes": JobManager()}))
     pick = Callback()
     asyncio.run(router.common.account_pick(pick, ChoiceCB(scope="scr_acc", value="0"), state, worker_pool(), personal,
                                     JobManager()))
@@ -826,7 +826,7 @@ def test_a_long_list_of_chats_goes_in_messages_within_telegram_s_limit(monkeypat
     from bot.states import Scrape
 
     chats = [f"@chan{i:03}" for i in range(40)]
-    _named_chats(monkeypatch, {chat: "Т" * 120 for chat in chats})  # long titles: ~5 400 characters in all
+    _named_chats(monkeypatch, dict.fromkeys(chats, "Т" * 120))  # long titles: ~5 400 characters in all
     state = State({"account": _ACC})
     state.state = Scrape.channels
     msg = Message(text=", ".join([*chats, "@typo"]))

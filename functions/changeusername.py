@@ -76,7 +76,7 @@ class ChangeUsernameFunc(TelethonFunction):
                     f"[!] usernames в файле: {len(usernames)}, воркеров: {len(self.sessions)} — "
                     f"{len(self.sessions) - len(usernames)} воркер(ов) без имени будут пропущены"
                 )
-            pairs = dict(zip(self.sessions, usernames))  # accounts beyond the file are skipped
+            pairs = dict(zip(self.sessions, usernames, strict=False))  # accounts beyond the file are skipped
             await self.run_sequential(
                 lambda session, report: self.change(session, report, username=pairs[session]),
                 report,

@@ -48,7 +48,7 @@ def _list_header(count: int) -> str:
 def _countries(storage, workers, profiles) -> str:
     """The workers' countries, a line under the list's header; "" with no number known."""
     countries = phone_countries.summary(phone_countries.phone_of(storage, client, me)
-                                        for client, me in zip(workers, profiles))
+                                        for client, me in zip(workers, profiles, strict=True))
     return f"\n{html.escape(countries)}" if countries else ""
 
 
@@ -93,7 +93,8 @@ async def accounts(message: Message, pool: WorkerPool, manager: JobManager):
     checks = {id(client): restricted_workers.classify(pool.storage.get_session_path(client), forever, status)
               for client in workers}
 
-    ordered = sorted(zip(workers, profiles), key=lambda pair: (checks[id(pair[0])][0], profile_order(pair[1])))
+    ordered = sorted(zip(workers, profiles, strict=True),
+                     key=lambda pair: (checks[id(pair[0])][0], profile_order(pair[1])))
     lines = [_worker_line(pool.storage, client, me, i + 1, busy(client), "\n" + html.escape(checks[id(client)][1]))
              for i, (client, me) in enumerate(ordered)]
 

@@ -143,11 +143,11 @@ def read_table(path: str | Path, columns: list[str] | None = None) -> pd.DataFra
         # parses the digits into float64 and rounds them
         hash_cols = [c for c in pd.read_excel(path, nrows=0).columns if _is_hash_column(c)]
         # only empty cells are missing: "NA", "None", "nan"... are real text (a name "Nan")
-        return _hashes_to_int64(pd.read_excel(path, dtype={c: str for c in hash_cols},
+        return _hashes_to_int64(pd.read_excel(path, dtype=dict.fromkeys(hash_cols, str),
                                               keep_default_na=False, na_values=[""]), hash_cols)
     if suffix == ".csv":
         hash_cols = [c for c in pd.read_csv(path, nrows=0).columns if _is_hash_column(c)]
-        return _hashes_to_int64(pd.read_csv(path, dtype={c: str for c in hash_cols},
+        return _hashes_to_int64(pd.read_csv(path, dtype=dict.fromkeys(hash_cols, str),
                                             keep_default_na=False, na_values=[""]), hash_cols)
     raise ValueError(f"Неподдерживаемый тип файла: {path.name}")
 

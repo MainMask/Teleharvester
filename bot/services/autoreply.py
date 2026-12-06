@@ -312,7 +312,7 @@ async def poll_once(pool, text: str | None, replied: dict, notify, project: int,
 
         label = worker_name(pool.storage, path)  # as the 📬 Автоответ screen names it
         pool.polling = path  # before any await: a scrape must not start on it meanwhile
-        async def connect_and_poll():
+        async def connect_and_poll(client=client, path=path, label=label):  # this iteration's worker
             await connect_client(client)  # a no-op if a job already has it connected
             await poll_worker(client, path, label, text, replied, notify, pool.storage.home, project)
 

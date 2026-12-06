@@ -249,8 +249,8 @@ class WarmupFunc(TelethonFunction):
         try:
             channel, outcome = await run.channel.put(session, run.settings["channel_post"])
         except ChannelStepError as err:
-            if isinstance(err.err, AccountLimited):  # a long flood wait, a frozen account: the rest tomorrow, as any
-                raise err.err                        # step's
+            if isinstance(err.err, AccountLimited):  # a long flood wait, a frozen account: the rest tomorrow,
+                raise err.err from None              # as any step's (the wrapper adds nothing)
             raise
         return f"канал @{channel.username} {outcome}"
 
@@ -290,8 +290,8 @@ class WarmupFunc(TelethonFunction):
                 await self.call(session, functions.auth.ResetAuthorizationsRequest())
             else:  # one by one: the reserve stays
                 await login.end_other_sessions(session, reserve)
-        except FreshResetAuthorisationForbiddenError:
-            raise ValueError("Telegram не даёт новой сессии сбросить чужие — повтор завтра")
+        except FreshResetAuthorisationForbiddenError as err:
+            raise ValueError("Telegram не даёт новой сессии сбросить чужие — повтор завтра") from err
         self.mark_done(session, classname="TerminateSessionsFunc")
         return "чужие сессии сброшены"
 
@@ -302,7 +302,7 @@ class WarmupFunc(TelethonFunction):
         try:
             done = await getattr(login, func.step)(self.storage, session, path)
         except login.NotReissuable as why:
-            raise Skipped(why)
+            raise Skipped(why) from why
         self.mark_done(session, classname=func.__name__, path=path)
         return done
 
@@ -355,6 +355,6 @@ class WarmupFunc(TelethonFunction):
         for index, note in enumerate(random.sample(notes, k=min(random.randint(1, 3), len(notes)))):
             if index:
                 await self.delay()
-            sent.append(await self.safe_call(lambda: session.send_message("me", note), session))
+            sent.append(await self.safe_call(lambda: session.send_message("me", note), session))  # noqa: B023 - run in this iteration
         await session.pin_message("me", random.choice(sent), notify=False)
         return f"заметок в «Избранном»: {len(sent)}, одна закреплена"

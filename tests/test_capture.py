@@ -15,11 +15,11 @@ from modules.rich_message import RichContent
 
 def msg(**kw):
     """A fake aiogram message with every media slot empty unless overridden."""
-    base = dict(
-        text=None, caption=None, caption_entities=None, entities=None,
-        photo=None, video=None, animation=None, voice=None,
-        video_note=None, audio=None, sticker=None, document=None,
-    )
+    base = {
+        "text": None, "caption": None, "caption_entities": None, "entities": None,
+        "photo": None, "video": None, "animation": None, "voice": None,
+        "video_note": None, "audio": None, "sticker": None, "document": None,
+    }
     base.update(kw)
     return SimpleNamespace(**base)
 

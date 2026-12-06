@@ -125,7 +125,7 @@ def test_the_start_notice_brings_the_main_menu_back(tmp_path, monkeypatch):
     async def send_message(chat_id, text, **kwargs):
         sent.append((text, kwargs))
 
-    asyncio.run(app.announce_start(ns(send_message=send_message), {1}, ns(all=lambda: [], workers=lambda: 0)))
+    asyncio.run(app.announce_start(ns(send_message=send_message), {1}, ns(all=list, workers=lambda: 0)))
     (text, kwargs), = sent
     assert kwargs["reply_markup"] == main_menu() and kwargs["parse_mode"] == "HTML"  # hidden while it was down
 

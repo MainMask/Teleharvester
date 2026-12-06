@@ -321,7 +321,7 @@ def worker_pool(*paths):
 
     paths = paths or (WORKER_PATH,)
     clients = [object() for _ in paths]
-    by_client = dict(zip(map(id, clients), paths))
+    by_client = dict(zip(map(id, clients), paths, strict=True))
     return WorkerPool(ns(sessions=clients, jsessions_paths={}, home=conftest.home(),
                          directory=f"{conftest.home()}/sessions", get_session_path=lambda c: by_client[id(c)]))
 

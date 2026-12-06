@@ -285,7 +285,7 @@ async def lookup_on(client, chats: list[str]) -> list[ChatInfo]:
     refs = [_channel_ref(raw) for raw in chats]  # parsing only: never raises
     await _find_in_dialogs(client, [ref.arg for ref in refs if isinstance(ref.arg, int)])
     infos = []
-    for raw, ref in zip(chats, refs):
+    for raw, ref in zip(chats, refs, strict=True):
         try:
             entity = await client.get_entity(ref.arg)
             _, topic_title = await _resolve_topic(client, ref._replace(arg=entity), entity)

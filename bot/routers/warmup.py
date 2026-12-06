@@ -122,7 +122,7 @@ async def number_ask(callback: CallbackQuery, callback_data: WarmupCB, state: FS
         prompt += "\n\n" + screens.fold(
             "С одного прокси аккаунты всегда греются по одному, так что одновременно греется не больше, чем прокси у "
             f"аккаунтов проекта (сейчас <b>{warmup.proxy_count(pool.storage)}</b>): больше потоков не ускорит прогрев.")
-    await start_form(callback, state, SetWarmupNumber.value, prompt, data=dict(field=field))
+    await start_form(callback, state, SetWarmupNumber.value, prompt, data={"field": field})
 
 
 @router.message(SetWarmupNumber.value)

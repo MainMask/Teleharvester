@@ -142,7 +142,7 @@ class PmMailingFunc(TelethonFunction):
             return
         labels = (list(outreach.VARIANTS) * (len(recipients) // 2 + 1))[:len(recipients)]
         random.shuffle(labels)
-        self._variants = {self.recipient_key(r): label for r, label in zip(recipients, labels)}
+        self._variants = {self.recipient_key(r): label for r, label in zip(recipients, labels, strict=True)}
 
     def _content_for(self, recipient):
         return self._contents[self._variants.get(self.recipient_key(recipient), "A")]
@@ -191,7 +191,7 @@ class PmMailingFunc(TelethonFunction):
                 self._check_failed = True
                 await self._report(f"проверка настроек получателей не удалась, отправляю без неё: {err}")
 
-        for row, requirement in zip(batch, result):
+        for row, requirement in zip(batch, result, strict=True):
             self._requirements[(id(session), row["user_id"])] = requirement
 
     async def contact_requirement(self, session, recipient, me):

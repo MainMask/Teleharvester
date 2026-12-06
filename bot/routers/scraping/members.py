@@ -53,7 +53,7 @@ async def members_chats(message: Message, state: FSMContext, pool: WorkerPool, p
     await state.update_data(chats=message.text.strip())
     # the groups get named on the project too: its messages show them by name
     if await common.check_chats(message, state, pool, personal, chats, (await state.get_data()).get("only_project")):
-        await _members_ready(message, state, dict(pool=pool, personal=personal, scrapes=scrapes))
+        await _members_ready(message, state, {"pool": pool, "personal": personal, "scrapes": scrapes})
 
 
 async def _members_ready(message: Message, state: FSMContext, deps: dict):

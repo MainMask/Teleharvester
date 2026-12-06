@@ -47,11 +47,11 @@ async def _peer(client, user: int):
     between uses: release_client)."""
     try:
         return await client.get_input_entity(user)
-    except ValueError:
+    except ValueError as err:
         async for dialog in client.iter_dialogs(limit=DIALOGS_LIMIT):
             if dialog.entity.id == user:
                 return dialog.entity
-        raise ValueError("чат с этим человеком не найден среди последних диалогов воркера")
+        raise ValueError("чат с этим человеком не найден среди последних диалогов воркера") from err
 
 
 TO_CARD = "⬅️ К карточке"  # a lead card's prompt's way back to it (bot/routers/leads.py)

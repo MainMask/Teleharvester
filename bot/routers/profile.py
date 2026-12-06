@@ -72,7 +72,7 @@ async def _ask_workers(message: Message, state: FSMContext, key: str, pool: Work
 
     warmups = warmup.load_state() if key in FRESH_AWARE else None
     labels, fresh = [], set()
-    for index, (account, worker) in enumerate(zip(accounts, keys)):
+    for index, (account, worker) in enumerate(zip(accounts, keys, strict=True)):
         notes = profile_done.notes(worker, account.path, classname, ledger, forever, status)
         if account.path == scraping:
             notes.append("⏳ занят парсингом")
@@ -110,7 +110,7 @@ async def workers_pick(callback: CallbackQuery, callback_data: ChoiceCB, state: 
         title = BOT_FUNCTIONS_BY_KEY[data["pick_key"]].title
         await callback.message.edit_text(f"{head(title)} — воркеры: {len(picked)} из {len(paths)}", parse_mode="HTML")
         await _NEXT[data["pick_key"]](callback.message, state,
-                                      dict(pool=pool, functions=functions, manager=manager))
+                                      {"pool": pool, "functions": functions, "manager": manager})
         return
 
     await callback.answer()
@@ -174,14 +174,14 @@ class _TextField:
 
 def _full_name(name: str) -> dict:
     parts = name.split(maxsplit=1)
-    return dict(first_name=parts[0], last_name=parts[1] if len(parts) == 2 else None)
+    return {"first_name": parts[0], "last_name": parts[1] if len(parts) == 2 else None}
 
 
 TEXT_FIELDS = {
-    "name": _TextField(ChangeNameFunc.PROMPT, "names", _full_name, lambda names: dict(names=names)),
-    "username": _TextField(ChangeUsernameFunc.PROMPT, "usernames", lambda base: dict(base=base),
-                           lambda usernames: dict(usernames=[u.lstrip("@") for u in usernames])),
-    "bio": _TextField(ChangeBioFunc.PROMPT, "bios", lambda bio: dict(bio=bio), lambda bios: dict(bios=bios)),
+    "name": _TextField(ChangeNameFunc.PROMPT, "names", _full_name, lambda names: {"names": names}),
+    "username": _TextField(ChangeUsernameFunc.PROMPT, "usernames", lambda base: {"base": base},
+                           lambda usernames: {"usernames": [u.lstrip("@") for u in usernames]}),
+    "bio": _TextField(ChangeBioFunc.PROMPT, "bios", lambda bio: {"bio": bio}, lambda bios: {"bios": bios}),
 }
 
 

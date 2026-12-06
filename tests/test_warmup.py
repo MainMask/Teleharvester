@@ -490,7 +490,7 @@ def _on_proxies(storage, proxies):
     """Each account (by name order) on its proxy of `proxies` (an "ip" each; None: without one)."""
     from modules.types.proxy import Proxy
 
-    for user_id, (path, ip) in enumerate(zip(sorted(storage.full_sessions), proxies), 1):
+    for user_id, (path, ip) in enumerate(zip(sorted(storage.full_sessions), proxies, strict=False), 1):
         account = ns(user_id=user_id, phone_number=f"7999000000{user_id}", first_name="Old", last_name=None,
                      username=None)
         storage.jsessions_paths[path] = ns(account=ns(proxy=Proxy("socks5", ip, 1080) if ip else None,
@@ -553,7 +553,7 @@ def test_the_new_avatars_go_up_before_the_old_ones_are_removed():
     from telethon.tl.types import Photo
 
     _content()
-    _settings(music_chance=0, steps={**{key: warmup.OFF for key in warmup.STEPS}, "photo": warmup.ON})
+    _settings(music_chance=0, steps={**dict.fromkeys(warmup.STEPS, warmup.OFF), "photo": warmup.ON})
     storage = _Storage(["a.session"])
     client = storage.sessions[0]
     client.photos = [Photo(id=1, access_hash=2, file_reference=b"", date=None, sizes=[], dc_id=1)]

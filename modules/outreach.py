@@ -1043,7 +1043,7 @@ def _current(sends: list[dict]) -> dict[str, int]:
     """{stage: how many leads are at it now} — PAID_STAGE: the payers whatever their mark, NEW: no stage marked (or
     NEW), NOT_INTERESTED: the refusals —, the funnel's people (_funnel), so the two agree."""
     payers = _payers(sends)
-    found = {key: 0 for key in STAGES} | {PAID_STAGE: 0, NOT_INTERESTED: 0}
+    found = dict.fromkeys(STAGES, 0) | {PAID_STAGE: 0, NOT_INTERESTED: 0}
     for send in _answered(sends):
         stage = PAID_STAGE if (send["worker"], send["user"]) in payers else (send["stage"] or {}).get("stage", NEW)
         found[stage] += 1
@@ -1057,7 +1057,8 @@ def funnel_line(funnel: dict) -> str:
     (💸 Price 3, ⏳ Timing 2)»."""
     counts = [funnel["answered"], *funnel["reached"], funnel["paid"]]
     names = [STAGES[step] for step in STEPS] + [PAID_STAGE]
-    steps = " → ".join(f"{name} {n} ({pct(n, before, 0)})" for name, n, before in zip(names, counts[1:], counts))
+    steps = " → ".join(f"{name} {n} ({pct(n, before, 0)})"
+                       for name, n, before in zip(names, counts[1:], counts, strict=False))
     lost = (f" · {STAGES[LOST]} {funnel['lost']} ({', '.join(f'{why} {n}' for why, n in funnel['reasons'].items())})"
             if funnel["lost"] else "")
     return f"💬 Leads {funnel['answered']} → {steps}{lost}"
@@ -1250,7 +1251,7 @@ def short(text: str, limit: int = SHOWN_VARIANT) -> str:
 
 
 def test_title(number: int, test: dict) -> str:
-    texts = " / ".join(f"{v} «{short(text)}»" for v, text in zip(VARIANTS, test["texts"]))
+    texts = " / ".join(f"{v} «{short(text)}»" for v, text in zip(VARIANTS, test["texts"], strict=False))
     return f"🆎 Тест {number}: {texts}"
 
 
@@ -1658,7 +1659,8 @@ def _section(title: str, hypothesis: dict | None, runs: list[dict], numbers: dic
         texts = list(dict.fromkeys(
             (label, variant["text"], variant.get("media", 0))
             for run in runs
-            for label, variant in (zip(VARIANTS, run["variants"]) if run.get("variants") else [("", run)])))
+            for label, variant in (zip(VARIANTS, run["variants"], strict=False) if run.get("variants")
+                                   else [("", run)])))
         lines += ["### Текст сообщения" + ("" if len(texts) == 1 else f" (вариантов: {len(texts)})"), ""]
         for label, text, media in texts:
             lines += [*([f"**Вариант {label}:**", ""] if label else []), _quote(text),

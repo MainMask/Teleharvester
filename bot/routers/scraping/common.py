@@ -164,7 +164,7 @@ async def account_pick(callback: CallbackQuery, callback_data: ChoiceCB, state: 
     await callback.message.edit_text(f"{head(FLOW_TITLES[data['account_flow']])} — аккаунт: {html.escape(label)}",
                                      parse_mode="HTML")
     await _account_chosen(callback.message, state, account, data["account_flow"],
-                          dict(pool=pool, personal=personal, scrapes=scrapes))
+                          {"pool": pool, "personal": personal, "scrapes": scrapes})
 
 
 async def _account_chosen(message: Message, state: FSMContext, account, flow: str, deps: dict):
@@ -231,7 +231,7 @@ async def chats_ok(callback: CallbackQuery, state: FSMContext, pool: WorkerPool,
         await stale_tap(callback)
         return
     await callback.answer()
-    await step(callback.message, state, dict(pool=pool, personal=personal, scrapes=scrapes))
+    await step(callback.message, state, {"pool": pool, "personal": personal, "scrapes": scrapes})
 
 
 async def take_slot(scrapes: JobManager, pool: WorkerPool, account, label: str, menu) -> Progress | None:

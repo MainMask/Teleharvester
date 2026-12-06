@@ -299,7 +299,7 @@ class TestWorkerPool:
     @staticmethod
     def _pool_of(*paths):
         clients = [_client() for _ in paths]
-        by_id = dict(zip(map(id, clients), paths))
+        by_id = dict(zip(map(id, clients), paths, strict=True))
         storage = types.SimpleNamespace(sessions=clients, get_session_path=lambda c: by_id.get(id(c)),
                                         jsessions_paths={path: _proxied() for path in paths})
         return WorkerPool(storage), clients

@@ -75,7 +75,7 @@ class TelethonFunction(BaseFunction):
             except AccountLimited:
                 raise
             except Exception as err:
-                raise AccountLimited(f"не удалось опросить воркера: {err}")
+                raise AccountLimited(f"не удалось опросить воркера: {err}") from err
         return self._me_cache[id(session)]
 
     async def poll_me(self, session, report):

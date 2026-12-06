@@ -60,7 +60,7 @@ def marks_kb(scope: str, labels: list[str], picked: list[int], page: int, action
     `widths`. The handler: marks_step."""
     pages = max(1, -(-len(labels) // PAGE_SIZE))
     shown = range(page * PAGE_SIZE, min((page + 1) * PAGE_SIZE, len(labels)))
-    nav = [(label, value) for (label, _), value in zip(page_nav(page, pages), ("prev", "page", "next"))]
+    nav = [(label, value) for (label, _), value in zip(page_nav(page, pages), ("prev", "page", "next"), strict=False)]
     options = [(f"{'✅' if index in picked else '⬜'} {labels[index]}", str(index)) for index in shown]
     return choice_kb(scope, options + nav + actions, widths=(*[1] * len(options), *([3] if nav else []), *widths))
 

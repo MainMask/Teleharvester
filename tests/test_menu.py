@@ -4,6 +4,7 @@ import asyncio
 import html
 from types import SimpleNamespace as ns
 
+import importlib
 import pytest
 
 from bot.callbacks import ChoiceCB, FunctionCB, MenuAction, MenuCB, NavCB
@@ -56,9 +57,9 @@ import conftest
 from fakes import Bot, Callback, Message, Pool, State, button_texts, worker_pool
 
 # ⚙️ Настройки' daily caps: 0 is no limit
-CAPS = dict(per_account_daily=[40], invite_per_account_daily=[0], contacts_per_account_daily=[0],
-            comments_per_account_daily=[0], followup_per_account_daily=[10], cross_project_days=30,
-            inactive_days=0)
+CAPS = {"per_account_daily": [40], "invite_per_account_daily": [0], "contacts_per_account_daily": [0],
+            "comments_per_account_daily": [0], "followup_per_account_daily": [10], "cross_project_days": 30,
+            "inactive_days": 0}
 
 
 class _StateData(State):
@@ -583,7 +584,7 @@ def test_accounts_screen_explains_its_buttons(tmp_path):
 
 
 def test_settings_screens_show_the_values_on_their_buttons_and_explain_them():
-    import bot.routers.settings  # noqa: F401 — registers the views
+    importlib.import_module("bot.routers.settings")  # registers the views
     from bot.services.screens import VIEWS
 
     settings = ns(delay=[2, 5], worker_gap=[60, 180], pm_gap=[600, 1200], profile_pause=[60, 180], **CAPS)
@@ -598,7 +599,7 @@ def test_settings_screens_show_the_values_on_their_buttons_and_explain_them():
         assert text.startswith(f"<b>{title}</b> — общие для всех проектов")
         assert [b.text for b in _buttons(markup)] == [*shown, *(["🚫 Стоп-лист ›"] if title == FILTERS else []),
                                                       "⬅️ Назад"]
-        for button, label in zip(SCREENS[title].buttons, shown):
+        for button, label in zip(SCREENS[title].buttons, shown, strict=True):
             assert f"<b>{label}</b> — {html.escape(button.hint)}" in text
 
 
@@ -781,7 +782,7 @@ def test_an_old_navigation_button_is_stale_and_a_new_one_opens_its_screen(monkey
 
 
 def test_the_screens_with_live_values_or_of_their_own_kind_register_their_views():
-    import bot.app  # noqa: F401 — every router imported, as at the bot's start
+    importlib.import_module("bot.app")  # every router imported, as at the bot's start
     from bot.services.screens import VIEWS
 
     # the rest: as the registry has them (a project's: with its name)
@@ -1423,7 +1424,7 @@ def test_every_prompt_with_a_fold_is_well_formed():
     """The bot's texts made once (its modules' constants) with a folded part: Telegram refuses one broken."""
     import sys
 
-    import bot.app  # noqa: F401 — every router imported, as at the bot's start
+    importlib.import_module("bot.app")  # every router imported, as at the bot's start
 
     folded = {f"{name}.{attr}": value for name, module in list(sys.modules.items()) if name.startswith("bot.")
               for attr, value in vars(module).items() if isinstance(value, str) and "<blockquote" in value}

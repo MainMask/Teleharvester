@@ -51,7 +51,7 @@ async def _leave_form(message: Message, state: FSMContext, deps: dict, edit: boo
     note = f"Задача «{manager.label}» продолжает работу — /cancel ещё раз, чтобы остановить." \
         if manager is not None and manager.active else ""
     if screen is None or (in_project(screen) and "workspace" not in deps):
-        await message.answer(" ".join(["Отменено.", note]).strip(), reply_markup=main_menu())
+        await message.answer(f"Отменено. {note}".strip(), reply_markup=main_menu())
         return ""
     await screens.open_screen(screen, message, state, edit, deps)
     return note

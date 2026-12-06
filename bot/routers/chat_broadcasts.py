@@ -48,7 +48,7 @@ WATCH_ASK = (f"{head(title('watch'))} — за какими каналами с�
 @router.callback_query(FunctionCB.filter(F.key.in_({"comments", "watch", "instant", "chat"})))
 async def start(callback: CallbackQuery, callback_data: FunctionCB, state: FSMContext, pool: WorkerPool,
                 workspaces: Workspaces):
-    flow = dict(flow=callback_data.key)
+    flow = {"flow": callback_data.key}
     if callback_data.key == "comments":
         await start_form(callback, state, ChatPost.link, f"{head(title('comments'))} — пришлите ссылку на пост:", pool,
                          data=flow)

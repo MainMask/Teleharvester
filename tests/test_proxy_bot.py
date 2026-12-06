@@ -294,7 +294,7 @@ def test_the_check_s_own_workers_do_not_keep_the_move_off_them(monkeypatch):
     async def run(report, replies=False):
         pass
 
-    func = ns(run=run, waiting=lambda: [])
+    func = ns(run=run, waiting=list)
     asyncio.run(spamblock.check_and_offer(Bot(), 1, workspace)(func, None))
     assert moved == [[]]
 

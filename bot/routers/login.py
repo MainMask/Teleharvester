@@ -81,7 +81,7 @@ async def phone_role(callback: CallbackQuery, callback_data: MenuCB, state: FSMC
     """➕ Добавить's 🤖 Воркер по номеру (with no proxy list, its risk said first; then its batch) or 👤 Личный
     по номеру."""
     role = ROLES[callback_data.action]
-    data = dict(role=role, project=workspace.project_id)  # project: its ⬅️ at the end
+    data = {"role": role, "project": workspace.project_id}  # project: its ⬅️ at the end
     if role == sign_in.PERSONAL:
         await start_form(  # in ➕ Добавить's place, as every form's first prompt
             callback, state, AddByPhone.phone, f"{head(title(callback_data.action.value))} {PHONE_ASK}", data=data)

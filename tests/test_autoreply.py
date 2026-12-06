@@ -1,6 +1,7 @@
 """Offline tests for the auto-reply to PM-mailing replies (bot/services/autoreply.py)."""
 
 import asyncio
+import importlib
 import json
 import os
 import types as pytypes
@@ -26,8 +27,8 @@ def _isolated_replied(monkeypatch, tmp_path):
 
 
 def user(user_id=1, **kw):
-    fields = dict(id=user_id, first_name="Ann", last_name=None, username="ann",
-                  bot=False, is_self=False, deleted=False, phone=None)
+    fields = {"id": user_id, "first_name": "Ann", "last_name": None, "username": "ann",
+                  "bot": False, "is_self": False, "deleted": False, "phone": None}
     fields.update(kw)
     return types.User(**fields)
 
@@ -754,7 +755,7 @@ def _screen(settings, pool=None):
 
 def test_the_autoreply_is_a_screen_of_the_project_s_inbox_and_leads_back_there(tmp_path, monkeypatch):
     from bot.routers import menu  # noqa: F401 — its view registered
-    from bot.routers import settings as settings_screen  # noqa: F401 — its view registered
+    importlib.import_module("bot.routers.settings")  # its view registered
 
     # a screen of 📮 Входящие (its ✖️ of the text comes back to it: bot/states.origin), not of ⚙️ Настройки
     opened = [NavCB.unpack(b.callback_data).screen for row in screen_kb(INBOX, 3).inline_keyboard
@@ -999,7 +1000,7 @@ def test_each_worker_is_checked_at_random_10_to_20_minutes_apart_never_in_a_pack
         for client in autoreply.due_workers(pool, due, second, [600, 1200]):
             checks.setdefault(pool.storage.get_session_path(client), []).append(second)
     assert len(checks) == 5
-    gaps = [b - a for times in checks.values() for a, b in zip(times, times[1:])]
+    gaps = [b - a for times in checks.values() for a, b in zip(times, times[1:], strict=False)]
     assert min(gaps) >= 600 and max(gaps) <= 1205  # within the range, but for the loop's own step
     assert len(set(gaps)) > len(gaps) // 2  # no fixed period
     firsts = sorted(times[0] for times in checks.values())
@@ -1014,9 +1015,9 @@ def test_a_worker_in_a_live_dialog_is_checked_every_minute_or_two_for_an_hour_th
     autoreply.heat(path, now=0)
     assert 60 <= due[path] <= 120  # brought forward
     checks = [second for second in range(0, 2 * 3600, 5) if autoreply.due_workers(pool, due, second, [600, 1200])]
-    hot = [b - a for a, b in zip(checks, checks[1:]) if b <= autoreply.HOT_WINDOW]
+    hot = [b - a for a, b in zip(checks, checks[1:], strict=False) if b <= autoreply.HOT_WINDOW]
     assert hot and all(60 <= gap <= 125 for gap in hot)
-    cold = [b - a for a, b in zip(checks, checks[1:]) if a > autoreply.HOT_WINDOW]
+    cold = [b - a for a, b in zip(checks, checks[1:], strict=False) if a > autoreply.HOT_WINDOW]
     assert cold and all(gap >= 600 for gap in cold) and path not in autoreply._hot
 
 

@@ -120,7 +120,7 @@ async def _scrape_named(message: Message, state: FSMContext, deps: dict):
 async def scrape_resume(callback: CallbackQuery, callback_data: ChoiceCB, state: FSMContext,
                         pool: WorkerPool, personal, scrapes: JobManager):
     await callback.answer()
-    deps = dict(pool=pool, personal=personal, scrapes=scrapes)
+    deps = {"pool": pool, "personal": personal, "scrapes": scrapes}
     data = await state.get_data()
     if callback_data.value == "fresh":  # a project's scrape keeps its channels
         await common.choose_account(callback.message, state, "project", **deps)

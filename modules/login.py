@@ -457,8 +457,8 @@ async def make_reserve(storage, client, path: str) -> str:
     too_new = ValueError("Telegram не даёт сессии моложе суток сбросить чужие — повтор завтра")
     try:
         current = await end_other_sessions(client)
-    except errors.FreshResetAuthorisationForbiddenError:
-        raise too_new
+    except errors.FreshResetAuthorisationForbiddenError as err:
+        raise too_new from err
     if datetime.now(timezone.utc) - current.date_created < timedelta(days=1):  # no others to end: it may not confirm
         raise too_new                                                         # the new sign-in either — no code asked
     new = _client_with(storage, settings, "")
@@ -520,9 +520,9 @@ async def _restore(storage, path: str, settings: AccountSettings) -> str:
     try:
         try:
             await asyncio.wait_for(probe(), FETCH_TIMEOUT)
-        except errors.UnauthorizedError:
+        except errors.UnauthorizedError as err:
             storage.forget_reserve(path)
-            raise ReserveLost("запасную сессию Telegram тоже завершил")
+            raise ReserveLost("запасную сессию Telegram тоже завершил") from err
         new = _client_with(storage, settings, "")
         _code_asked[path] = datetime.now()  # from here a code is asked for
         key = await _sign_in_again(new, reserve, settings)

@@ -598,7 +598,7 @@ def test_a_project_s_posts_files_are_only_its_posts_files(tmp_path, monkeypatch)
 
 
 def _deps():
-    return dict(pool=_one_account(), personal=None, scrapes=None)
+    return {"pool": _one_account(), "personal": None, "scrapes": None}
 
 
 def _one_account():

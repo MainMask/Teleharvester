@@ -146,7 +146,7 @@ async def setting_start(callback: CallbackQuery, callback_data: MenuCB, state: F
     await start_form(callback, state, SetSetting.value,
                      f"{head(button.title)} — сейчас <b>{setting.shown(setting.current(settings))}</b>.\n\n"
                      f"{setting.ask}\n\n{screens.fold(html.escape(button.hint), setting.how)}", markup=markup,
-                     data=dict(setting=callback_data.action.value))
+                     data={"setting": callback_data.action.value})
 
 
 @router.message(SetSetting.value)

@@ -98,7 +98,8 @@ def _view(home: str, project: int):
     state, numbers = outreach.load(home), outreach.stats(home)
     ran = {run.get("hypothesis") for run in state["runs"]}
     # by stage (ORDER), the newest first in each
-    hypotheses = sorted(state["hypotheses"][::-1], key=lambda h: ORDER.index(
+    # the reversal is the point: sorted() is stable, so it keeps the newest first within a stage
+    hypotheses = sorted(state["hypotheses"][::-1], key=lambda h: ORDER.index(  # noqa: C415
         outreach.stage(h, h["id"] in ran, numbers.get(h["id"]))))
     lines = [_line(h, numbers.get(h["id"]), h["id"] in ran) for h in hypotheses]
     if None in numbers:
@@ -250,7 +251,7 @@ async def new_ask(callback: CallbackQuery, callback_data: HypothesisCB, state: F
     """➕: its text typed, then its target; 🔁 on a concluded card too (`id`: the hypothesis it goes on from)."""
     parent = callback_data.id or None
     title_ = f"{head(NEXT)} после #{parent}" if parent else head(NEW)
-    await start_form(callback, state, Hypotheses.new, f"{title_}. {NEW_ASK}", data=dict(parent=parent))
+    await start_form(callback, state, Hypotheses.new, f"{title_}. {NEW_ASK}", data={"parent": parent})
 
 
 @router.message(Hypotheses.new)
@@ -279,7 +280,7 @@ async def target_ask(callback: CallbackQuery, callback_data: HypothesisCB, state
     rows = [*_metric_rows(callback_data.project), _back_to_card(number, callback_data.project, TO_CARD)]
     await start_form(callback, state, Hypotheses.metric,
                      f"{head(TARGET)} — гипотеза #{number}. {METRIC_ASK}\n\n{METRIC_HOW}",
-                     markup=InlineKeyboardMarkup(inline_keyboard=rows), data=dict(hypothesis=number))
+                     markup=InlineKeyboardMarkup(inline_keyboard=rows), data={"hypothesis": number})
 
 
 @router.callback_query(HypothesisCB.filter(F.action == "metric"))
@@ -410,7 +411,7 @@ async def edit_ask(callback: CallbackQuery, callback_data: HypothesisCB, state: 
                      f"{head(EDIT)} — гипотеза #{callback_data.id}: пришлите новый текст одним сообщением:",
                      markup=InlineKeyboardMarkup(inline_keyboard=[  # ⬅️ its card, the form left
                          _back_to_card(callback_data.id, callback_data.project, TO_CARD)]),
-                     data=dict(hypothesis=callback_data.id))
+                     data={"hypothesis": callback_data.id})
 
 
 @router.message(Hypotheses.text)

@@ -220,7 +220,8 @@ def test_a_project_s_members_are_its_base(monkeypatch, tmp_path):
     bot, state = Bot(), State()
     card = Message("", bot=bot)
     project = types.SimpleNamespace(name="Green")
-    asyncio.run(router.members.members_project(card, state, project, dict(pool=pool, personal=None, scrapes=manager)))
+    deps = {"pool": pool, "personal": None, "scrapes": manager}
+    asyncio.run(router.members.members_project(card, state, project, deps))
     # collected before: the new members are added to it
     assert "База ляжет в проект «Green» — новые участники добавятся к его базе, повторы не дублируются." \
         in card.answers[-1][0]

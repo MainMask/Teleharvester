@@ -93,7 +93,7 @@ async def check_project(pool, pause=PAUSE) -> tuple[dict, list[str], set[str]]:
                 found["reserve"].append(os.path.basename(path))
                 found["noreserve"].append(os.path.basename(path))
         try:
-            state, reset = await borrow(pool, client, path, lambda: check(client), TIMEOUT)
+            state, reset = await borrow(pool, client, path, lambda: check(client), TIMEOUT)  # noqa: B023 - run in this iteration
         except Exception as err:  # this worker only: a dead proxy, logged out
             log.warning("security check: %s: %s", path, str(err) or type(err).__name__)  # a timeout has no text
             unchecked.add(os.path.basename(path))

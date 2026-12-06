@@ -265,7 +265,8 @@ def test_restores_are_one_at_a_time_with_a_pause_between(monkeypatch):
         return await asyncio.gather(*(login.restore_worker(storage, path) for path in ("a", "b", "c")))
 
     assert asyncio.run(main()) == ["ok"] * 3
-    assert all(later[0] - earlier[1] >= 0.045 for earlier, later in zip(spans, spans[1:]))  # the pause between
+    # the pause between
+    assert all(later[0] - earlier[1] >= 0.045 for earlier, later in zip(spans, spans[1:], strict=False))
 
 
 def test_a_worker_restored_while_another_check_of_it_waited_is_not_signed_in_again(monkeypatch):

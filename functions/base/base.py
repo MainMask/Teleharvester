@@ -164,16 +164,16 @@ class BaseFunction:
                     if path is not None and not flood_quarantine.rest(path, err.seconds) \
                             and err.seconds >= flood_quarantine.LONG and (end := flood_quarantine.record(path)):
                         why += f" — 🧊 карантин до {flood_quarantine.text(end)}"
-                raise AccountLimited(why)
+                raise AccountLimited(why) from err
             except AccountDeactivatedError as err:
-                raise AccountLimited(str(err))
+                raise AccountLimited(str(err)) from err
             # UserBannedInChannel: the account is spam-restricted from all groups/channels
             except (PeerLimitError, AccountRestrictedError, UserBannedInChannelError) as err:
-                raise SpamLimited(str(err))
-            except FrozenMethodInvalidError:  # frozen: it can do next to nothing, every next request fails alike
+                raise SpamLimited(str(err)) from err
+            except FrozenMethodInvalidError as err:  # frozen: it can do next to nothing, every next request fails alike
                 if session is not None:
                     await self._mark_frozen(session)
-                raise SpamLimited("аккаунт заморожен Telegram — 🥶 в задачи не идёт до разморозки")
+                raise SpamLimited("аккаунт заморожен Telegram — 🥶 в задачи не идёт до разморозки") from err
 
     async def _mark_frozen(self, session):
         """A worker a job found frozen: 🥶 at once (restricted_workers.mark_frozen), not at the next status check —

@@ -40,7 +40,7 @@ class Tap:
     @property
     def scraper(self) -> dict:
         """What the scraper's flows take (bot/routers/scraping/)."""
-        return dict(pool=self.workspace.pool, personal=self.personal, scrapes=self.workspace.scrapes)
+        return {"pool": self.workspace.pool, "personal": self.personal, "scrapes": self.workspace.scrapes}
 
 
 async def _topup(tap: Tap):

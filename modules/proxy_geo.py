@@ -139,10 +139,11 @@ async def check_all(home: str, proxies: list[Proxy]) -> dict:
     results = await asyncio.gather(*map(one, unique))
     at = datetime.datetime.now().isoformat(timespec="minutes")
     proxy_status.save_checks(home, {_name(proxy): {**{key: result[key] for key in ("state", "ping", "ip", "org")},
-                                                   "at": at} for proxy, result in zip(unique, results)})
-    if found := {_name(proxy): result["country"] for proxy, result in zip(unique, results) if result["country"]}:
+                                                   "at": at} for proxy, result in zip(unique, results, strict=True)})
+    if found := {_name(proxy): result["country"]
+                 for proxy, result in zip(unique, results, strict=True) if result["country"]}:
         json_file.save(_path(home), {**known_countries(home), **found})
-    return {proxy.key(): result for proxy, result in zip(unique, results)}
+    return {proxy.key(): result for proxy, result in zip(unique, results, strict=True)}
 
 
 def _path(home: str) -> str:
@@ -193,8 +194,8 @@ async def countries(home: str, proxies: list[Proxy], before=None) -> dict:
                 return await lookup(proxy)
 
         results = await asyncio.gather(*map(one, missing))
-        _failed.update((_name(proxy), now) for proxy, code in zip(missing, results) if not code)
-        found = {_name(proxy): code for proxy, code in zip(missing, results) if code}
+        _failed.update((_name(proxy), now) for proxy, code in zip(missing, results, strict=True) if not code)
+        found = {_name(proxy): code for proxy, code in zip(missing, results, strict=True) if code}
         if found:
             known = {**known_countries(home), **found}
             json_file.save(_path(home), known)

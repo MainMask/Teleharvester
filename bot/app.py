@@ -59,6 +59,8 @@ from bot.routers import (
     warmup,
 )
 
+log = logging.getLogger(__name__)
+
 # The main menu's buttons first (bot/routers/menu.py opens every screen): a button tapped in the middle
 # of any form opens its screen instead of being taken as the form's input. The order of the rest is free.
 ROUTERS = (
@@ -109,7 +111,7 @@ async def wait_for_bot_api(bot, delay=BOT_API_RETRY):
             await bot.me()
             return
         except (TelegramNetworkError, TelegramServerError) as err:
-            logging.warning("Bot API unreachable (%s), retrying in %s s", err, delay)
+            log.warning("Bot API unreachable (%s), retrying in %s s", err, delay)
             await asyncio.sleep(delay)
 
 
@@ -143,12 +145,12 @@ async def set_commands(bot, admins):
     try:
         await bot.delete_my_commands()  # the ones a start before this set for every chat
     except Exception as err:
-        logging.warning("bot commands: %s", err)
+        log.warning("bot commands: %s", err)
     for admin in admins:
         try:
             await bot.set_my_commands(COMMANDS, scope=BotCommandScopeChat(chat_id=admin))
         except Exception as err:  # e.g. an admin who never opened the bot
-            logging.warning("bot commands for %s: %s", admin, err)
+            log.warning("bot commands for %s: %s", admin, err)
 
 
 JOBS_STOP_GRACE = 3  # seconds the workers' jobs get to post their last word; the scrapes' wait follows (systemd: 30)

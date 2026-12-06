@@ -136,8 +136,8 @@ def _comment_pairs(df: pd.DataFrame):
     never materialised as dicts.
     """
     cols = [c for c in ("Group", "Message ID", "Url", "Comments List") if c in df.columns]
-    for values in zip(*(df[c] for c in cols)):
-        post = dict(zip(cols, values))
+    for values in zip(*(df[c] for c in cols), strict=True):
+        post = dict(zip(cols, values, strict=True))
         raw = post.get("Comments List")
         if isinstance(raw, str):
             try:
@@ -329,7 +329,7 @@ def participants(input_path: str, output: str, reactors: str | None = None,
             for aid, au, ah, an, at, group, premium in zip(df["Author ID"], df["Author Username"],
                                                            df["Author Access Hash"], df["Author Name"],
                                                            col(df, "Date"), col(df, "Group"),
-                                                           col(df, "Author Premium")):
+                                                           col(df, "Author Premium"), strict=True):
                 # a user's message only: a channel's own posts (or an anonymous admin's) carry no hash
                 if not pd.isna(ah):
                     add(aid, au, ah, an, 5, at, group, premium)
@@ -345,7 +345,7 @@ def participants(input_path: str, output: str, reactors: str | None = None,
             for rid, ru, rh, rn, at, group, premium in zip(rdf["Reactor ID"], rdf["Reactor Username"],
                                                            col(rdf, "Reactor Access Hash"),
                                                            col(rdf, "Reactor Name", ""), col(rdf, "Date"),
-                                                           col(rdf, "Group"), col(rdf, "Reactor Premium")):
+                                                           col(rdf, "Group"), col(rdf, "Reactor Premium"), strict=True):
                 add(rid, ru, rh, rn, 4, at, group, premium)
         print(f"  + reactors from {rf.name}")
 

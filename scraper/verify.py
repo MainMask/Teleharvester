@@ -86,7 +86,7 @@ async def _classify_absent(client, entity, ids, params: VerifyParams, on_batch=N
     missed, counts = [], {"deleted": 0, "service": 0, "out_of_window": 0, "other_topic": 0}
     checked = 0
     for batch in _chunks(ids, ID_BATCH):
-        for mid, m in zip(batch, await client.get_messages(entity, ids=batch)):
+        for mid, m in zip(batch, await client.get_messages(entity, ids=batch), strict=True):
             if m is None:
                 counts["deleted"] += 1
             elif isinstance(m, MessageService) or getattr(m, "action", None) is not None:
@@ -121,7 +121,7 @@ async def _verify(creds: Credentials, params: VerifyParams):
         try:
             entity = await client.get_entity(ref.arg)
         except (ValueError, ChannelPrivateError) as exc:  # unknown username, or a chat this account is not in
-            raise ScrapeError(f"{params.channel}: {exc}")
+            raise ScrapeError(f"{params.channel}: {exc}") from exc
         ref, _ = await _resolve_topic(client, ref, entity)  # a topic's scrape has its own Group
         df = _load_saved(params.input, f"@{ref.slug}")
         saved = set(df["_id"])
