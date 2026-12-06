@@ -1,7 +1,7 @@
 import os
 import sys
 
-from modules.config import load_toml
+from modules.config import raw_admins
 
 
 class BotConfig:
@@ -12,19 +12,8 @@ class BotConfig:
     """
 
     def __init__(self, path: str = "config.toml"):
-        bot = load_toml(path).get("bot", {})
-
-        if bot.get("token"):  # the old example's empty `token = ""` is harmless
-            sys.exit("Токен бота переехал в .env: перенесите [bot].token в BOT_TOKEN и удалите его из config.toml.")
-
-        token = os.environ.get("BOT_TOKEN", "")
-        admins = bot.get("admins", [])
-
-        env_admins = os.environ.get("BOT_ADMINS")
-        if env_admins:
-            admins = env_admins.replace(",", " ").split()
-
-        self.token: str = token
+        admins = raw_admins(path)
+        self.token: str = os.environ.get("BOT_TOKEN", "")
         try:
             self.admins: set[int] = {int(a) for a in admins}
         except (TypeError, ValueError):

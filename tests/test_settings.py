@@ -40,7 +40,6 @@ def test_missing_or_bad_env_exits(monkeypatch, cwd, api_id, api_hash):
 
 
 @pytest.mark.parametrize("config", [
-    pytest.param('[sessions]\napi_id = 42\napi_hash = "abc"\n\n' + BROADCAST, id="legacy_sessions_section"),
     pytest.param(BROADCAST.replace("delay = [1, 2]", "delay = [1, 2, 3]"), id="bad_delay"),
 ])
 def test_a_bad_config_exits(monkeypatch, cwd, config):
@@ -456,9 +455,3 @@ class TestBotConfig:
         monkeypatch.setenv("BOT_ADMINS", "1,abc")
         with pytest.raises(SystemExit, match="числовыми"):
             BotConfig(path="does-not-exist.toml")
-
-    def test_token_in_toml_is_rejected(self, tmp_path):
-        path = tmp_path / "config.toml"
-        path.write_text('[bot]\ntoken = "123:abc"\nadmins = [1]\n')
-        with pytest.raises(SystemExit, match="BOT_TOKEN"):
-            BotConfig(path=str(path))

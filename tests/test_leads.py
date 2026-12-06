@@ -56,7 +56,7 @@ def test_the_funnel_counts_how_far_the_answered_went_a_payer_through_every_step(
     assert outreach.stats(home)[None]["funnel"] is None  # no stage marked yet: no funnel line
     outreach.log_stage(home, W, 1, outreach.INVOICE)
     outreach.log_stage(home, W, 2, outreach.QUALIFIED)
-    outreach.log_stage(home, W, 2, outreach.LOST, "💸 дорого")  # lost after 🏅: counted at 💡 and 🏅; marked
+    outreach.log_stage(home, W, 2, outreach.LOST, "💸 Price")  # lost after 🏅: counted at 💡 and 🏅; marked
     # before the reasons were English: read as the new one
     outreach.log_payment(home, W, 3, 500)  # paid with no stage marked: through every step
     numbers = outreach.stats(home)[None]
@@ -251,7 +251,7 @@ def test_a_reminder_of_a_lead_paid_or_lost_is_off_till_it_is_back_on_the_way(hom
         outreach.log_stage(home, W, user, outreach.INTEREST)
         inbox.remind(home, W, user, 1, now=NOW - timedelta(days=2))
     outreach.log_payment(home, W, 1, 500)
-    outreach.log_stage(home, W, 2, outreach.LOST, "💸 дорого")
+    outreach.log_stage(home, W, 2, outreach.LOST, "💸 Price")
     assert inbox.due_reminders(home, NOW) == [] and inbox.reminder(home, W, 2) is None
     outreach.log_stage(home, W, 2, outreach.QUALIFIED)  # back on the way: its ⏰ with it
     assert [lead["user"] for lead in inbox.due_reminders(home, NOW)] == [2] and inbox.reminder(home, W, 2)

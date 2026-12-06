@@ -51,7 +51,6 @@ STEPS = (INTEREST, QUALIFIED, INVOICE)  # in order: one marked further has passe
 PAID_STAGE = "💰 Won"
 NOT_INTERESTED = "🙅 Not interested"
 LOST_REASONS = ("💸 Price", "⏳ Timing", "👻 Ghosted", "🧩 Not a fit")  # or one typed
-_OLD_REASONS = {"💸 дорого": "💸 Price", "⏳ не сейчас": "⏳ Timing", "👻 пропал": "👻 Ghosted"}  # marked before
 FIRST_HOUR, LAST_HOUR = 10, 21  # people are written to only between these hours, Moscow time (modules/moscow_time.py)
 REPLY_HOURS = 72  # an answer counts within this after the send: hypotheses compare alike
 REPLY_WINDOW = timedelta(hours=REPLY_HOURS)
@@ -546,8 +545,7 @@ def lead_stages(home: str) -> dict[tuple[str, int], dict]:
     for mark in _lines(home, STAGES_NAME):
         pair = (mark["worker"], mark["user"])
         step = STEPS.index(mark["stage"]) + 1 if mark["stage"] in STEPS else 0
-        reason = mark.get("reason")
-        found[pair] = {"stage": mark["stage"], "at": mark["at"], "reason": _OLD_REASONS.get(reason or "", reason),
+        found[pair] = {"stage": mark["stage"], "at": mark["at"], "reason": mark.get("reason"),
                        "reached": 0 if mark["stage"] == NEW else max(step, found.get(pair, {}).get("reached", 0))}
     return found
 

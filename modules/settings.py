@@ -147,10 +147,6 @@ class Settings:
             # only the bot reaches this, and it gets a clear message instead of a setup wizard.
             _fail("config.toml не найден. Скопируйте config.toml.example в config.toml.")
 
-        if "sessions" in config:
-            _fail("Ключи API переехали в .env: перенесите \\[sessions] api_id/api_hash в "
-                  "TG_API_ID/TG_API_HASH и удалите секцию \\[sessions] из config.toml.")
-
         api_id = os.environ.get("TG_API_ID", "")
         self.api_hash: str = os.environ.get("TG_API_HASH", "")
 

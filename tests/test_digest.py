@@ -114,7 +114,7 @@ def test_a_worker_paused_today_and_the_leads_marked_and_due_are_said():
         json.dump({"w.jsession": {"at": _at(1), "why": "отказались 6.0% из 100 последних отправок (порог 5%)"},
                    "old.jsession": {"at": _at(30), "why": "давно"}}, fileobj)
     outreach.log_stage(home, "w.jsession", 1, outreach.INTEREST)
-    outreach.log_stage(home, "w.jsession", 2, outreach.LOST, "💸 дорого")
+    outreach.log_stage(home, "w.jsession", 2, outreach.LOST, "💸 Price")
     inbox.remind(home, "w.jsession", 1, 0, now=NOW - timedelta(hours=1))
     text = "\n".join(digest.project_lines(home, os.path.join(home, "sessions"), NOW))
     assert "⏸ На паузе рассылки: w.jsession — отказались 6.0%" in text and "old.jsession" not in text
