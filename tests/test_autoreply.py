@@ -687,8 +687,8 @@ def settings_with(tmp_path, monkeypatch, config=CONFIG):
     from modules.settings import Settings
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("TG_API_ID", "1")
-    monkeypatch.setenv("TG_API_HASH", "h")
+    monkeypatch.setenv("API_ID", "1")
+    monkeypatch.setenv("API_HASH", "h")
     (tmp_path / "config.toml").write_text(config, encoding="utf-8")
     return Settings()
 

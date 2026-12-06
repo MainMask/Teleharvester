@@ -23,8 +23,8 @@ def cwd(monkeypatch, tmp_path):
 
 def test_reads_api_keys_from_env(monkeypatch, cwd):
     (cwd / "config.toml").write_text(BROADCAST)
-    monkeypatch.setenv("TG_API_ID", "42")
-    monkeypatch.setenv("TG_API_HASH", "abc")
+    monkeypatch.setenv("API_ID", "42")
+    monkeypatch.setenv("API_HASH", "abc")
     settings = Settings()
     assert (settings.api_id, settings.api_hash) == (42, "abc")
     assert settings.delay == [1, 2]
@@ -33,8 +33,8 @@ def test_reads_api_keys_from_env(monkeypatch, cwd):
 @pytest.mark.parametrize("api_id, api_hash", [("", "abc"), ("42", ""), ("x42", "abc")])
 def test_missing_or_bad_env_exits(monkeypatch, cwd, api_id, api_hash):
     (cwd / "config.toml").write_text(BROADCAST)
-    monkeypatch.setenv("TG_API_ID", api_id)
-    monkeypatch.setenv("TG_API_HASH", api_hash)
+    monkeypatch.setenv("API_ID", api_id)
+    monkeypatch.setenv("API_HASH", api_hash)
     with pytest.raises(SystemExit):
         Settings()
 
@@ -44,20 +44,20 @@ def test_missing_or_bad_env_exits(monkeypatch, cwd, api_id, api_hash):
 ])
 def test_a_bad_config_exits(monkeypatch, cwd, config):
     (cwd / "config.toml").write_text(config)
-    monkeypatch.setenv("TG_API_ID", "42")
-    monkeypatch.setenv("TG_API_HASH", "abc")
+    monkeypatch.setenv("API_ID", "42")
+    monkeypatch.setenv("API_HASH", "abc")
     with pytest.raises(SystemExit):
         Settings()
 
 
 def test_initial_setup_writes_keys_to_env_not_toml(monkeypatch, cwd):
-    monkeypatch.delenv("TG_API_ID", raising=False)
-    monkeypatch.delenv("TG_API_HASH", raising=False)
+    monkeypatch.delenv("API_ID", raising=False)
+    monkeypatch.delenv("API_HASH", raising=False)
     monkeypatch.setattr(Settings, "setup_sessions", staticmethod(lambda: (42, "abc")))
     monkeypatch.setattr(Settings, "setup_broadcast", staticmethod(lambda: ([1, 2], "go")))
     Settings.initial_setup()
     env = (cwd / ".env").read_text()
-    assert "TG_API_ID='42'" in env and "TG_API_HASH='abc'" in env
+    assert "API_ID='42'" in env and "API_HASH='abc'" in env
     assert "sessions" not in (cwd / "config.toml").read_text()
 
 
@@ -88,8 +88,8 @@ def test_setup_sessions_reasks_non_numeric_api_id(monkeypatch):
 ])
 def test_bad_pause_or_interval_exits(monkeypatch, cwd, extra):
     (cwd / "config.toml").write_text(BROADCAST + extra)
-    monkeypatch.setenv("TG_API_ID", "42")
-    monkeypatch.setenv("TG_API_HASH", "abc")
+    monkeypatch.setenv("API_ID", "42")
+    monkeypatch.setenv("API_HASH", "abc")
     with pytest.raises(SystemExit):
         Settings()
 
@@ -101,16 +101,16 @@ def test_bad_pause_or_interval_exits(monkeypatch, cwd, extra):
 ])
 def test_bad_messages_count_or_trigger_exits(monkeypatch, cwd, old, new):
     (cwd / "config.toml").write_text(BROADCAST.replace(old, new))
-    monkeypatch.setenv("TG_API_ID", "42")
-    monkeypatch.setenv("TG_API_HASH", "abc")
+    monkeypatch.setenv("API_ID", "42")
+    monkeypatch.setenv("API_HASH", "abc")
     with pytest.raises(SystemExit):
         Settings()
 
 
 def test_the_interval_is_a_range_10_to_20_minutes_by_default(monkeypatch, cwd):
     (cwd / "config.toml").write_text(BROADCAST + "[autoreply]\ninterval = [300, 900]\n")
-    monkeypatch.setenv("TG_API_ID", "42")
-    monkeypatch.setenv("TG_API_HASH", "abc")
+    monkeypatch.setenv("API_ID", "42")
+    monkeypatch.setenv("API_HASH", "abc")
     assert Settings().autoreply_interval == [300, 900]
     (cwd / "config.toml").write_text(BROADCAST)
     assert Settings().autoreply_interval == [600, 1200]
@@ -120,8 +120,8 @@ def test_valid_pauses_and_interval_pass(monkeypatch, cwd):
     (cwd / "config.toml").write_text(
         BROADCAST + "[limits]\nworker_gap = [60, 30]\nprofile_pause = [0]\n[autoreply]\ninterval = 60\n"
     )
-    monkeypatch.setenv("TG_API_ID", "42")
-    monkeypatch.setenv("TG_API_HASH", "abc")
+    monkeypatch.setenv("API_ID", "42")
+    monkeypatch.setenv("API_HASH", "abc")
     settings = Settings()
     assert settings.profile_pause == [0] and settings.autoreply_interval == [60]  # an older config's number
     assert settings.pm_gap == [600, 1200]  # not in the config: 10–20 min
@@ -135,8 +135,8 @@ def test_valid_pauses_and_interval_pass(monkeypatch, cwd):
 ])
 def test_a_daily_cap_is_a_number_or_a_range(monkeypatch, cwd, key, written, daily):
     (cwd / "config.toml").write_text(BROADCAST + f"[limits]\n{key} = {written}\n")
-    monkeypatch.setenv("TG_API_ID", "42")
-    monkeypatch.setenv("TG_API_HASH", "abc")
+    monkeypatch.setenv("API_ID", "42")
+    monkeypatch.setenv("API_HASH", "abc")
     assert getattr(Settings(), key) == daily
 
 
@@ -154,8 +154,8 @@ def _settings(tmp_path, monkeypatch):
     from modules.settings import Settings
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("TG_API_ID", "1")
-    monkeypatch.setenv("TG_API_HASH", "h")
+    monkeypatch.setenv("API_ID", "1")
+    monkeypatch.setenv("API_HASH", "h")
     (tmp_path / "config.toml").write_text(toml.dumps({
         "broadcast": {"messages": ["hi"], "messages_count": 0, "trigger": "go", "delay": [5, 10]},
         "limits": {"per_account_daily": 99, "worker_gap": [1, 2]},

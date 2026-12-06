@@ -16,7 +16,7 @@ User=teleharvester
 Group=teleharvester
 WorkingDirectory=/opt/teleharvester
 ExecStart=/opt/teleharvester/.venv/bin/python -m bot
-# Secrets (BOT_TOKEN, TG_API_ID, TG_API_HASH) are read from /opt/teleharvester/.env
+# Secrets (BOT_TOKEN, API_ID, API_HASH) are read from /opt/teleharvester/.env
 # (the WorkingDirectory); admins come from config.toml [bot].
 
 # survive crashes and transient failures over a multi-day run

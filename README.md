@@ -47,7 +47,7 @@ bash install.sh
 
 | File | Contents |
 |---|---|
-| `.env` | Secrets and access: `TG_API_ID`, `TG_API_HASH`, `BOT_TOKEN`, `BOT_ADMINS` (Telegram user IDs allowed to use the bot), `WARMUP_2FA_PASSWORD`; optional `PROXY6_API_KEY`, `TOOLSY_API_KEY`. See [`.env.example`](.env.example). Keep it private (`chmod 600`). |
+| `.env` | Secrets and access: `API_ID`, `API_HASH`, `BOT_TOKEN`, `BOT_ADMINS` (Telegram user IDs allowed to use the bot), `WARMUP_2FA_PASSWORD`; optional `PROXY6_API_KEY`, `TOOLSY_API_KEY`. See [`.env.example`](.env.example). Keep it private (`chmod 600`). |
 | `config.toml` | Behaviour. Copy [`config.toml.example`](config.toml.example). Most values are also editable in the bot (⚙️ Настройки). |
 
 Key settings:

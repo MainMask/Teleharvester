@@ -18,12 +18,12 @@ def test_units_are_the_ones_bootstrap_installs():
 
 def test_env_placeholders_and_admins(monkeypatch):
     monkeypatch.setenv("BOT_ADMINS", "111")
-    monkeypatch.setenv("TG_API_ID", selfcheck.EXAMPLE_API_ID)  # left from .env.example
-    monkeypatch.setenv("TG_API_HASH", selfcheck.EXAMPLE_API_HASH)
+    monkeypatch.setenv("API_ID", selfcheck.EXAMPLE_API_ID)  # left from .env.example
+    monkeypatch.setenv("API_HASH", selfcheck.EXAMPLE_API_HASH)
     monkeypatch.setenv("WARMUP_2FA_PASSWORD", "x")
-    assert [c.what for c in selfcheck.check_env() if c.status == FAIL] == ["TG_API_ID", "TG_API_HASH"]
-    monkeypatch.setenv("TG_API_ID", "12345")
-    monkeypatch.setenv("TG_API_HASH", "f" * 32)
+    assert [c.what for c in selfcheck.check_env() if c.status == FAIL] == ["API_ID", "API_HASH"]
+    monkeypatch.setenv("API_ID", "12345")
+    monkeypatch.setenv("API_HASH", "f" * 32)
     assert selfcheck.check_env() == [Check(OK, ".env и админы", "заданы")]
     monkeypatch.setenv("BOT_ADMINS", "@me")  # not an id
     monkeypatch.delenv("WARMUP_2FA_PASSWORD")

@@ -60,11 +60,11 @@ def _show(unit: str, *props: str) -> dict[str, str]:
 
 def check_env() -> list[Check]:
     out = []
-    api_id, api_hash = os.environ.get("TG_API_ID", ""), os.environ.get("TG_API_HASH", "")
+    api_id, api_hash = os.environ.get("API_ID", ""), os.environ.get("API_HASH", "")
     if not api_id.isdigit() or api_id == EXAMPLE_API_ID:
-        out.append(Check(FAIL, "TG_API_ID", "не задан в .env (или остался из .env.example) — my.telegram.org/apps"))
+        out.append(Check(FAIL, "API_ID", "не задан в .env (или остался из .env.example) — my.telegram.org/apps"))
     if len(api_hash) != 32 or api_hash == EXAMPLE_API_HASH:
-        out.append(Check(FAIL, "TG_API_HASH", "не задан в .env (или остался из .env.example) — my.telegram.org/apps"))
+        out.append(Check(FAIL, "API_HASH", "не задан в .env (или остался из .env.example) — my.telegram.org/apps"))
     if not os.environ.get("WARMUP_2FA_PASSWORD"):
         out.append(Check(WARN, "WARMUP_2FA_PASSWORD", "не задан в .env: шаг 2FA прогрева не пройдёт"))
     admins = raw_admins()

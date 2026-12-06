@@ -147,11 +147,11 @@ class Settings:
             # only the bot reaches this, and it gets a clear message instead of a setup wizard.
             _fail("config.toml не найден. Скопируйте config.toml.example в config.toml.")
 
-        api_id = os.environ.get("TG_API_ID", "")
-        self.api_hash: str = os.environ.get("TG_API_HASH", "")
+        api_id = os.environ.get("API_ID", "")
+        self.api_hash: str = os.environ.get("API_HASH", "")
 
         if not api_id.isdigit() or not self.api_hash:
-            _fail("Укажите TG_API_ID и TG_API_HASH в .env (см. .env.example).")
+            _fail("Укажите API_ID и API_HASH в .env (см. .env.example).")
 
         self.api_id: int = int(api_id)
 
@@ -313,7 +313,7 @@ class Settings:
 
         print()
 
-        if not os.environ.get("TG_API_ID") or not os.environ.get("TG_API_HASH"):
+        if not os.environ.get("API_ID") or not os.environ.get("API_HASH"):
             console.print(
                 "[bold blue]Сессии[/]",
                 justify="center"
@@ -323,8 +323,8 @@ class Settings:
             api_id, api_hash = Settings.setup_sessions()
 
             # secrets go to .env, not config.toml
-            set_key(".env", "TG_API_ID", str(api_id))
-            set_key(".env", "TG_API_HASH", api_hash)
+            set_key(".env", "API_ID", str(api_id))
+            set_key(".env", "API_HASH", api_hash)
 
         console.print(
             "[bold blue]Рассылка[/]",
