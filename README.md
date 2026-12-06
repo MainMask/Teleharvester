@@ -1,10 +1,10 @@
-# teleharvester
+# Teleharvester
 
 Operating pools of Telegram accounts (Telethon) from a Telegram control bot, one pool per project:
 scraping channels and groups, DM mailings and follow-ups with per-recipient statistics, chat and comment
 campaigns, inviting, reactions, polls, reports, account warmup and session security.
 
-![Python](https://img.shields.io/badge/python-3.11%2B-blue)
+![Python](https://img.shields.io/badge/python-3.13%2B-blue)
 
 > **Disclaimer.** For educational use and for accounts and chats you own or are authorized to act on.
 > Bulk messaging, campaigns and reports may violate Telegram's Terms of Service and local law.
@@ -37,8 +37,9 @@ campaigns, inviting, reactions, polls, reports, account warmup and session secur
 ## Installation
 
 ```bash
-git clone https://github.com/MainMask/teleharvester.git
-cd teleharvester
+git clone https://github.com/MainMask/Teleharvester.git
+cd Teleharvester
+python3.13 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 ```
 

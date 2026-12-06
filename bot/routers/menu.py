@@ -24,7 +24,7 @@ def welcome(name: str, projects_count: int, workers: int) -> str:
     SCREENS hints) and the commands."""
     sections = "\n".join(f"{screens.head(label)} — {html.escape(SCREENS[label].hint)}" for label in MAIN_MENU)
     return (f"👋 Здравствуйте, <b>{html.escape(name)}</b>!\n\n"
-            "Добро пожаловать в <b>teleharvester</b> — вашу панель управления Telegram-аккаунтами.\n\n"
+            "Добро пожаловать в <b>Teleharvester</b> — вашу панель управления Telegram-аккаунтами.\n\n"
             f"📁 Проектов: <b>{projects_count}</b> · 🤖 воркеров: <b>{workers}</b>\n\n"
             + screens.fold(sections,
                            "/status — что сейчас выполняется · /cancel — выйти из ввода или остановить задачу")

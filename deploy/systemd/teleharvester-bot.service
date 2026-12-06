@@ -1,5 +1,5 @@
 [Unit]
-Description=teleharvester control bot (aiogram host over Telethon workers)
+Description=Teleharvester control bot (aiogram host over Telethon workers)
 After=network-online.target
 Wants=network-online.target
 # a config error (exit 1 at start) is restarted 5 times, then the unit stays failed

@@ -25,7 +25,7 @@ Built for bare-metal Ubuntu with systemd — the only supported deployment.
 ## Installation
 
 ```bash
-git clone https://github.com/MainMask/teleharvester.git /opt/teleharvester
+git clone https://github.com/MainMask/Teleharvester.git /opt/teleharvester
 cd /opt/teleharvester
 sudo deploy/bootstrap.sh          # the teleharvester user, units, journal — the repo is now its own
 sudo -u teleharvester env UV_PYTHON_INSTALL_DIR=/usr/local/lib/uv-python \

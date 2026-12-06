@@ -1,5 +1,5 @@
 [Unit]
-Description=teleharvester — alert that %i entered failed state
+Description=Teleharvester — alert that %i entered failed state
 # Don't chain into another OnFailure cascade if the alert itself fails.
 
 [Service]
