@@ -17,7 +17,7 @@ def test_units_are_the_ones_bootstrap_installs():
 
 
 def test_env_placeholders_and_admins(monkeypatch):
-    monkeypatch.setattr(selfcheck, "raw_admins", lambda path: [111])  # as config.toml gives them
+    monkeypatch.setenv("BOT_ADMINS", "111")
     monkeypatch.setenv("TG_API_ID", selfcheck.EXAMPLE_API_ID)  # left from .env.example
     monkeypatch.setenv("TG_API_HASH", selfcheck.EXAMPLE_API_HASH)
     monkeypatch.setenv("WARMUP_2FA_PASSWORD", "x")
@@ -25,9 +25,9 @@ def test_env_placeholders_and_admins(monkeypatch):
     monkeypatch.setenv("TG_API_ID", "12345")
     monkeypatch.setenv("TG_API_HASH", "f" * 32)
     assert selfcheck.check_env() == [Check(OK, ".env и админы", "заданы")]
-    monkeypatch.setattr(selfcheck, "raw_admins", lambda path: ["@me"])  # not an id
+    monkeypatch.setenv("BOT_ADMINS", "@me")  # not an id
     monkeypatch.delenv("WARMUP_2FA_PASSWORD")
-    assert {c.what: c.status for c in selfcheck.check_env()} == {"WARMUP_2FA_PASSWORD": WARN, "Админы бота": FAIL}
+    assert {c.what: c.status for c in selfcheck.check_env()} == {"WARMUP_2FA_PASSWORD": WARN, "BOT_ADMINS": FAIL}
 
 
 def test_unit_files_are_compared_with_the_repo(tmp_path, monkeypatch):

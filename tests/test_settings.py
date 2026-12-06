@@ -437,21 +437,21 @@ def test_the_chat_campaign_s_values_are_not_settings_buttons():
 
 
 class TestBotConfig:
-    def test_env_overrides(self, monkeypatch):
+    def test_token_and_admins_come_from_env(self, monkeypatch):
         monkeypatch.setenv("BOT_TOKEN", "123:abc")
         monkeypatch.setenv("BOT_ADMINS", "1, 2 3")
-        cfg = BotConfig(path="does-not-exist.toml")
+        cfg = BotConfig()
         assert cfg.token == "123:abc"
         assert cfg.admins == {1, 2, 3}
 
     def test_validate_empty_exits(self, monkeypatch):
         monkeypatch.delenv("BOT_TOKEN", raising=False)
         monkeypatch.delenv("BOT_ADMINS", raising=False)
-        cfg = BotConfig(path="does-not-exist.toml")
+        cfg = BotConfig()
         with pytest.raises(SystemExit):
             cfg.validate()
 
     def test_non_numeric_admin_exits_with_a_message(self, monkeypatch):
         monkeypatch.setenv("BOT_ADMINS", "1,abc")
         with pytest.raises(SystemExit, match="числовыми"):
-            BotConfig(path="does-not-exist.toml")
+            BotConfig()

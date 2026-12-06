@@ -47,14 +47,13 @@ bash install.sh
 
 | File | Contents |
 |---|---|
-| `.env` | Secrets: `TG_API_ID`, `TG_API_HASH`, `BOT_TOKEN`, `WARMUP_2FA_PASSWORD`; optional `PROXY6_API_KEY`, `TOOLSY_API_KEY`. See [`.env.example`](.env.example). Keep it private (`chmod 600`). |
+| `.env` | Secrets and access: `TG_API_ID`, `TG_API_HASH`, `BOT_TOKEN`, `BOT_ADMINS` (Telegram user IDs allowed to use the bot), `WARMUP_2FA_PASSWORD`; optional `PROXY6_API_KEY`, `TOOLSY_API_KEY`. See [`.env.example`](.env.example). Keep it private (`chmod 600`). |
 | `config.toml` | Behaviour. Copy [`config.toml.example`](config.toml.example). Most values are also editable in the bot (⚙️ Настройки). |
 
 Key settings:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `[bot] admins` | `[]` | Telegram user IDs allowed to use the bot (`BOT_ADMINS` overrides). |
 | `[limits] per_account_daily` | `15` | DMs per account per day; a number or a range `[min, max]`. |
 | `[limits] invite_per_account_daily` | `20` | Invites per account per day. |
 | `[limits] contacts_per_account_daily` | `30` | Contact adds per account per day. |

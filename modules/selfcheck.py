@@ -67,9 +67,9 @@ def check_env() -> list[Check]:
         out.append(Check(FAIL, "TG_API_HASH", "не задан в .env (или остался из .env.example) — my.telegram.org/apps"))
     if not os.environ.get("WARMUP_2FA_PASSWORD"):
         out.append(Check(WARN, "WARMUP_2FA_PASSWORD", "не задан в .env: шаг 2FA прогрева не пройдёт"))
-    admins = raw_admins(str(REPO_DIR / "config.toml"))
-    if not admins or not all(str(a).isdigit() for a in admins):
-        out.append(Check(FAIL, "Админы бота", "config.toml [bot] admins (или BOT_ADMINS): числовые Telegram ID"))
+    admins = raw_admins()
+    if not admins or not all(a.isdigit() for a in admins):
+        out.append(Check(FAIL, "BOT_ADMINS", "не задан в .env (или не числовые Telegram ID) — ваш ID у @userinfobot"))
     return out or [Check(OK, ".env и админы", "заданы")]
 
 
