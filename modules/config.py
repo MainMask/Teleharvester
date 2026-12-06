@@ -20,6 +20,15 @@ def load_toml(path: str = "config.toml") -> dict:
         return toml.load(file)
 
 
+def raw_admins(path: str = "config.toml") -> list:
+    """The bot's admins as given — env BOT_ADMINS over config.toml's [bot] admins —, unchecked: the bot exits on a
+    bad one (bot/config.py), the selfcheck says so, the alert skips it."""
+    env = os.environ.get("BOT_ADMINS")
+    if env:
+        return env.replace(",", " ").split()
+    return list(load_toml(path).get("bot", {}).get("admins", []))
+
+
 def load_env():
     """Load .env from the cwd (or a parent) into os.environ; real env vars win."""
     load_dotenv(find_dotenv(usecwd=True))

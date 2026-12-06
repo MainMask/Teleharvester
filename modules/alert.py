@@ -12,8 +12,7 @@ import sys
 import urllib.request
 from datetime import datetime
 
-from modules.config import load_env
-from modules.selfcheck import admin_ids
+from modules.config import load_env, raw_admins
 
 SEND_TIMEOUT = 20
 MAX_TEXT = 4096
@@ -55,7 +54,7 @@ def send(token: str, admins: list[str], text: str) -> bool:
 def main() -> None:
     load_env()
     unit = sys.argv[1] if len(sys.argv) > 1 else "teleharvester-bot.service"
-    token, admins = os.environ.get("BOT_TOKEN", ""), [a for a in admin_ids() if a.isdigit()]
+    token, admins = os.environ.get("BOT_TOKEN", ""), [str(a) for a in raw_admins() if str(a).isdigit()]
     if not token or not admins:
         print("BOT_TOKEN or the bot's admins not set: nobody to tell", file=sys.stderr)
         sys.exit(1)

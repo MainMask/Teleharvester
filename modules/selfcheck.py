@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from modules import projects
-from modules.config import load_env, load_toml
+from modules.config import load_env, load_toml, raw_admins
 
 OK, WARN, FAIL, OFF = "✅", "⚠️", "❌", "⚪"
 
@@ -58,14 +58,6 @@ def _show(unit: str, *props: str) -> dict[str, str]:
     return dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
 
 
-def admin_ids() -> list[str]:
-    """As bot/config.py takes them: env BOT_ADMINS over config.toml's [bot] admins."""
-    raw = os.environ.get("BOT_ADMINS")
-    if raw:
-        return raw.replace(",", " ").split()
-    return [str(a) for a in load_toml(str(REPO_DIR / "config.toml")).get("bot", {}).get("admins", [])]
-
-
 def check_env() -> list[Check]:
     out = []
     api_id, api_hash = os.environ.get("TG_API_ID", ""), os.environ.get("TG_API_HASH", "")
@@ -75,8 +67,8 @@ def check_env() -> list[Check]:
         out.append(Check(FAIL, "TG_API_HASH", "не задан в .env (или остался из .env.example) — my.telegram.org/apps"))
     if not os.environ.get("WARMUP_2FA_PASSWORD"):
         out.append(Check(WARN, "WARMUP_2FA_PASSWORD", "не задан в .env: шаг 2FA прогрева не пройдёт"))
-    admins = admin_ids()
-    if not admins or not all(a.isdigit() for a in admins):
+    admins = raw_admins(str(REPO_DIR / "config.toml"))
+    if not admins or not all(str(a).isdigit() for a in admins):
         out.append(Check(FAIL, "Админы бота", "config.toml [bot] admins (или BOT_ADMINS): числовые Telegram ID"))
     return out or [Check(OK, ".env и админы", "заданы")]
 
