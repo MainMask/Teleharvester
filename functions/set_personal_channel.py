@@ -37,7 +37,7 @@ def _avatar_key(photo_path, source) -> str | None:
 def bio_without(bio: str | None, *usernames: str | None) -> str:
     """The bio with these channels' @usernames taken out (📺 Убрать канал's, bio_with's)."""
     text = bio or ""
-    for name in set(usernames) - {None}:
+    for name in {u for u in usernames if u is not None}:
         # (?<!\w): a whole @username, not an e-mail's end (info@name)
         text = re.sub(rf"\s*(?<!\w)@{re.escape(name)}(?!\w)", "", text, flags=re.IGNORECASE)
     return text.strip()

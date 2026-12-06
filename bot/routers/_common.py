@@ -2,6 +2,7 @@ import asyncio
 import datetime
 import html
 import os
+from collections.abc import Sequence
 
 from aiohttp import ClientError
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError
@@ -88,7 +89,7 @@ def marks_step(value: str, picked: list[int], page: int, total: int, presets: di
     return picked, page  # 📄: the page shown
 
 
-def pick_from(items: list, value: str):
+def pick_from(items: Sequence, value: str):
     """The item a button names by its index into `items` (its value); None for a stale one."""
     index = int(value) if value.isdigit() else -1
     return items[index] if 0 <= index < len(items) else None

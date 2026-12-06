@@ -22,6 +22,7 @@ import os
 import re
 import statistics
 from collections import Counter, defaultdict
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 
 from modules import costs, json_file, stop_list
@@ -268,7 +269,7 @@ def close_hypothesis(home: str, number: int, verdict: str, insight: str = "") ->
     return True
 
 
-def invite_links(text: str, urls: list[str] = ()) -> list[str]:
+def invite_links(text: str, urls: Sequence[str] = ()) -> list[str]:
     """The invite links (t.me/+hash, t.me/joinchat/hash) in a text and its hidden links, as Telegram exports them."""
     hashes = INVITE.findall(" ".join([text or "", *urls]))
     return [f"https://t.me/+{h}" for h in dict.fromkeys(hashes)]
@@ -341,7 +342,7 @@ def sends(home: str) -> list[dict]:
     return _lines(home, SENDS_NAME)
 
 
-_names: dict[str, tuple[tuple, dict]] = {}  # home -> (its sends log's stamp, usernames')
+_names: dict[str, tuple[tuple[int, int, int] | None, dict]] = {}  # home -> (its sends log's stamp, usernames')
 
 
 def usernames(home: str) -> dict[tuple[str, int], str]:
@@ -446,7 +447,7 @@ def _attributed(home: str, payments: list[dict]) -> tuple[dict, dict]:
     """({person: [their sends, in order]}, {person: (their sum, first payment, the send it goes to, its currency)}):
     the last send to them before their first payment if it came within ATTRIBUTION of it (paid before any send: a
     customer already, not the mailing's); the currency: their payments' codes, «RUB/USD» if several."""
-    by_user = {}  # person -> [sum, first payment, currencies]
+    by_user: dict = {}  # person -> [sum, first payment, currencies]
     for payment in payments:
         total = by_user.setdefault(payment["user"], [0.0, payment["at"], set()])
         total[0] += payment["amount"]
@@ -541,19 +542,19 @@ def log_stage(home: str, worker: str, user: int, stage: str, reason: str | None 
 def lead_stages(home: str) -> dict[tuple[str, int], dict]:
     """{(worker, person): {"stage": the last marked, "at": when, "reason": LOST's, "reached": how many of STEPS they
     got through at most — since the last NEW, which takes a mistaken mark back}}."""
-    found = {}
+    found: dict = {}
     for mark in _lines(home, STAGES_NAME):
         pair = (mark["worker"], mark["user"])
         step = STEPS.index(mark["stage"]) + 1 if mark["stage"] in STEPS else 0
         reason = mark.get("reason")
-        found[pair] = {"stage": mark["stage"], "at": mark["at"], "reason": _OLD_REASONS.get(reason, reason),
+        found[pair] = {"stage": mark["stage"], "at": mark["at"], "reason": _OLD_REASONS.get(reason or "", reason),
                        "reached": 0 if mark["stage"] == NEW else max(step, found.get(pair, {}).get("reached", 0))}
     return found
 
 
 def stage_moves(home: str, day: str) -> dict[str, int]:
     """{stage: how many leads were marked at it on `day` ("YYYY-MM-DD")}, for the evening's summary."""
-    moves = defaultdict(int)
+    moves: defaultdict = defaultdict(int)
     for mark in _lines(home, STAGES_NAME):
         if mark["at"].startswith(day):
             moves[mark["stage"]] += 1
@@ -748,7 +749,7 @@ def unanswered(home: str) -> list[dict]:
 
 
 def _unanswered(home: str) -> list[dict]:
-    pending = {}  # (worker, person) -> their messages since the last answer by a person
+    pending: dict = {}  # (worker, person) -> their messages since the last answer by a person
     for message in sorted(dialogs(home), key=lambda m: m["at"]):
         pair = (message["worker"], message["user"])
         if message.get("dir") != "out":
@@ -817,7 +818,7 @@ def _join(home: str, runs: dict) -> list[dict]:
         send["block"] = 0.0
         by_pair[(send["worker"], send["user"])].append(send)
     _blocks(sends, runs)
-    answered = {}  # (worker, person) -> the send they replied to
+    answered: dict = {}  # (worker, person) -> the send they replied to
     for message in sorted(dialogs(home), key=lambda m: m["at"]):
         pair = (message["worker"], message["user"])
         if pair in answered:
@@ -871,7 +872,7 @@ def followup_candidates(home: str, days: float, now: datetime | None = None) -> 
         pairs[(send["worker"], send["user"])].append(send)
     done = {user for (_, user), sends in pairs.items()
             if any(s["reply"] for s in sends) or any(runs.get(s["run"], {}).get("kind") == FOLLOWUP for s in sends)}
-    latest = {}  # a person -> (worker, its sends): the worker that wrote to them last
+    latest: dict = {}  # a person -> (worker, its sends): the worker that wrote to them last
     for (worker, user), sends in pairs.items():
         if user not in done and (user not in latest or sends[-1]["at"] > latest[user][1][-1]["at"]):
             latest[user] = (worker, sends)
@@ -1012,7 +1013,8 @@ def _funnel(sends: list[dict]) -> dict | None:
     if not any(s["stage"] for s in answered):
         return None
     payers = _payers(sends)
-    reached, reasons = [0] * len(STEPS), defaultdict(int)
+    reached = [0] * len(STEPS)
+    reasons: defaultdict = defaultdict(int)
     for send in answered:
         paid = (send["worker"], send["user"]) in payers
         stage = send["stage"] or {}
@@ -1084,7 +1086,7 @@ def stats(home: str, now: datetime | None = None, since: datetime | None = None)
     result = {}
     for key, sends in grouped.items():
         result[key] = {**_numbers(sends, now), "sends": sends}
-        tests = {}  # pair -> (its last run, its sends), in the order they began
+        tests: dict = {}  # pair -> (its last run, its sends), in the order they began
         for send in sends:
             run = runs.get(send["run"])
             if send.get("variant") and run and run.get("variants"):
@@ -1165,7 +1167,7 @@ def rank(recipients: list, scores: dict[str, tuple[float, int]], p0: float, last
     they came in (the most recently active first)."""
     def score(person) -> tuple[bool, bool, float]:
         group = person.get("group") if isinstance(person, dict) else None
-        found = scores.get(group)
+        found = scores.get(group) if group is not None else None
         return group not in last, is_premium(person), found[0] if found else p0
     return sorted(recipients, key=score, reverse=True)
 
@@ -1541,7 +1543,7 @@ def stage(hypothesis: dict, ran: bool, numbers: dict | None) -> str:
 def status(hypothesis: dict, ran: bool, numbers: dict | None) -> str:
     """Its stage named (stage), its result too once concluded: «I · ❌ Rejected»."""
     key = stage(hypothesis, ran, numbers)
-    return f"I · {VERDICTS.get(hypothesis.get('verdict'), '')}" if key == "I" else HADI[key]
+    return f"I · {VERDICTS.get(hypothesis.get('verdict') or '', '')}" if key == "I" else HADI[key]
 
 
 def due(home: str, numbers: dict) -> list[int]:
@@ -1556,7 +1558,9 @@ def measure(numbers: dict | None, metric: str) -> tuple[float, float, float, int
     many sends); None with none such — a hypothesis is not judged by answers or payments still to come (RR and OR
     count every send while none is past REPLY_WINDOW: not then)."""
     hits, out_of = METRICS[metric]
-    total = numbers[out_of] if numbers and (metric == "CR" or numbers["matured"]) else 0
+    if not numbers or not (metric == "CR" or numbers["matured"]):
+        return None
+    total = numbers[out_of]
     if not total:
         return None
     return (numbers[hits] / total * 100, *interval(numbers[hits], total), total)
@@ -1566,7 +1570,9 @@ def suggested(hypothesis: dict, numbers: dict | None) -> str | None:
     """The result its numbers show against its target (VERDICTS' key): confirmed once even the CI's low end reaches
     it, rejected once even the high end falls short, inconclusive in between; None without a target or data."""
     target = hypothesis.get("target")
-    measured = measure(numbers, target["metric"]) if target else None
+    if not target:
+        return None
+    measured = measure(numbers, target["metric"])
     if measured is None:
         return None
     _, low, high, _ = measured
@@ -1595,6 +1601,7 @@ def result_line(hypothesis: dict, numbers: dict | None) -> str | None:
         return f"{target['metric']}: данных для итога ещё нет — считаются отправки старше {wait}"
     value, low, high, total = measured
     verdict = suggested(hypothesis, numbers)
+    assert verdict is not None  # measured above: suggested() judges by the same
     so_far = "пока " if verdict == "unclear" and not hypothesis.get("closed") else ""
     return f"{target['metric']} {value:.1f}% (CI {low:.1f}–{high:.1f}%, n={total}) → {so_far}{VERDICTS[verdict]}"
 
@@ -1715,7 +1722,7 @@ def _payment(send: dict) -> str:
                        "ответил" if send["reply"] else "без ответа"])
 
 
-def _breakdown(numbers: dict, title: str, column: str, key, names: dict[str, str], now: datetime,
+def _breakdown(numbers: dict, title: str, column: str, key, names: dict, now: datetime,
                money_cells: bool = False, blocks_cells: bool = False) -> list[str]:
     """Every send over all the hypotheses, by `key(send)` (a row each, the most sends first; None: no row) — one
     per hypothesis is noise: this shows a worker that drags any hypothesis down, a source whose people answer or pay.

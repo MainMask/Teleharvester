@@ -112,7 +112,7 @@ def due_reminders(home: str, now: datetime) -> list[dict]:
         for lead in found:
             pair = (lead["worker"], lead["user"])
             lead["username"] = usernames.get(pair)
-            lead["stage"] = outreach.STAGES.get(stages.get(pair, {}).get("stage"))
+            lead["stage"] = outreach.STAGES.get(stages.get(pair, {}).get("stage") or "")
     return found
 
 

@@ -10,7 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, time as dtime, timedelta, timezone
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 import pandas as pd
 import pyarrow as pa
@@ -667,7 +667,7 @@ class _Run:
         self.closed = False
         self.dialogs_loaded = False
         self.started = time.monotonic()
-        self.printed_at = None  # elapsed time of the last progress line
+        self.printed_at: float | None = None  # elapsed time of the last progress line
 
     def prepare(self) -> tuple[int, int]:
         """A fresh run drops the previous one's files; a resume takes up its checkpoint. Returns the
@@ -807,6 +807,7 @@ def _sigterm_as_cancel() -> Callable[[], None]:
     add_signal_handler is unavailable, and the bot stops it through params.stop instead."""
     loop = asyncio.get_running_loop()
     main_task = asyncio.current_task()
+    assert main_task is not None  # a coroutine runs in a task
     handled = False
     # the bot's child process has its own (SIGTERM -> stop): handed back after the loop, as
     # remove_signal_handler would leave SIG_DFL, killing the final file writes on a SIGTERM
@@ -1111,7 +1112,7 @@ def run(creds: Credentials, params: ScrapeParams) -> Path:
     window = {"date_min": params.date_min.date().isoformat(), "date_max": params.date_max.date().isoformat()}
     if previous:
         window["date_min"] = previous_attrs.get("scrape_window", window)["date_min"]
-    attrs = {"scrape_window": window}
+    attrs: dict[str, Any] = {"scrape_window": window}
     if params.owner_id is not None:  # a rebuilt participants base keeps its Owner ID
         attrs["owner_id"] = params.owner_id
     # verify's presets: the channels as given (a username "c12345" rebuilt from its Group would

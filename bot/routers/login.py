@@ -135,7 +135,7 @@ async def phone_input(message: Message, state: FSMContext, pool: WorkerPool, per
         await ask_again(message, "Не похоже на номер. Пришлите его в формате +79991234567:")
         return
     data = await state.get_data()
-    role = data.get("role")
+    role = data["role"]
     if refused := sign_in.refusal(role, phone, pool.storage, personal):
         await _end_login(message, state, refused)
         return
@@ -275,7 +275,7 @@ async def _finish(message: Message, state: FSMContext, pool: WorkerPool, persona
         await _end_login(message, state, f"ℹ️ +{me.phone} уже есть среди воркеров или личных аккаунтов — вход отменён.")
         return
 
-    role = (await state.get_data()).get("role")
+    role = (await state.get_data())["role"]
     try:
         path = sign_in.store(login, me, role, pool.storage, personal)
     except Exception as err:

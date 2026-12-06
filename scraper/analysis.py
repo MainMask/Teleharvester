@@ -3,6 +3,7 @@ final steps (the posts file's normalizing, the participants base)."""
 
 import json
 import re
+from collections.abc import Iterable
 from pathlib import Path
 
 import numpy as np
@@ -112,7 +113,7 @@ def combine(inputs: str | list[str], output: str, dedup_cols: list[str]) -> Path
         frames.append(df)
     if not frames:
         raise ScrapeError(f"Не найдено непустых файлов постов: {inputs}")
-    combined = normalize_posts(pd.concat(frames, ignore_index=True), dedup_cols, source=inputs)
+    combined = normalize_posts(pd.concat(frames, ignore_index=True), dedup_cols, source=str(inputs))
 
     n_comments = int(combined["Comments"].sum())
     print(f"Rows: {len(combined)} | comments: {n_comments} | total: {len(combined) + n_comments}")
@@ -122,7 +123,7 @@ def combine(inputs: str | list[str], output: str, dedup_cols: list[str]) -> Path
     return path
 
 
-def _save(df: pd.DataFrame, output: str, fmt: str) -> Path:
+def _save(df: pd.DataFrame, output: str, fmt: str | None) -> Path:
     """Honour an explicit .parquet/.xlsx/.csv suffix on `output`, otherwise use `fmt`."""
     if Path(output).suffix.lower() in (".parquet", ".xlsx", ".csv"):
         fmt = None
@@ -278,7 +279,7 @@ def participants(input_path: str, output: str, reactors: str | None = None,
         present = [c for c in columns if c in posts.schema_arrow.names]
         file_attrs = read_attrs(input_path)
         # nullable Int64, not float64: a 64-bit access hash must not be rounded
-        batches = (batch.to_pandas(types_mapper=INT64_NULLABLE.get)
+        batches: Iterable[pd.DataFrame] = (batch.to_pandas(types_mapper=INT64_NULLABLE.get)
                    for batch in posts.iter_batches(batch_size=POSTS_BATCH_ROWS, columns=present))
     else:
         df = read_table(input_path)
@@ -439,7 +440,7 @@ def filter_keywords(input_path: str, output: str, content_col: str, keywords: li
                     max_rows_per_file: int) -> None:
     """Keep rows containing any keyword; add one 0/1 column per keyword."""
     # a repeated keyword would be counted twice; in any case, as the match ignores it
-    unique = {}
+    unique: dict = {}
     for kw in keywords:
         unique.setdefault(kw.lower(), kw)  # the first spelling names the column
     keywords = list(unique.values())

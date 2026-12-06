@@ -120,7 +120,9 @@ def screen_text(title: str, header: str = "", hidden=(), titles: dict | None = N
     the `hidden`, under their subheadings (registry.entries), its view's `own` buttons ((title, hint), as screen_kb's
     `own`), the screens opened from it, a blank line before each subheading and after the last subheading's
     buttons —, the view's `notes` (HTML) after them; the ⚠️ of its risky functions under the fold, never hidden."""
-    blocks, block, group = [], [], ""
+    blocks: list = []
+    block: list = []
+    group = ""
     for entry in entries(title, hidden, titles):
         if entry.group != group:
             group = entry.group

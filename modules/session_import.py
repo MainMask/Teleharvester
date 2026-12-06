@@ -108,11 +108,12 @@ def registered_at(meta: dict) -> float | None:
     a Unix timestamp; None without a plausible one."""
     value = meta.get("register_time")
     if isinstance(value, str):
+        raw = value
         try:
-            value = float(value)
+            value = float(raw)
         except ValueError:
             try:
-                value = datetime.datetime.fromisoformat(value).timestamp()
+                value = datetime.datetime.fromisoformat(raw).timestamp()
             except ValueError:
                 return None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -173,7 +174,7 @@ async def import_all(root: str, storage, problems: dict | None = None,
     await proxy_geo.ensure(storage.home)  # the pool's countries known first: role_proxy picks by them
     for path, meta in collect(root):
         name = os.path.basename(path)
-        missed = []
+        missed: list = []
         try:  # a pool proxy, counting the accounts added just before (role_proxy reads the live pool),
             # of its number's country first
             phone, new = await convert(path, meta, login.role_proxy("worker", storage, number(path, meta), proxyless),

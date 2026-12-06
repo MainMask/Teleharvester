@@ -41,7 +41,7 @@ def label(project: Project) -> str:
     return f"{project.icon} {project.name} · {channels}{' ⏯' if unfinished(project.name) else ''}"
 
 
-def _head(project: Project, workers: int, warmup: str = "") -> list[str]:
+def _head(project: Project, workers: int, warmup: str = "") -> list[str | None]:
     """The card's first lines: its name, its workers (`warmup`: their warmup, modules/warmup.summary), its
     base, who waits for an answer (if anyone), its channels."""
     return [f"{project.icon} <b>{html_text.escape(project.name)}</b>",  # as screens.title_line

@@ -475,8 +475,9 @@ async def make_reserve(storage, client, path: str) -> str:
 
 RESTORE_EVERY = timedelta(hours=6)  # between two restores of a worker that asked for a code: each a sign-in to Telegram
 RESTORE_PAUSE = (5, 20)  # seconds after a restore before the next: a mass end of sessions brings no pack of sign-ins
-_code_asked = {}  # path -> when its last restore asked for a code; in memory: a restart may try once sooner
-_restore_locks = weakref.WeakKeyDictionary()  # event loop -> its lock: one restore at a time, whoever asks
+_code_asked: dict = {}  # path -> when its last restore asked for a code; in memory: a restart may try once sooner
+# event loop -> its lock: one restore at a time, whoever asks
+_restore_locks: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 
 
 def _restore_lock() -> asyncio.Lock:
@@ -511,6 +512,7 @@ async def restore_worker(storage, path: str) -> str:
 
 
 async def _restore(storage, path: str, settings: AccountSettings) -> str:
+    assert settings.reserve_auth_key is not None  # restored only through a reserve its callers found kept
     reserve = _client_with(storage, settings, settings.reserve_auth_key)
 
     async def probe():
@@ -580,5 +582,6 @@ class Login:
 
     def __init__(self, client, phone: str, proxy, generator):
         self.client, self.phone, self.proxy, self.generator = client, phone, proxy, generator
-        self.password = None
-        self.timer = None  # the bot's expiry of a sign-in waiting for its code (bot/services/login.py)
+        self.password: str | None = None
+        # the bot's expiry of a sign-in waiting for its code (bot/services/login.py)
+        self.timer: asyncio.Task | None = None

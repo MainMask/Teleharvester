@@ -188,6 +188,7 @@ async def _run_analysis(message: Message, analyses: JobManager, tool: str, path,
 
     if multi_file:  # named after their output base
         output = scraped_files.output_path(path, analysis_tools.MULTI_FILE[tool])
+        assert before is not None  # taken above for a multi-file tool
         files = scraping.new_files(out_dir, before, (Path(output).name,))
         if files:
             await common.send_files(message.bot, message.chat.id, files)

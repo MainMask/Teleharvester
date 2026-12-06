@@ -3,7 +3,7 @@ import pytest
 HOME = None  # the test's project folder (projects.home): see home()
 
 
-def home() -> str:
+def home() -> str | None:
     """The project folder of the test's fake storages: their mailing stats, contacts ledger, proxies."""
     return HOME
 

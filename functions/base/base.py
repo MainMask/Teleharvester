@@ -3,6 +3,7 @@ import itertools
 import os
 import random
 import re
+from typing import TYPE_CHECKING
 from urllib.parse import parse_qs, urlparse
 from telethon import types
 from telethon.errors import (
@@ -19,6 +20,12 @@ from modules.registry import menu_path
 from modules import batches, flood_quarantine, profile_done, restricted_workers
 from scraper.channels import TME_PREFIX
 from modules.account_limits import AccountLimited, SpamLimited  # here too: the functions import them from this module
+
+if TYPE_CHECKING:  # annotations only: no import cycle at run time
+    from telethon import TelegramClient
+
+    from modules.settings import Settings
+    from modules.storages.sessions_storage import SessionsStorage
 
 
 def pick_seconds(pause) -> int:
@@ -52,6 +59,11 @@ def _problems_only(report):
 
 
 class BaseFunction:
+    # set by the subclass (TelethonFunction.__init__)
+    storage: "SessionsStorage"
+    settings: "Settings"
+    sessions: "list[TelegramClient]"
+    on_hold: "list[TelegramClient]"  # kept out of this run for now (WorkerPool.delegate)
     rate_wait_limit = 300  # seconds; a longer wait means the account is exhausted
     max_rate_retries = 5   # consecutive rate-limit waits on one call before giving up
     progress = None        # the bot's Progress for the running job (the 📊 button); None outside a job
@@ -206,7 +218,8 @@ class BaseFunction:
         loop = asyncio.get_running_loop()
         workers = list({id(worker): worker for takers, _, _ in queues for worker in takers}.values())
         ready = dict.fromkeys(map(id, workers), 0.0)  # loop time each one may act again
-        out, connected = set(), {}
+        out: set = set()
+        connected: dict = {}
         processed, next_action = 0, 0.0
 
         def queue_of(worker):

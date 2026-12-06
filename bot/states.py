@@ -243,8 +243,8 @@ def origin(step: str | None, data: dict) -> str | None:
         return data["back_to"]
     group, _, name = (step or "").partition(":")
     if group == PickWorkers.__name__:  # a profile's or a security's function: its own screen
-        function = BOT_FUNCTIONS_BY_KEY.get(data.get("pick_key"))
-        return function and function.category
+        function = BOT_FUNCTIONS_BY_KEY.get(data.get("pick_key") or "")
+        return function.category if function else None
     if group == SetSetting.__name__:  # a value's: the screen of its button (🕰 Паузы, 📏 Лимиты в день…)
         try:
             return screen_of(data.get("setting", ""))

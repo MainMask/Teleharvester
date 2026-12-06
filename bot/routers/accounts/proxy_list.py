@@ -42,7 +42,7 @@ TERM_PROMPT = (
 def _when(at: str | None) -> str:
     """A check's time as "16.11 14:20"."""
     try:
-        return datetime.datetime.fromisoformat(at).strftime("%d.%m %H:%M")
+        return datetime.datetime.fromisoformat(at or "").strftime("%d.%m %H:%M")
     except (TypeError, ValueError):
         return ""
 
@@ -112,7 +112,7 @@ def _summary(storage, pool: list, spare: list, today: datetime.date, known: _Kno
     dead = proxy_status.dead(home, pool)
     have = Counter(known.country(proxy) for proxy in pool if proxy.key() not in dead)
     gone = Counter(known.country(proxy) for proxy in pool if proxy.key() in dead)
-    for code in sorted((set(need) | set(have) | set(gone)) - {None},
+    for code in sorted({c for c in (*need, *have, *gone) if c is not None},
                        key=lambda code: (-need[code], -have[code], code)):
         line = f"{phone_countries.label(code)}: прокси {have[code]}" + (f" (+❌ {gone[code]})" if gone[code] else "") \
             + f" · воркеров {need[code]}"

@@ -248,6 +248,7 @@ class Settings:
             updated = toml.dumps(config)
 
         shutil.copy2(path, path + ".bak")  # the previous file, to undo the write (copy2 keeps the mode too)
+        assert updated is not None  # written as is, or dumped anew above
         atomic_file.write(path, updated)  # whole or not at all: the file also holds the bot's admin whitelist
 
     def set_delay(self, delay: List[int]):

@@ -234,7 +234,7 @@ async def _report_posts(message: Message, state: FSMContext, pool: WorkerPool, f
     }
     # registered before the first await, so a /cancel or timeout meanwhile (_abort)
     # can disconnect the session; `entry` tells whether this flow still owns the slot
-    entry = (instance, flow, [])
+    entry: tuple = (instance, flow, [])
     _FLOWS[key] = entry
 
     try:

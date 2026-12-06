@@ -158,8 +158,8 @@ async def files_sent(message: Message, state: FSMContext, pool: WorkerPool, mana
                 shutil.rmtree(folder, ignore_errors=True)  # its files unpacked so far are not imported
                 await message.answer(f"⚠️ {name}: архив повреждён — запакуйте его заново.")
         if session_import.collect(tmp_dir):
-            data = await state.get_data()
-            await _import_sessions(message, pool, manager, tmp_dir, data.get("batch"), bool(data.get("no_proxy")))
+            form = await state.get_data()
+            await _import_sessions(message, pool, manager, tmp_dir, form.get("batch"), bool(form.get("no_proxy")))
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
     await _run(message, state, pool, manager, queue)
@@ -174,7 +174,7 @@ async def _import_sessions(message: Message, pool: WorkerPool, manager: JobManag
         return
     try:
         await message.answer("Импортирую .session…")
-        problems = {}
+        problems: dict = {}
         added, failed = await session_import.import_all(root, pool.storage, problems, proxyless)
         _tag(pool, batch, added)
         lines = [f"✅ Воркеров добавлено: {len(added)}"]
@@ -282,7 +282,7 @@ async def _import(message: Message, pool: WorkerPool, manager: JobManager, zip_b
 
         await message.answer("Импортирую аккаунт…" if typed or password is None
                              else "🔐 Пароль 2FA взят из .txt в архиве. Импортирую аккаунт…")
-        problems = []
+        problems: list = []
         phone = await tdata_import.convert(tdata_dir, proxy, password, pool.storage.directory, problems)
 
         if phone is None:

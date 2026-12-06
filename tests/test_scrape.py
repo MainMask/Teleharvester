@@ -123,12 +123,12 @@ def _thread_replies(reply_to):
 
 class FakeClient:
     comment_ids = {999, 998}
-    reaction_peers = []  # peers passed to GetMessageReactionsListRequest; reset per instance
-    reaction_ids = []    # message ids passed to GetMessageReactionsListRequest; reset per instance
-    calls = []           # (channel, offset_id) for each main-branch iter_messages; reset per instance
-    offset_dates = []    # offset_date for each main-branch iter_messages; reset per instance
-    reply_calls = []     # reply_to ids passed to iter_messages (GetReplies); reset per instance
-    init_kwargs = {}     # kwargs the last instance was constructed with
+    reaction_peers: list = []  # peers passed to GetMessageReactionsListRequest; reset per instance
+    reaction_ids: list = []    # message ids passed to GetMessageReactionsListRequest; reset per instance
+    calls: list = []           # (channel, offset_id) for each main-branch iter_messages; reset per instance
+    offset_dates: list = []    # offset_date for each main-branch iter_messages; reset per instance
+    reply_calls: list = []     # reply_to ids passed to iter_messages (GetReplies); reset per instance
+    init_kwargs: dict = {}     # kwargs the last instance was constructed with
 
     def __init__(self, *a, **k):
         type(self).reaction_peers = []
@@ -1520,7 +1520,7 @@ class ForumClient(FakeClient):
     messages = [_topic_msg(50, 9, "general hi", None), _topic_msg(45, 8, "topic hi", 42),
                 _topic_msg(44, 7, "other", 7), _topic_msg(43, 6, "topic BYE", 42)]
     topics = {1: "General", 42: "Sales", 7: "Off"}
-    iter_calls = []  # (reply_to, search) of each iter_messages
+    iter_calls: list = []  # (reply_to, search) of each iter_messages
 
     def __init__(self, *a, **k):
         super().__init__(*a, **k)

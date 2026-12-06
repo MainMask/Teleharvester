@@ -18,7 +18,7 @@ class AlbumMiddleware(BaseMiddleware):
         self.latency = latency
         self.albums: dict[str, list[Message]] = {}
 
-    async def __call__(self, handler, event: Message, data):
+    async def __call__(self, handler, event: Message, data):  # type: ignore[override]  # set on messages only
         group_id = getattr(event, "media_group_id", None)
         if group_id is None:
             data["album"] = None

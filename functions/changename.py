@@ -42,6 +42,7 @@ class ChangeNameFunc(TelethonFunction):
         async def act(me) -> str:
             nonlocal first_name, last_name
             if names is not None:  # picked once it is polled: a worker skipped takes no name from the others
+                assert taken is not None  # run() always passes its list
                 first_name, last_name = self.get_random_name(names, taken)
                 taken.append(full_name(first_name, last_name))
             await self.call(session, UpdateProfileRequest(first_name=first_name, last_name=last_name or ""))

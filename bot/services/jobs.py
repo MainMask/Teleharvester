@@ -30,6 +30,11 @@ class JobManager:
     """
 
     _keys = itertools.count(1)
+    # set by _clear()
+    _label: str
+    _kind: str | None
+    _cancelable: bool
+    _cancel_requested: bool
 
     def __init__(self):
         self.key = next(self._keys)  # what its 📊 and ⏹ buttons name it by (/status lists every project's)

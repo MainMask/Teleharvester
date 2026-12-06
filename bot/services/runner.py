@@ -106,7 +106,7 @@ class TelegramReporter:
     def _body(self, budget: int) -> str:
         """The newest lines, rendered, within `budget` UTF-16 units: whole lines — a cut one could cut a tag —,
         the newest alone too long cut to its end."""
-        shown = []
+        shown: list = []
         for line in reversed(self.lines):
             text = render(line)
             if utf16_len(text) + 1 > budget:

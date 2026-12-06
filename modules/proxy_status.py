@@ -109,7 +109,7 @@ def parse_term(text: str, proxies: list[Proxy], today: datetime.date) -> tuple[d
     if len(lines) == 1 and len(lines[0]) == 1:
         day = _day(lines[0][0], today)
         return {name(proxy): day for proxy in proxies}, True
-    dates = {}
+    dates: dict = {}
     for parts in lines:
         if len(parts) != 2:
             raise ValueError(f"нужно «ip:port срок»: «{' '.join(parts)}»")

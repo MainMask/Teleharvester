@@ -79,7 +79,7 @@ async def ask_reply(callback: CallbackQuery, state: FSMContext, pool: WorkerPool
     await callback.answer()
     await state.clear()  # an abandoned flow's data must not reach this one
     await state.set_state(ManualReply.text)
-    await state.update_data(reply_worker=worker, reply_user=user, **({"lead": lead.pack()} if lead else {}))
+    await state.update_data({"lead": lead.pack()} if lead else None, reply_worker=worker, reply_user=user)
     # whom and from whom in its own words: a reply's quote of 📮's whole screen would bury it
     whom = await asyncio.to_thread(lambda: outreach.who({
         "username": outreach.usernames(pool.storage.home).get((worker, user)), "user": user}))
@@ -206,8 +206,10 @@ def _stop(home: str, user: int):
 async def _swap_button(callback: CallbackQuery, kind, new):
     """The notice's button of `kind` (a CallbackData class) turned into `new`, in place; an old notice Telegram won't
     edit any more is left as it is."""
+    markup = message_of(callback).reply_markup
+    assert markup is not None  # a notice: its buttons are what was tapped
     rows = [[new if isinstance(b.callback_data, str) and b.callback_data.startswith(f"{kind.__prefix__}:") else b
-             for b in row] for row in message_of(callback).reply_markup.inline_keyboard]
+             for b in row] for row in markup.inline_keyboard]
     try:
         await message_of(callback).edit_reply_markup(reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
     except TelegramBadRequest:

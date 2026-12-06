@@ -108,7 +108,7 @@ def update(raw: bytes) -> str | None:
 
 def newer(user_id: int | None) -> bool:
     """An id above the dataset's last one: registered after its date — how long after, unknown."""
-    return bool(user_id) and int(user_id) > _points()[0][-1]
+    return user_id is not None and user_id > _points()[0][-1]
 
 
 def estimate(user_id: int) -> datetime.date:

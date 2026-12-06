@@ -96,15 +96,15 @@ def parse_picks(raw: str, total: int) -> list[int]:
         return []
     if raw == "all":
         return list(range(total))
-    picked = set()
+    picked: set[int] = set()
     for part in raw.replace(" ", "").split(","):
         first, _, last = part.partition("-")
         if not first.isdigit() or (last and not last.isdigit()):
             return []
-        first, last = int(first), int(last or first)
-        if not 1 <= first <= last <= total:
+        start, end = int(first), int(last or first)
+        if not 1 <= start <= end <= total:
             return []
-        picked.update(range(first - 1, last))
+        picked.update(range(start - 1, end))
     return sorted(picked)
 
 

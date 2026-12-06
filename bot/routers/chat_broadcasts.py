@@ -328,10 +328,10 @@ async def message_input(
     if flow in VARIANTS_FLOWS and (message.document is not None
                                    and (message.document.file_name or "").lower().endswith(".txt")):
         lines = await sent_lines(message, MAX_VARIANTS_FILE, "ни одного варианта")  # a comment each
-        contents = lines and [RichContent(text=line) for line in lines]
+        contents: list | None = [RichContent(text=line) for line in lines] if lines else None
     else:
         content = await build_content(message, album)
-        contents = content and [content]
+        contents = [content] if content else None
     if not contents:  # the step stays: another message is asked for
         return
 

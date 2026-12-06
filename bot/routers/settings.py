@@ -27,11 +27,11 @@ router = Router()
 @dataclass(frozen=True)
 class _Setting:
     shown: Callable  # the value as the screen shows it (HTML)
-    current: Callable[[Settings], object]
+    current: Callable  # the value now, from the settings
     ask: str  # what to send (HTML)
     parse: Callable[[str], object]  # None: asked again
     retry: str
-    save: Callable[[Settings, object], None]
+    save: Callable  # (settings, the parsed value) -> None
     unlimited: bool = False  # [0] means no limit: a button says so
     applies: str = "Действует сразу."  # when the new value applies, said once it is saved
     how: str = ""  # how the value works (HTML): folded under `ask`, with what the button sets

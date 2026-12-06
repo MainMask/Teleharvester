@@ -47,8 +47,8 @@ class _Listing:
 
 
 class FakeClient:
-    chats = {}       # chat arg -> (plain listing, total, {search char: users}) or an exception
-    instances = []
+    chats: dict = {}       # chat arg -> (plain listing, total, {search char: users}) or an exception
+    instances: list = []
 
     def __init__(self, *a, **k):
         type(self).instances.append(self)

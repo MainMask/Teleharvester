@@ -49,7 +49,7 @@ async def _confirm(message: Message, state: FSMContext, source, pool: WorkerPool
 async def run_base(callback: CallbackQuery, callback_data: ChoiceCB, state: FSMContext, pool: WorkerPool,
                    functions: dict, manager: JobManager):
     data = await state.get_data()
-    path = picked_base(data, callback_data.value, DEFAULT_DB)
+    path: str | list[dict] | None = picked_base(data, callback_data.value, DEFAULT_DB)
     if path is None:
         await stale_tap(callback)
         return

@@ -124,7 +124,7 @@ def _accounts() -> list[dict]:
 def _sends_by_worker(now: datetime) -> dict[str, list[int]]:
     """Each worker's file name -> [its sends, its leads (an answer that is no refusal), its refusals, its sends old
     enough to be seen read (outreach.UNSEEN), those never read] over every project."""
-    totals = defaultdict(lambda: [0, 0, 0, 0, 0])
+    totals: defaultdict = defaultdict(lambda: [0, 0, 0, 0, 0])
     unseen = (now - outreach.UNSEEN).strftime(TIME_FORMAT)  # compared as text: no send's stamp parsed
     for project in projects.load():
         for send in outreach.all_sends(projects.home(project)):

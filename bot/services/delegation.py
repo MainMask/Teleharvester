@@ -32,7 +32,9 @@ async def borrow(pool, client, path: str, work, timeout: float):
     try:
         return await asyncio.wait_for(run(), timeout)
     except asyncio.CancelledError:
-        if asyncio.current_task().cancelling():  # the bot is stopping
+        task = asyncio.current_task()
+        assert task is not None  # a coroutine runs in a task
+        if task.cancelling():  # the bot is stopping
             raise
         raise Interrupted() from None
     finally:
@@ -145,8 +147,9 @@ class WorkerPool:
 
         coro_factory(func_instance) returns the awaitable to run (the function's run()).
         """
-        workers, scraped, ends, proxyless, frozen = self._hand(func_instance, only, risky=bot_function.risk == RISKY)
-        proxyless, frozen = len(proxyless), len(frozen)
+        workers, scraped, ends, proxyless_workers, frozen_workers = self._hand(
+            func_instance, only, risky=bot_function.risk == RISKY)
+        proxyless, frozen = len(proxyless_workers), len(frozen_workers)
         scraping = self.scraping if scraped else None  # the worker left out for the scrape
         resting = (f"⚠️ Воркеры на ⏸ отдыхе или 🧊 карантине после флуда: первый выйдет "
                    f"{flood_quarantine.text(min(ends))}.") if ends else None

@@ -151,7 +151,8 @@ async def _verify(creds: Credentials, params: VerifyParams):
             params.on_progress(0, n_absent)
         missed, counts = await _classify_absent(
             client, entity, absent, params,
-            on_batch=params.on_progress and (lambda checked: params.on_progress(checked, n_absent)),
+            on_batch=None if (progress := params.on_progress) is None
+            else (lambda checked: progress(checked, n_absent)),
             topic=ref.topic)
         other = f"{counts['other_topic']} other topics, " if ref.topic is not None else ""
         print(f"  {counts['deleted']} deleted/never existed, {counts['service']} service, "

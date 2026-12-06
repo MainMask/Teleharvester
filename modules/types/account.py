@@ -9,7 +9,7 @@ def full_name(first: str | None, last: str | None) -> str:
 @dataclass
 class Account:
     first_name: str
-    last_name: str
+    last_name: str | None
     user_id: int
     added_at: float  # a Unix timestamp (AccountSettings.from_client)
     phone_number: str

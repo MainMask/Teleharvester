@@ -121,7 +121,8 @@ def _storage(tmp_path, clients: dict, **fields):
         "proxy": None, "password": "2401", "own_key": True, **fields,
     }))
     storage = SessionsStorage(str(directory), 1, "h")
-    storage.build_jsession_client = lambda session: clients.get(session.account.auth_key, object())
+    storage.build_jsession_client = (  # type: ignore[method-assign]  # the test's clients, not new ones
+        lambda session: clients.get(session.account.auth_key, object()))
     return storage, str(path)
 
 

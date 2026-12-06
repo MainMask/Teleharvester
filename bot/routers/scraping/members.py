@@ -50,6 +50,7 @@ async def members_chats(message: Message, state: FSMContext, pool: WorkerPool, p
     chats = await typed_channels(message)
     if chats is None:
         return
+    assert message.text is not None  # its chats were read from it above
     await state.update_data(chats=message.text.strip())
     # the groups get named on the project too: its messages show them by name
     if await common.check_chats(message, state, pool, personal, chats, (await state.get_data()).get("only_project")):

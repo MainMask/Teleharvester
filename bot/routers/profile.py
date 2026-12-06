@@ -2,6 +2,7 @@ import html
 import os
 import uuid
 from collections.abc import Callable
+from typing import List  # `list` is a field of _TextField: its annotation can't say list[str]
 from dataclasses import dataclass
 
 from aiogram import F, Router
@@ -171,7 +172,7 @@ class _TextField:
     prompt: str
     list: str  # its list of the project's region (modules/content.py), offered by button
     typed: Callable[[str], dict]  # the run's kwargs from the typed text
-    listed: Callable[[list[str]], dict]  # ...from a list: each worker gets one of them
+    listed: Callable[[List[str]], dict]  # ...from a list: each worker gets one of them
 
 
 def _full_name(name: str) -> dict:
@@ -284,6 +285,7 @@ async def _download_image(message: Message, source, manager: JobManager) -> str 
     os.makedirs(PHOTO_TMP_DIR, exist_ok=True)
     path = os.path.join(PHOTO_TMP_DIR, f"{uuid.uuid4().hex}.jpg")
     try:
+        assert message.bot is not None  # a message the bot got: bound to it
         await message.bot.download(source, destination=path, timeout=DOWNLOAD_TIMEOUT)
     except Exception as err:  # e.g. the Bot API's ~20 MB download cap
         try:  # a download cut short leaves its part

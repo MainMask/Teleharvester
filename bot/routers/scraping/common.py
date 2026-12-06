@@ -30,12 +30,12 @@ from scraper.scrape import parse_date
 router = Router()
 
 # the step each flow goes on to once its account is chosen (see choose_account); filled by the flows
-FLOW_NEXT = {}
+FLOW_NEXT: dict = {}
 # each flow's title, in its account's question
 FLOW_TITLES = {"project": title("scrape"), "scrape_resume": title("scrape"), "topup": title("topup"),
                "members": title("members"), "verify": title("verify")}
 # the step a flow goes on to from its chat list's ▶️ (see check_chats); filled by the flows, called as FLOW_NEXT's
-CHATS_NEXT = {}
+CHATS_NEXT: dict = {}
 # the bot is stopping (scrape.stop_for_shutdown): a job stopped now is not the operator's ⏹
 shutting_down = False
 

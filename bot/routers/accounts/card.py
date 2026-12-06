@@ -78,10 +78,10 @@ async def _account_at(chat_id: int, pool: WorkerPool, personal, key: str):
     """The account of a button's key ("index.token"); None for a stale one (another list since)."""
     index, token = key.split(".")
     data = lists.get(chat_id, "acc")
-    paths, index = data.get("paths", []), int(index)
-    if token != data.get("token") or not 0 <= index < len(paths):
+    paths, position = data.get("paths", []), int(index)
+    if token != data.get("token") or not 0 <= position < len(paths):
         return None
-    return find_account(scrape_accounts(pool.storage, personal), paths[index])
+    return find_account(scrape_accounts(pool.storage, personal), paths[position])
 
 
 def _card(pool: WorkerPool, personal, account, key: str):
@@ -122,7 +122,7 @@ def _codes_text(account, codes, now: datetime) -> str:
     return "\n".join(lines)
 
 
-async def _codes(pool: WorkerPool, account, key: str) -> tuple[str, object]:
+async def _codes(pool: WorkerPool, account, key: str) -> tuple[str, InlineKeyboardMarkup]:
     """(text, keyboard) of an account's (a worker's or a personal one's) recent login codes, in its card's place."""
     keyboard = choice_kb("acc_act", [("🔄 Обновить", f"codes.{key}"), ("⬅️ Назад", f"card.{key}")], widths=(2,))
     if pool.scraped(account.path):
@@ -166,7 +166,7 @@ async def _ask_month(pool: WorkerPool, account, user_id: int) -> str | None:
     raise LookupError(NO_RECEIVER)
 
 
-async def _age(pool: WorkerPool, account, key: str) -> tuple[str, object]:
+async def _age(pool: WorkerPool, account, key: str) -> tuple[str, InlineKeyboardMarkup]:
     """(text, keyboard) of a worker's age by Telegram, asked now and kept in its file, in its card's place."""
     keyboard = choice_kb("acc_act", [("⬅️ Назад", f"card.{key}")])
     label = html.escape(account.label)
@@ -181,7 +181,7 @@ async def _age(pool: WorkerPool, account, key: str) -> tuple[str, object]:
     except Exception as err:  # a dead proxy, a restricted sender (PEER_FLOOD): a timeout has no text
         why = html.escape(str(err) or type(err).__name__)
         return f"⚠️ {label}: не удалось узнать возраст ({why}).", keyboard
-    if account_age.month_date(month) is None:
+    if month is None or account_age.month_date(month) is None:
         return f"⚠️ {label}: Telegram не показал месяц регистрации.", keyboard
     pool.storage.remember_registration_month(account.client, month)
     return (f"{head(AGE)} — {label}: {html.escape(account_age.label(None, None, month=month))} "

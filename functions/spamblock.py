@@ -122,8 +122,9 @@ async def freeze(session):
     return _day(values["freeze_since_date"]), _day(until) if until else "", values.get("freeze_appeal_url") or ""
 
 
-def _context(home: str):
+def _context(home: str | None):
     """What one status check reads once for all its workers (see SpamBlockFunc.scan); `home`: their project's folder."""
+    assert home is not None  # a project's workers: their storage knows its folder
     return SimpleNamespace(
         counts=Counter(contacts_ledger.load(home).values()),  # worker id -> its people
         released=restricted_workers.load_released(),
@@ -138,7 +139,7 @@ class SpamBlockFunc(TelethonFunction):
 
     frozen_too = True  # a frozen worker is in no other job: only this check finds it unfrozen
     _context = None  # set while scan() runs; check() alone builds its own
-    _causes = {}  # the last scan()'s context.causes, for drop_dead (never written to: scan sets a new dict)
+    _causes: dict = {}  # the last scan()'s context.causes, for drop_dead (never written to: scan sets a new dict)
 
     def holds_people(self, path, counts, released) -> bool:
         """A worker some people wait for: its contacts (a .jsession knows its user id; a
@@ -162,9 +163,9 @@ class SpamBlockFunc(TelethonFunction):
 
             if me is None:  # get_me() swallows the auth error of a banned / logged-out account
                 cause = cause or await death_cause(session)
-                why = restricted_workers.CAUSE_TEXTS.get(cause, "бан или вылет — причину узнать не удалось")
-                json_session = self.storage.jsessions_paths.get(path)
-                if cause == restricted_workers.LOGGED_OUT and json_session is not None \
+                why = restricted_workers.CAUSE_TEXTS.get(cause or "", "бан или вылет — причину узнать не удалось")
+                json_session = self.storage.jsessions_paths.get(path) if path is not None else None
+                if cause == restricted_workers.LOGGED_OUT and path is not None and json_session is not None \
                         and json_session.account.reserve_auth_key:
                     try:  # alive: Telegram ended its working key alone — a new one through the reserve
                         await login.restore_worker(self.storage, path)
@@ -280,7 +281,7 @@ class SpamBlockFunc(TelethonFunction):
                 await report(line)
 
         if replies:
-            quotes = {}
+            quotes: dict = {}
             for session in self.sessions:  # worker order, not the order the checks finished in
                 if id(session) in context.replies:
                     who, text = context.replies[id(session)]

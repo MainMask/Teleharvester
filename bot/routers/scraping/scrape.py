@@ -159,6 +159,7 @@ async def scrape_channels(message: Message, state: FSMContext, pool: WorkerPool,
     channels = await typed_channels(message)
     if channels is None:
         return
+    assert message.text is not None  # typed_channels took it
     await state.update_data(channels=message.text.strip())
     # a list corrected for this run: those of the project's own channels in it get named on its card
     if await common.check_chats(message, state, pool, personal, channels, (await state.get_data()).get("name")):
@@ -300,7 +301,7 @@ async def scrape_option(callback: CallbackQuery, callback_data: ChoiceCB, state:
     option = callback_data.value
     if option in ("comments", "reactors", "participants"):
         data = await state.get_data()
-        await state.update_data(**{option: not data.get(option, True)})
+        await state.update_data({option: not data.get(option, True)})
         # in place: toggling must not pile up messages
         await message_of(callback).edit_reply_markup(reply_markup=_settings_kb(await state.get_data()))
     elif option == "keyword":
@@ -324,7 +325,7 @@ async def scrape_option(callback: CallbackQuery, callback_data: ChoiceCB, state:
 async def scrape_any(callback: CallbackQuery, callback_data: ChoiceCB, state: FSMContext):
     """⏭ Без фильтра, ♾ Все: the setting off, the settings again in the prompt's place."""
     await callback.answer()
-    await state.update_data(**{callback_data.value: "" if callback_data.value == "keyword" else None})
+    await state.update_data({callback_data.value: "" if callback_data.value == "keyword" else None})
     await _show_settings(message_of(callback), state, edit=True)
 
 

@@ -34,6 +34,7 @@ def welcome(name: str, projects_count: int, workers: int) -> str:
 @router.message(CommandStart())
 async def start(message: Message, state: FSMContext, workspaces: Workspaces):
     await leave_form(message, state)
+    assert message.from_user is not None  # /start in the bot's private chat: always someone's
     await message.answer(
         welcome(message.from_user.first_name, len(workspaces.all()), workspaces.workers()),
         parse_mode="HTML",
@@ -161,6 +162,7 @@ async def _open(title: str, message: Message, state: FSMContext, edit: bool, dep
 
 @router.message(F.text.in_(MAIN_MENU))
 async def open_from_menu(message: Message, state: FSMContext, **deps):
+    assert message.text is not None  # the filter took a text
     await _open(message.text, message, state, False, deps)
 
 

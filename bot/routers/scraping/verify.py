@@ -169,6 +169,7 @@ async def verify_run(message: Message, state: FSMContext, pool: WorkerPool, pers
     date_max = await require_text(message)
     if not await common.date_or_ask(message, date_max, end_of_day=True):
         return
+    assert date_max is not None  # date_or_ask took it
 
     data = await state.get_data()
     if parse_date(data["date_min"]) > parse_date(date_max, end_of_day=True):  # the step stays, as the scrape's

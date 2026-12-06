@@ -17,6 +17,7 @@ import math
 import os
 import random
 import re
+from typing import Any
 
 from modules import account_age, content, json_file, profile_done, projects, restricted_workers
 from modules.registry import title
@@ -58,7 +59,7 @@ OFF, ON, KEEP = "off", "on", "keep"  # a step's mode; KEEP: its field only while
 KEEPABLE = ("username", "photo", "bio", "music")  # the fields that may be empty (a name never is)
 
 # a setting's values, its button cycling through them
-CYCLES = {
+CYCLES: dict[str, list] = {
     "region": list(content.REGIONS),
     "daily": [False, True],
     "avatars": ["1", "1-3"],
@@ -68,7 +69,7 @@ CYCLES = {
     # joined a day, at most as many as channels.txt holds; not "channels": the step's own key (STEPS)
     "channels_count": ["0-3", "1", "2", "3", "5", "3-7", "5-10"],
 }
-DEFAULTS = {
+DEFAULTS: dict[str, Any] = {
     "region": "ru", "days": 14, "threads": 1, "daily": False,
     # 📺 off: on only with its post (channel_post, set on 🧩's screen)
     "steps": {**dict.fromkeys(STEPS, ON), "username": KEEP, "channel": OFF},
@@ -169,9 +170,10 @@ def count(setting: str) -> int:
 
 # --- the accounts' progress ---
 
-def key(storage, path: str) -> str:
+def key(storage, path: str | None) -> str:
     if found := profile_done.worker_key(storage, path):
         return found
+    assert path is not None  # a worker no longer in the storage has no key to give
     user_id = (projects.read_account(path) or {}).get("user_id")  # a dead one's (inactive/): read offline
     return str(user_id) if user_id else path
 
@@ -201,7 +203,7 @@ def category(entry: dict | None) -> str:
 def categories(storage) -> dict[str, list[str]]:
     """The project's account files by category (CATEGORIES), dead ones from its sessions/inactive/."""
     state, restricted = load_state(), restricted_workers.load()
-    found = {name: [] for name in CATEGORIES}
+    found: dict[str, list] = {name: [] for name in CATEGORIES}
     for path in projects.account_files(storage.directory):
         found[RESTRICTED if path in restricted else category(state.get(key(storage, path)))].append(path)
     found[DEAD] = projects.account_files(os.path.join(storage.directory, "inactive"))
@@ -296,8 +298,8 @@ def unique_photo(path: str | io.BytesIO) -> io.BytesIO:
     upload_file."""
     from PIL import Image  # only here: the rest of the module is read without Pillow
 
-    with Image.open(path) as image:
-        image = image.convert("RGB")
+    with Image.open(path) as opened:
+        image = opened.convert("RGB")
         width, height = image.size
         dx, dy = (int(side * random.uniform(0.01, 0.04)) for side in (width, height))
         image = image.crop((random.randint(0, dx), random.randint(0, dy),

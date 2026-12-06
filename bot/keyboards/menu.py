@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from itertools import groupby
 
 from aiogram.types import (
@@ -32,7 +33,7 @@ def _widths(labels: list[str]) -> list[int]:
 
 
 def screen_kb(title: str, project: int = 0, hidden=(), titles: dict | None = None,
-              own: list[list[InlineKeyboardButton]] = ()) -> InlineKeyboardMarkup:
+              own: Sequence[list[InlineKeyboardButton]] = ()) -> InlineKeyboardMarkup:
     """A screen's buttons: its actions, then its functions, each on new rows — but those under one subheading
     together (registry.entries; their ⚠️ in the screen's text only, screens.screen_text) — two short ones in a
     row —, its view's `own` rows (registry Screen.own_buttons), the screens opened from it two in a row; on the

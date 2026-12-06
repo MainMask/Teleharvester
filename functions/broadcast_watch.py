@@ -143,7 +143,7 @@ class CommentsWatchFunc(TelethonFunction):
         (only the channel's last read can hold its start: no older album is kept); a pin or a new photo (a service
         message) is no post."""
         taken = self._albums.get(channel, set())
-        chosen = {}
+        chosen: dict = {}
         for post in sorted(found, key=lambda post: post.id):
             if isinstance(post, MessageService) or post.grouped_id in taken:  # an album's rest: taken last round
                 continue

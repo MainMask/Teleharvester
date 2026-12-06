@@ -6,7 +6,7 @@ import re
 import weakref
 from collections import Counter
 from contextlib import asynccontextmanager
-from typing import Dict, List, Union
+from typing import Dict, List, Sequence, Union
 
 from modules.console import console
 from python_socks import ProxyError
@@ -39,7 +39,7 @@ def profile_order(me) -> tuple:
 # Telethon's disconnect() doesn't take the lock its connect() does: a connect() of a client while
 # it is disconnecting leaves it "connected" with no connection, every request hanging, until a
 # restart. The bot's jobs, autoreply and lists connect and release the same worker clients.
-_client_locks = weakref.WeakKeyDictionary()
+_client_locks: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 
 
 def _client_lock(client) -> asyncio.Lock:
@@ -170,7 +170,7 @@ class SessionsStorage:
         if session.account.account.username:
             self.usernames[path] = session.account.account.username
 
-    def apply_proxies(self, proxies: List[Proxy], spare: List[Proxy] = (), restricted=()) -> dict:
+    def apply_proxies(self, proxies: List[Proxy], spare: Sequence[Proxy] = (), restricted=()) -> dict:
         """Distribute `proxies` across the `.jsession` accounts (one proxy per
         ACCOUNTS_PER_PROXY accounts), persisting each to its file and rebuilding its
         client so the new proxy takes effect immediately. With `spare` (the project's
@@ -256,7 +256,7 @@ class SessionsStorage:
         ACCOUNTS_PER_PROXY per proxy, or `stuck` while it is full. A `busy` path (its client in use) stays
         as it is and is told among "busy" if it would move.
         Returns {"out": [paths], "back": [paths], "stuck": [paths], "busy": [paths]}."""
-        moves = {"out": [], "back": [], "stuck": [], "busy": []}
+        moves: dict = {"out": [], "back": [], "stuck": [], "busy": []}
         if not spare:  # not separated: the restricted come back into the pool too
             restricted = set()
         proxies = {path: js.account.proxy for path, js in self.jsessions_paths.items()}
@@ -280,20 +280,21 @@ class SessionsStorage:
             load = Counter(proxy.key() for p, proxy in proxies.items()  # the ones leaving it aside
                            if p not in leaving and proxy is not None and proxy.key() in current)
             for path in sorted(p for p in proxies if p in restricted):
-                if proxies[path] is None or proxies[path].key() not in current:
+                held = proxies[path]
+                if held is None or held.key() not in current:
                     proxy = min(spare, key=lambda candidate: load[candidate.key()])
                     load[proxy.key()] += path not in busy  # a busy one stays where it is
                     move(path, proxy, "out")
         for path in leaving:
             try:
-                proxy = choose_pool_proxy(
+                back = choose_pool_proxy(
                     [proxy for p, proxy in proxies.items() if not off_pool(p)], main)
             except ValueError:  # every pool proxy full
-                proxy = None
-            if proxy is None:
+                back = None
+            if back is None:
                 moves["stuck"].append(path)
             else:
-                move(path, proxy, "back")
+                move(path, back, "back")
         return moves
 
     def forget_session(self, path: str):
@@ -322,10 +323,11 @@ class SessionsStorage:
             path = self._paths.get(id(session))
         return path
 
-    def get_json_session_path(self, json_session_: TelegramClient | JsonSession) -> str:
+    def get_json_session_path(self, json_session_: TelegramClient | JsonSession) -> str | None:
         for path, json_session in self.jsessions_paths.items():
             if json_session == json_session_:
                 return path
+        return None
 
     def is_phone_exists(self, phone: str) -> bool | JsonSession:
         for session in self.jsessions_paths.values():
@@ -353,8 +355,8 @@ class SessionsStorage:
     def remember_name(self, session: TelegramClient, first_name: str, last_name: str | None):
         """Note a worker's current name; a .jsession keeps it (the account pickers show it)."""
         path = self.get_session_path(session)
-        json_session = self.jsessions_paths.get(path)
-        if json_session is None:
+        json_session = self.jsessions_paths.get(path) if path is not None else None
+        if path is None or json_session is None:
             return
 
         account = json_session.account.account
@@ -367,8 +369,8 @@ class SessionsStorage:
     def _remember(self, session: TelegramClient, field: str, value: str):
         """Set a worker's .jsession `field` to `value` and save it (a .session worker has none to keep it)."""
         path = self.get_session_path(session)
-        json_session = self.jsessions_paths.get(path)
-        if json_session is not None:
+        json_session = self.jsessions_paths.get(path) if path is not None else None
+        if path is not None and json_session is not None:
             setattr(json_session.account, field, value)
             json_session.account.save(path)
 

@@ -59,7 +59,7 @@ def _view(page: int = 0) -> tuple[str, InlineKeyboardMarkup]:
         lines.append("")
     for number, (user, entry) in enumerate(stopped[page * SHOWN:(page + 1) * SHOWN], page * SHOWN + 1):
         who = _who(user, entry)
-        reason = REASONS.get(entry.get("reason"), "")
+        reason = REASONS.get(entry.get("reason") or "", "")
         lines.append(f"{number}. {html.escape(who)} · с {outreach.shown_time(entry.get('at', '—'), with_time=False)}"
                      + (f" · {reason}" if reason else ""))
         buttons.append(button(f"↩️ {number}", StopListCB(key=user, page=page)))

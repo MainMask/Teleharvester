@@ -14,7 +14,7 @@ from aiogram import F, Router
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import ExceptionTypeFilter
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, ErrorEvent, InlineKeyboardMarkup, Message
+from aiogram.types import CallbackQuery, ErrorEvent, InaccessibleMessage, InlineKeyboardMarkup, Message
 
 from bot.callbacks import HypothesisCB
 from bot.keyboards.common import button, cancel_kb
@@ -180,11 +180,11 @@ def _card_view(home: str, number: int, project: int):
     lines.append(f"<b>{outreach.HADI['D']}</b>\n" + (f"<b>{html.escape(result)}</b>\n" if result else "")
                  + _numbers_line(numbers))
     if not is_open:
-        verdict = outreach.VERDICTS.get(hypothesis.get("verdict"), "")
+        verdict = outreach.VERDICTS.get(hypothesis.get("verdict") or "", "")
         insight = verdict + (f"\n{html.escape(_cut(hypothesis['insight']))}" if hypothesis.get("insight") else "")
     else:
         insight = f"данных хватает — подведите итог: {CLOSE}" if stage == "D" else "—"
-    insight = [f"<b>{outreach.HADI['I']}</b>\n{insight}"]
+    insight_block = [f"<b>{outreach.HADI['I']}</b>\n{insight}"]
     tests = list(enumerate(numbers.get("ab", []) if numbers else [], 1))
     blocks = [f"<b>{html.escape(outreach.test_title(test_number, test))}</b>\n"
               + "\n".join(html.escape(line) for line in outreach.ab_lines(test))
@@ -193,12 +193,12 @@ def _card_view(home: str, number: int, project: int):
     legend = outreach.legend("\n".join(lines + blocks))
     legend = f"<i>{html.escape(legend)}</i>" if legend else ""
     # the latest tests the message holds (a line on what was just done over it too: noted), the older ones dropped
-    room = MAX_MESSAGE - NOTE_ROOM - EARLIER_ROOM - len("\n\n".join(lines + insight)) - len(legend) - 2
+    room = MAX_MESSAGE - NOTE_ROOM - EARLIER_ROOM - len("\n\n".join(lines + insight_block)) - len(legend) - 2
     while blocks and sum(len(block) + 2 for block in blocks) > room:
         blocks.pop(0)
     if len(tests) > len(blocks):
         lines.append(f"…и ещё тестов раньше: {len(tests) - len(blocks)} — в 📄 Отчёте.")
-    lines += blocks + insight + ([legend] if legend else [])
+    lines += blocks + insight_block + ([legend] if legend else [])
 
     def act(label: str, action: str):
         return [button(label, HypothesisCB(action=action, id=number, project=project))]
@@ -336,6 +336,7 @@ async def target_typed(message: Message, state: FSMContext, pool: WorkerPool, wo
         number = await asyncio.to_thread(outreach.add_hypothesis, home, data["text"], target, data.get("parent"))
         note = (f"✅ Гипотеза #{number} — {outreach.HADI['H']}. Дальше {outreach.HADI['A']}: поставьте её на шаге "
                 f"«🧪» при запуске «{title('pmmailing')}».")
+    assert number is not None  # the hypothesis set, or the one just added
     if not await _show_card(message, False, pool, number, project, note):
         await _show(message, False, pool, project, GONE)
 
@@ -364,7 +365,7 @@ async def close_ask(callback: CallbackQuery, callback_data: HypothesisCB, state:
         goal, result = outreach.goal_line(hypothesis), outreach.result_line(hypothesis, numbers)
         await message_of(callback).edit_text(
             f"{head(CLOSE)} — гипотеза #{number}:\n<blockquote>{html.escape(_cut(hypothesis['text']))}</blockquote>\n"
-            + (f"{html.escape(goal)}\n{html.escape(result)}\n\n" if goal else f"{NO_TARGET}\n\n")
+            + (f"{html.escape(goal)}\n{html.escape(result or '')}\n\n" if goal else f"{NO_TARGET}\n\n")
             + f"{outreach.HADI['I']} — итог проверки:",
             parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
         return
@@ -388,8 +389,8 @@ async def close_with_insight(message: Message, state: FSMContext, pool: WorkerPo
         return
     data = await state.get_data()
     await state.clear()
-    home, number, project = pool.storage.home, data.get("hypothesis"), workspace.project_id
-    closed = await asyncio.to_thread(outreach.close_hypothesis, home, number, data.get("verdict"), insight)
+    home, number, project = pool.storage.home, data["hypothesis"], workspace.project_id
+    closed = await asyncio.to_thread(outreach.close_hypothesis, home, number, data["verdict"], insight)
     note = (f"🏁 Гипотеза #{number}: {outreach.VERDICTS[data['verdict']]}." if closed else
             GONE if outreach.find_hypothesis(home, number) is None else CLOSED)
     if closed and (kinds := await asyncio.to_thread(autopilot.turn_off_hypothesis, home, number)):
@@ -419,7 +420,7 @@ async def edit_apply(message: Message, state: FSMContext, pool: WorkerPool, work
     text = await require_text(message)
     if text is None:
         return
-    number = (await state.get_data()).get("hypothesis")
+    number = (await state.get_data())["hypothesis"]
     await state.clear()
     if not await asyncio.to_thread(outreach.edit_hypothesis, pool.storage.home, number, text):
         # a mailing ran under it meanwhile: its card says so; gone: the screen
@@ -459,7 +460,7 @@ async def unreadable(event: ErrorEvent):
     outreach file edited by hand: said, as on the screen (_show), not a tap left unanswered; the file is never
     rewritten."""
     text = f"⚠️ {outreach.STATE_NAME} не читается ({event.exception}) — исправьте или удалите его."
-    message = event.update.message
+    message: Message | InaccessibleMessage | None = event.update.message
     if (callback := event.update.callback_query) is not None:
         try:
             await callback.answer(text[:200], show_alert=True)  # a pop-up's limit

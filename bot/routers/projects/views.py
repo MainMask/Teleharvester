@@ -61,7 +61,7 @@ async def current(message: Message, state: FSMContext, workspaces: Workspaces) -
     items = await load(message, state) if workspace is not None else []
     if items is None:
         return None
-    project = next((p for p in items if p.id == workspace.project_id), None)
+    project = next((p for p in items if p.id == workspace.project_id), None) if workspace is not None else None
     if project is None:
         await message.answer(PROJECT_GONE, reply_markup=back_kb(PROJECTS))
     return project

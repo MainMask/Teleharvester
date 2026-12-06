@@ -501,7 +501,9 @@ def _on_proxies(storage, proxies):
 
 def _most_at_once(monkeypatch, storage) -> tuple[int, dict]:
     """Run the warmup: (the most accounts warmed at once, the most at once per proxy)."""
-    running, most, per_proxy, most_per_proxy = 0, 0, {}, {}
+    running, most = 0, 0
+    per_proxy: dict = {}
+    most_per_proxy: dict = {}
     real = WarmupFunc.warm
 
     async def warm(self, session, run, report):

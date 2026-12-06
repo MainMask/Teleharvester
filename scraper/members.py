@@ -115,7 +115,9 @@ async def _run(creds: Credentials, params: MembersParams) -> tuple[dict, list[tu
             except asyncio.CancelledError:
                 if params.stop is None or not params.stop.is_set():
                     raise  # a real cancellation (Ctrl-C), not the operator's stop
-                asyncio.current_task().uncancel()
+                task = asyncio.current_task()
+                assert task is not None  # a coroutine runs in a task
+                task.uncancel()
                 problems.append((chat, "остановлено — собранные участники сохранены"))
                 break
             except ChatAdminRequiredError:
@@ -129,7 +131,9 @@ async def _run(creds: Credentials, params: MembersParams) -> tuple[dict, list[tu
     except asyncio.CancelledError:  # a chat's own stop is handled above: this one came while connecting
         if params.stop is None or not params.stop.is_set():
             raise
-        asyncio.current_task().uncancel()
+        task = asyncio.current_task()
+        assert task is not None  # a coroutine runs in a task
+        task.uncancel()
         problems.append((", ".join(params.chats), "остановлено до начала сбора"))
     finally:
         if watcher is not None:

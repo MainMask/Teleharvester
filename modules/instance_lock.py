@@ -7,7 +7,7 @@ import sys
 try:
     import fcntl
 except ImportError:  # Windows: no flock; the bot runs on Linux (deploy/)
-    fcntl = None
+    fcntl = None  # type: ignore[assignment]
 
 LOCK_PATH = os.path.join("tmp", "teleharvester.lock")
 

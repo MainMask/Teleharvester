@@ -322,7 +322,9 @@ async def poll_once(pool, text: str | None, replied: dict, notify, project: int,
         except Exception as err:  # this worker only: banned, logged out, a job dropped it
             log.warning("autoreply: %s: %s", label, str(err) or type(err).__name__)  # a timeout has no text
         except asyncio.CancelledError:
-            if asyncio.current_task().cancelling():  # the bot is stopping: stop() / shutdown
+            task = asyncio.current_task()
+            assert task is not None  # a coroutine runs in a task
+            if task.cancelling():  # the bot is stopping: stop() / shutdown
                 raise
             # a job released this worker mid-request: Telethon cancels a disconnected client's
             # pending requests, which would otherwise end the whole loop silently
@@ -337,7 +339,7 @@ def reply_stats(replied: dict, now: datetime, directory: str) -> dict:
     """How many people the workers in `directory` (a project's sessions/) answered: in all, in the last day /
     week, per worker path."""
     day = week = total = 0
-    per_worker = Counter()
+    per_worker: Counter = Counter()
     for key, when in replied.items():
         path = key.rsplit(":", 1)[0]
         if os.path.dirname(path) != directory:

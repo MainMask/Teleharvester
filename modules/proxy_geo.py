@@ -246,7 +246,9 @@ def plan(accounts: dict, pool: list[Proxy], found: dict, busy=(), dead=()) -> di
     def least(candidates):
         return min(candidates, key=lambda proxy: load[proxy.key()], default=None)
 
-    moves, unmatched, unplaced = {}, Counter(), Counter()
+    moves: dict = {}
+    unmatched: Counter = Counter()
+    unplaced: Counter = Counter()
     for path in movable:
         country, old = accounts[path]
         target = country and least(p for p in pool if found.get(p.key()) == country and p.key() not in dead

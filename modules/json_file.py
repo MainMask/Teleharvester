@@ -5,7 +5,7 @@ import os
 from modules import atomic_file
 
 
-def load(path: str, default):
+def load(path: str | os.PathLike, default):
     """The file's data; `default` if there is no file."""
     if not os.path.exists(path):
         return default
@@ -13,7 +13,7 @@ def load(path: str, default):
         return json.load(fileobj)
 
 
-def load_or(path: str, default):
+def load_or(path: str | os.PathLike, default):
     """The file's data; `default` if there is no file or it can't be read (edited by hand, half-written)."""
     try:
         return load(path, default)

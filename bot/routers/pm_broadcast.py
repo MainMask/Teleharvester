@@ -38,7 +38,9 @@ async def got_peer(message: Message, state: FSMContext):
         await message.answer(STOPPED, reply_markup=cancel_kb(PmBroadcast.peer))  # the step stays
         return
     if by_phone:  # digits only, as the mailing's list keeps a number: no spaces, brackets or dashes for Telegram
-        peer = "+" + sign_in.normalize_phone(peer)
+        digits = sign_in.normalize_phone(peer)
+        assert digits is not None  # is_phone checked it
+        peer = "+" + digits
     await state.update_data(peer=peer, by_phone=by_phone)
     await state.set_state(PmBroadcast.message)
     await message.answer(SEND_MESSAGE_PROMPT, reply_markup=cancel_kb(PmBroadcast.message))

@@ -45,7 +45,7 @@ def label(code: str | None) -> str:
 def summary(phones) -> str:
     """The accounts' countries, the most first: "🇷🇺 +7 Россия — 3 · 🇺🇸 +1 Соединенные Штаты — 2"; a row per
     country, not per code (+1: the USA and Canada, +7: Russia and Kazakhstan); "" with no number known."""
-    countries = Counter()
+    countries: Counter = Counter()
     for phone in phones:
         if phone is None:
             continue

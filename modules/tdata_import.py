@@ -226,16 +226,18 @@ async def convert(tdata_dir: str, proxy: Proxy | None, password: str | None,
     setup missed (set_up_new_worker).
     """
     tdesktop = TDesktop(tdata_dir)
+    assert tdesktop.mainAccount is not None  # opentele raises on a tdata without one
     if (phone := existing_worker(tdesktop.mainAccount.UserId, sessions_dir)) is not None:
         return phone
 
     device, system, version = WindowsAPI.profile()  # not opentele's: its newest version speaks an older layer
-    api = API.TelegramDesktop(device_model=device, system_version=system, app_version=version)
+    api = API.TelegramDesktop(  # type: ignore[call-overload]  # opentele's stub: no such overload, it works
+        device_model=device, system_version=system, app_version=version)
     client = await tdesktop.ToTelethon(
         session=StringSession(),
         flag=UseCurrentSession,
         api=api,
-        proxy=proxy.as_telethon() if proxy else None,
+        proxy=proxy.as_telethon() if proxy else None,  # type: ignore[arg-type]  # opentele's stub: no None
     )
     phone, _ = await save_worker(client, proxy, password, client._init_request.lang_pack, sessions_dir,
                                  problems=problems)
@@ -321,7 +323,9 @@ async def import_all(workers_dir: str, sessions_dir: str, proxies_path: str) -> 
     new = []
     for worker_dir in pending:
         try:
-            phone = _worker_phone(TDesktop(os.path.join(worker_dir, "tdata")).mainAccount.UserId, sessions_dir)
+            account = TDesktop(os.path.join(worker_dir, "tdata")).mainAccount
+            assert account is not None  # opentele raises on a tdata without one
+            phone = _worker_phone(account.UserId, sessions_dir)
         except Exception:  # an unreadable tdata: convert() reports it
             phone = None
         if phone is None:

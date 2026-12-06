@@ -435,7 +435,7 @@ def _worker_dirs() -> list[str]:
 
 # {path: ((mtime, size), read_account's)}: a file parsed again only once it changed — an import or a move checks
 # every worker's file for its account, once per account
-_READ: dict[str, tuple[tuple[int, int], dict | None]] = {}
+_READ: dict[str, tuple[tuple[int, int, int], dict | None]] = {}
 
 
 def read_account(path: str) -> dict | None:
@@ -558,7 +558,7 @@ def refused_anywhere() -> dict:
     """Whom any project's worker has marked a refusal from («не интересно»: outreach.refused_pairs; one taken off ↩️
     not): {"<user_id>": {"username", "at": the latest refusal}}, as stop_list.drop takes them — no project writes to
     them again."""
-    found = {}
+    found: dict = {}
     for home in _homes():
         if not (refusals := outreach.refusals(home)):  # its sends' log read only for a refusal to name
             continue

@@ -35,6 +35,19 @@ def _links(path: str, data: dict):
     return ("Чаще всего упоминаются:\n" + "\n".join(lines) if lines else "Ссылок на каналы не найдено."), out
 
 
+def _filter(path: str, data: dict):
+    """No text, no file of its own: the bot sends the files it wrote (bot/services/scraping.py new_files)."""
+    analysis.filter_keywords(path, scraped_files.output_path(path, MULTI_FILE["filter"]), "Content",
+                             data["keywords"], 1_000_000)
+    return None, None
+
+
+def _summary(path: str, data: dict):
+    """As _filter: the bot sends the files it wrote."""
+    analysis.summary(path, scraped_files.output_path(path, MULTI_FILE["summary"]), "Date", "Group", "Comments")
+    return None, None
+
+
 # tool -> (button, what it does, input: "posts" | "any" | "combine", action(path, data) -> (text, file_or_None)),
 # in the order of the bot's analysis menu
 TOOLS = {
@@ -47,9 +60,7 @@ TOOLS = {
     "filter": (
         "🔎 Поиск постов по словам",
         "Оставит только посты, где есть хотя бы одно из ваших слов, и пришлёт их таблицей.",
-        "posts",
-        lambda p, d: (analysis.filter_keywords(
-            p, scraped_files.output_path(p, MULTI_FILE["filter"]), "Content", d["keywords"], 1_000_000), None),
+        "posts", _filter,
     ),
     "read": (
         "👀 Посмотреть файл",
@@ -72,9 +83,7 @@ TOOLS = {
     "summary": (
         "📊 Активность по месяцам",
         "Посчитает по месяцам, сколько было постов и комментариев в каждом канале.",
-        "posts",
-        lambda p, d: (analysis.summary(p, scraped_files.output_path(p, MULTI_FILE["summary"]),
-                                       "Date", "Group", "Comments"), None),
+        "posts", _summary,
     ),
     "sample": (
         "🎲 Случайная выборка постов",
@@ -118,7 +127,9 @@ def run(tool: str, path, data: dict):
     do_analysis): a giant file may take a lot of memory, which must not be the bot's."""
     if tool == "read":
         return _preview(path), None
-    return TOOLS[tool][3](path, data)
+    action = TOOLS[tool][3]
+    assert action is not None  # only "read" has none: handled above
+    return action(path, data)
 
 
 def _preview(path) -> str:

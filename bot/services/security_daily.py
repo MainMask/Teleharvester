@@ -74,7 +74,9 @@ PASSWORD_KINDS = ("email", "unknown", "none")  # what problems() finds: not know
 async def check_project(pool, pause=PAUSE) -> tuple[dict, list[str], set[str]]:
     """Every worker of the pool checked: ({problem: [worker's session file name]}, ["<worker>: <reset declined…>"],
     {the file names of the workers whose password couldn't be checked})."""
-    found, resets, unchecked = {kind: [] for kind, _ in PROBLEMS}, [], set()
+    found: dict[str, list] = {kind: [] for kind, _ in PROBLEMS}
+    resets: list = []
+    unchecked: set = set()
     for index, client in enumerate(pool.workers):
         path = pool.storage.get_session_path(client)
         if path is None or pool.scraped(path):  # gone meanwhile; the scraper's key is in use by its own client

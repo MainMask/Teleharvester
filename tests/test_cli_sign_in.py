@@ -91,7 +91,7 @@ class _Workers:
     def __len__(self):
         return len(self.added)
 
-    sessions = []
+    sessions: list = []
 
 
 POOL_PROXY = Proxy("socks5", "9.9.9.9", 1080, None, None)

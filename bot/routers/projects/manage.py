@@ -161,7 +161,9 @@ async def project_rename(message: Message, state: FSMContext, workspaces: Worksp
     items = await views.load(message, state) if project is not None else None
     if items is None:
         return
+    assert project is not None  # items read for it
     old, workspace = project.name, workspaces.of_chat(message.chat.id)
+    assert workspace is not None  # current() found its project
     # a members list, a verify or an analysis writes its file under the name it started with (only a
     # scrape leaves a marker projects.rename checks): renamed meanwhile, that file would miss the project
     if running := next((jobs for jobs in (workspace.scrapes, workspace.analyses) if jobs.active), None):

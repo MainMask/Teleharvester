@@ -17,7 +17,7 @@ def app_of(api_id):
     return next((app for app in APPS if str(app.api_id) == str(api_id)), None)
 
 
-def updated(api_id: int, app_version: str, system: str) -> tuple[str, str]:
+def updated(api_id: int, app_version: str | int, system: str) -> tuple[str | int, str]:
     """(app version, system version) an account reports now: as stored if its version is one of its app's current
     ones, or its app is not one known here; else its app's newest, with the system written as that version writes
     it (Android: "SDK 30"; TDesktop on Windows: " x64" after the version and the system, lib_base's

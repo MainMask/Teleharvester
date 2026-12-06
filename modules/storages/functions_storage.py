@@ -13,10 +13,11 @@ def discover(directory: str) -> dict[str, type]:
     Discovery convention: a class is found iff its name ends in "Func". The bot keys these classes by
     name in modules/registry.py (validated at bot startup). A helper base like functions/broadcast.py's
     `Broadcast` is deliberately named without the suffix so it is skipped here."""
-    found = {}
+    found: dict = {}
     for file in os.listdir(directory):
         if file.endswith(".py"):
             spec = importlib.util.spec_from_file_location(file[:-3], os.path.join(directory, file))
+            assert spec is not None and spec.loader is not None  # a .py file in the folder: always loadable
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
             found.update((name, cls) for name, cls in inspect.getmembers(module, inspect.isclass)

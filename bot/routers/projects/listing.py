@@ -56,7 +56,7 @@ async def project_pick(callback: CallbackQuery, callback_data: ChoiceCB, state: 
         await _offer_import(message_of(callback), state)
         return
     # ◀️ · 📄 · ▶️: another page, the list read again (📄, the page shown: SafeEdit)
-    await views.show_list(message_of(callback), state, edit=True, page=page_of(callback_data.value))
+    await views.show_list(message_of(callback), state, edit=True, page=page_of(callback_data.value) or 0)
 
 
 async def _offer_import(message: Message, state: FSMContext):

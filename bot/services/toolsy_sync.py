@@ -8,6 +8,7 @@ import asyncio
 import html
 import logging
 from datetime import datetime
+from typing import Any
 
 from bot.services import periodic
 from bot.services.admins import tell
@@ -26,7 +27,7 @@ _last: dict[str, tuple[datetime, str]] = {}  # project's folder -> (its last syn
 _failing = False  # the admin told the payments are not got, not yet that they are again
 
 
-def _why(err: Exception) -> str:
+def _why(err: BaseException) -> str:
     return str(err) or type(err).__name__
 
 
@@ -40,7 +41,7 @@ def _sync_all(homes: list[str], payments: list[dict], seen: list[dict]) -> dict:
             _last[home] = (datetime.now(), CHOOSE)
         else:
             taken[home] = [p for p in payments if p["project"] in projects]
-    claimed = {}  # person -> (when the send their payments go to went, its project's folder)
+    claimed: dict = {}  # person -> (when the send their payments go to went, its project's folder)
     for home, mine in taken.items():
         for user, at in outreach.claims(home, mine).items():
             if user not in claimed or at > claimed[user][0]:
@@ -60,6 +61,8 @@ async def sync(homes: list[str]) -> dict:
     """_sync_all's, Toolsy asked once for all `homes`; raises what the API's requests do."""
     async with _lock:
         # both awaited to their end: a failed one's partner leaves no unretrieved exception behind
+        payments: Any
+        seen: Any
         payments, seen = await asyncio.gather(toolsy.fetch(toolsy.key()), toolsy.fetch_projects(toolsy.key()),
                                               return_exceptions=True)
         if err := next((r for r in (payments, seen) if isinstance(r, BaseException)), None):

@@ -95,7 +95,7 @@ async def _contents(bot, home: str, kind: str, entry: dict, today: str, say) -> 
     """The run's messages, forwarded again into its chat; None if not (said; a message gone: the autopilot off; one
     not captured: tomorrow again, not a copy in the chat every round)."""
     await say(f"{AUTOPILOT}: {'дожим' if kind == autopilot.FOLLOWUP else 'рассылка'} дня, это сообщение:")
-    contents = []
+    contents: list = []
     for source in entry["sources"]:
         sent, content = await refetch(bot, entry["chat"], source)
         if content is None:
